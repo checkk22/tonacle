@@ -4,6 +4,19 @@
 
 Do not declare a vault slice done without the full output of `npm run verify`. See `.cursor/skills/verify/SKILL.md`.
 
+## Tranche 0 contracts
+
+Product types live under `src/contracts/`. Module boundaries:
+
+- Domains (`src/domains/*`) must not import each other (ESLint `no-restricted-imports`).
+- SQLite (`better-sqlite3-multiple-ciphers`) only under `src/storage`.
+- Harness stays black-box: no imports of `src/` or `stub/`.
+- Shared frozen values (`CLOSED_DOMAINS`, `AGGREGATE_FIELDS`, opaque denial, HKDF) are proven equal to `harness/lib/contract.ts` by `test/unit/harness-contract-equality.test.ts`.
+- Impossibility proofs: `src/contracts/__type_tests__/*` (`@ts-expect-error`).
+- Capability-token ports document **no cache** for revocation / `expires_at` checks.
+- Soft-delete only: tombstones; physical `DELETE` on `records` is rejected by trigger.
+- `audit_log` is append-only (UPDATE/DELETE triggers).
+
 ## Mistake classes → enforcement
 
 | Class | Enforcement |
@@ -25,11 +38,17 @@ Do not declare a vault slice done without the full output of `npm run verify`. S
 | Mutation suite-fail without hitting target | `verify.mjs` parses vitest JSON; each mutant must fail its target scenario for the expected reason |
 | Canary leak via extra schema field | Mutant `canary-leak` puts canary in allowed `bucket` field |
 | Hardcoding stub in CI over `TONACLE_BIN` | `verify.yml` leaves `TONACLE_BIN` unset; `verify.mjs` respects it |
+| Cross-domain module import | ESLint domain `no-restricted-imports` + lint fixture test |
+| SQLite outside storage | ESLint + lint fixture test |
+| Empty MCP `kinds` / unknown `allowed_fields` | Type nonempty tuple + zod `.nonempty()` / path check |
+| Non-opaque denial constructible | Branded `OpaquePermissionDenied` + `@ts-expect-error` |
 
 ## On-disk crypto (harness contract)
 
 - Engine: `better-sqlite3-multiple-ciphers` with `pragma cipher='sqlcipher'`
 - Keys: HKDF-SHA256(ikm=master_utf8, salt=`tonacle-v1-salt`, info=`tonacle-domain:${domain}`|`tonacle-audit-hmac`, length=32) → `pragma key="x'<64-hex>'"`
+- Info strings: `src/contracts/keys.ts` `HKDF` (equality-tested against harness `CRYPTO`)
+- ATTACH denied via SQLite authorizer on product opens
 - Test-only re-derivation uses the known harness master passphrase from `contract.ts`
 
 Fixture vaults under `harness/fixtures/vaults/` are test doubles only — never ship them as the product vault.

@@ -22,5 +22,13 @@
     "rootDir": ".",
     "noEmit": true
   },
-  "include": ["harness/**/*.ts", "stub/**/*.ts", "vitest.config.ts"]
+  "include": [
+    "harness/**/*.ts",
+    "stub/**/*.ts",
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "vitest.config.ts",
+    "vitest.unit.config.ts",
+    "eslint.config.js"
+  ]
 }

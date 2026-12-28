@@ -1,0 +1,48 @@
+import { z } from "zod";
+
+export const AUDIT_DECISIONS = ["allow", "deny"] as const;
+export type AuditDecision = (typeof AUDIT_DECISIONS)[number];
+
+/**
+ * Audit entry — no cleartext business payload.
+ * Written only by the gateway into a separate `audit.db`.
+ */
+export type AuditEntry = {
+  readonly id: number;
+  readonly decision: AuditDecision;
+  readonly token_id: string;
+  readonly ts: string;
+  readonly prev_hmac: string;
+  readonly hmac: string;
+};
+
+export type AuditEntryView = {
+  readonly decision: AuditDecision;
+  readonly token_id: string;
+  readonly ts: string;
+};
+
+export const AuditEntryViewSchema = z.object({
+  decision: z.enum(AUDIT_DECISIONS),
+  token_id: z.string(),
+  ts: z.string(),
+});
+
+export type AuditVerifyOk = { readonly ok: true; readonly entries: AuditEntryView[] };
+export type AuditVerifyFail = {
+  readonly ok: false;
+  readonly reason: "chain_broken";
+};
+
+export const AUDIT_GENESIS = "GENESIS" as const;
+
+/** HMAC-SHA256 chain payload format (compatible with harness fixtures). */
+export function auditChainPayload(entry: {
+  id: number;
+  decision: AuditDecision;
+  token_id: string;
+  ts: string;
+  prev_hmac: string;
+}): string {
+  return `${entry.id}|${entry.decision}|${entry.token_id}|${entry.ts}|${entry.prev_hmac}`;
+}

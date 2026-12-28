@@ -154,6 +154,9 @@ if (!existsSync(conformantBin)) {
 
 if (run("typecheck", "npm", ["run", "typecheck"]) !== 0) process.exit(1);
 if (run("lint", "npm", ["run", "lint"]) !== 0) process.exit(1);
+if (run("unit tests (contracts, migrations, lint boundaries)", "npm", ["run", "test:unit"]) !== 0) {
+  process.exit(1);
+}
 
 // 1) Stub / user TONACLE_BIN: scenarios must fail as expected (test.fails)
 const defaultBin = process.env.TONACLE_BIN
@@ -271,5 +274,5 @@ for (const row of matrix) {
 }
 
 process.stdout.write(
-  "\nverify OK: typecheck+lint green; stub scenarios failed as expected; conformant passed; each mutant hit its target scenario for the expected reason.\n",
+  "\nverify OK: typecheck+lint+unit green; stub scenarios failed as expected; conformant passed; each mutant hit its target scenario for the expected reason.\n",
 );

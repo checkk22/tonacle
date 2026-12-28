@@ -6,5 +6,11 @@
     "outDir": "dist",
     "rootDir": "."
   },
-  "include": ["stub/**/*.ts", "harness/fixtures/**/*.ts", "harness/lib/**/*.ts"]
+  "include": [
+    "stub/**/*.ts",
+    "harness/fixtures/**/*.ts",
+    "harness/lib/**/*.ts",
+    "src/**/*.ts"
+  ],
+  "exclude": ["src/contracts/__type_tests__/**", "src/**/*.test.ts"]
 }
