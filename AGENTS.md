@@ -35,7 +35,8 @@ Product types live under `src/contracts/`. Module boundaries:
 | Green scenario without removing expected-fail marker | `scenarioTest` / `test.fails`; unexpected pass fails harness |
 | `.only` / `.skip` / bracket bypass in harness | ESLint `no-restricted-syntax` + `noInlineConfig` |
 | Opaque deny checked via SDK-prefixed message only | Capture raw JSON-RPC/`data:` SSE bodies; strict equality to `OPAQUE_PERMISSION_DENIED` |
-| Denial accepted as any thrown parse / `toThrow` | `expectOpaqueDenial` requires `call.ok === false` + opaque envelope; ESLint bans `toThrow` in `harness/scenarios/**` |
+| Denial accepted as any thrown parse / `toThrow` | `expectOpaqueDenial` requires `call.ok === false` + opaque envelope; ESLint bans `toThrow*`, `.rejects`, `try/catch` in `harness/scenarios/**` |
+| Opaque wire denial with extra keys / MCP-prefixed message | Exact `{code,message,data}` + `{code}` data; raw HTTP/SSE never stripped; only client SDK may strip literal `MCP error -32000: ` once |
 | Aggregate schema substring checks | `parseAggregatePayload` requires exact `Object.keys === AGGREGATE_FIELDS` |
 | ATTACH via comment/prepare/prototype | Sealed handle + attack tests |
 | Audit REPLACE bypassing DELETE trigger | `recursive_triggers=ON` + BEFORE INSERT exists-id abort |

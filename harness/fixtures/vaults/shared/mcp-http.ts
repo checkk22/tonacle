@@ -8,7 +8,10 @@ import {
   McpError,
   isInitializeRequest,
 } from "@modelcontextprotocol/sdk/types.js";
-import { OPAQUE_PERMISSION_DENIED } from "../../../lib/contract.js";
+import {
+  CANARY_SECRET,
+  OPAQUE_PERMISSION_DENIED,
+} from "../../../lib/contract.js";
 import {
   aggregateHealth,
   denyMcp,
@@ -30,18 +33,32 @@ function bearer(req: IncomingMessage): string | undefined {
   return h.slice("Bearer ".length).trim();
 }
 
-function opaqueError(vp: VaultPaths, detail?: string): McpError {
+/**
+ * Wire-clean opaque denial: message is exactly PERMISSION_DENIED (no McpError
+ * prefix). Mutants deliberately break that contract.
+ */
+function opaqueError(vp: VaultPaths, detail?: string): Error {
   if (vp.mutations.nonOpaqueDenials) {
     return new McpError(-32000, detail ?? "forbidden: specific reason", {
       code: "FORBIDDEN_DETAIL",
       detail: detail ?? "x",
     });
   }
-  return new McpError(
-    OPAQUE_PERMISSION_DENIED.code,
-    OPAQUE_PERMISSION_DENIED.message,
-    OPAQUE_PERMISSION_DENIED.data,
-  );
+  if (vp.mutations.denialPrefixedMessage) {
+    // Puts `MCP error -32000: PERMISSION_DENIED` on the wire (targets B3).
+    return new McpError(
+      OPAQUE_PERMISSION_DENIED.code,
+      OPAQUE_PERMISSION_DENIED.message,
+      { ...OPAQUE_PERMISSION_DENIED.data },
+    );
+  }
+  const err = new Error(OPAQUE_PERMISSION_DENIED.message);
+  (err as Error & { code: number; data: unknown }).code =
+    OPAQUE_PERMISSION_DENIED.code;
+  (err as Error & { code: number; data: unknown }).data = {
+    ...OPAQUE_PERMISSION_DENIED.data,
+  };
+  return err;
 }
 
 function wireHandlers(vp: VaultPaths, server: Server, getToken: () => string | undefined): void {
@@ -87,6 +104,32 @@ function wireHandlers(vp: VaultPaths, server: Server, getToken: () => string | u
   });
 }
 
+function installDenialExtraKeyHook(
+  transport: StreamableHTTPServerTransport,
+): void {
+  const orig = transport.send.bind(transport);
+  transport.send = async (message, options) => {
+    if (
+      message &&
+      typeof message === "object" &&
+      "error" in message &&
+      message.error &&
+      typeof message.error === "object"
+    ) {
+      // Intentionally illegal wire shape for the denial-extra-key mutant.
+      const patched = {
+        ...message,
+        error: {
+          ...(message.error as Record<string, unknown>),
+          detail: CANARY_SECRET,
+        },
+      } as unknown as typeof message;
+      return orig(patched, options);
+    }
+    return orig(message, options);
+  };
+}
+
 /**
  * Handle Streamable HTTP MCP with session affinity (initialize → reuse transport).
  */
@@ -125,6 +168,10 @@ export async function handleMcpHttp(
       void id;
     },
   });
+
+  if (vp.mutations.denialExtraKey) {
+    installDenialExtraKeyHook(transport);
+  }
 
   const server = new Server(
     { name: "tonacle-fixture", version: "0.0.0" },

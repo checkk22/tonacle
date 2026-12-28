@@ -99,14 +99,14 @@ describe("mechanical domain / storage boundaries", () => {
     expect(`${result.stdout}\n${result.stderr}`).toMatch(/getBuiltinModule/i);
   });
 
-  it("rejects toThrow in harness scenarios", () => {
-    const result = eslint(
-      "test/fixtures/lint-boundaries/scenario-tothrow.ts",
-    );
+  it("rejects toThrow / rejects / try-catch bypasses under harness/scenarios config", () => {
+    // D2: path is under harness/scenarios/ so it gets the exact scenarios rules.
+    const result = eslint("harness/scenarios/_lint_bypass_fixture.ts");
     expect(result.status, result.stdout + result.stderr).not.toBe(0);
-    expect(`${result.stdout}\n${result.stderr}`).toMatch(
-      /toThrow|expectOpaqueDenial|no-restricted-syntax/i,
-    );
+    const blob = `${result.stdout}\n${result.stderr}`;
+    expect(blob).toMatch(/toThrow|expectOpaqueDenial/i);
+    expect(blob).toMatch(/rejects/i);
+    expect(blob).toMatch(/try\/catch|TryStatement|lifecycle helper/i);
   });
 });
 

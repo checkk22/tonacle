@@ -28,18 +28,53 @@ const harnessRestrictedSyntax = [
   },
 ];
 
-const scenarioNoThrow = [
+const scenarioDenialGuards = [
   {
-    selector: "MemberExpression[property.name='toThrow']",
+    // toThrow, toThrowError, toThrowErrorMatchingInlineSnapshot, …
+    selector: "MemberExpression[property.name=/^toThrow/]",
     message:
-      "Harness scenarios must not use toThrow / rejects.toThrow. Expected MCP denials go through expectOpaqueDenial.",
+      "Harness scenarios must not use toThrow*. Expected MCP denials go through expectOpaqueDenial.",
+  },
+  {
+    // expect(...)[ "toThrow" ] / ["toThrowError"]
+    selector:
+      "MemberExpression[computed=true][property.type='Literal'][property.value=/^toThrow/]",
+    message:
+      "Harness scenarios must not use computed toThrow*. Expected MCP denials go through expectOpaqueDenial.",
+  },
+  {
+    // expect(...)[ `toThrow` ]
+    selector:
+      "MemberExpression[computed=true][property.type='TemplateLiteral'][property.quasis.0.value.raw=/^toThrow/]",
+    message:
+      "Harness scenarios must not use computed toThrow*. Expected MCP denials go through expectOpaqueDenial.",
+  },
+  {
+    // destructuring { toThrow } / { toThrowError }
+    selector: "Identifier[name=/^toThrow/]",
+    message:
+      "Harness scenarios must not reference toThrow*. Expected MCP denials go through expectOpaqueDenial.",
+  },
+  {
+    selector: "MemberExpression[property.name='rejects']",
+    message:
+      "Harness scenarios forbid .rejects; use expectOpaqueDenial for denials.",
   },
   {
     selector:
-      "MemberExpression[object.property.name='rejects'][property.name='toThrow']",
+      "MemberExpression[computed=true][property.type='Literal'][property.value='rejects']",
     message:
-      "Harness scenarios must not use toThrow / rejects.toThrow. Expected MCP denials go through expectOpaqueDenial.",
+      "Harness scenarios forbid .rejects; use expectOpaqueDenial for denials.",
   },
+  {
+    selector: "TryStatement",
+    message:
+      "Harness scenarios forbid try/catch; use afterEach or a harness/lib lifecycle helper for cleanup.",
+  },
+];
+
+const scenarioFileGlobs = [
+  "harness/scenarios/**/*.{js,cjs,mjs,ts,cts,mts,tsx}",
 ];
 
 const noDynamicEscape = [
@@ -135,6 +170,8 @@ export default [
       "eslint.config.js",
       "scripts/**",
       "test/fixtures/lint-boundaries/**",
+      // Lint only via unit test `--no-ignore` so it hits scenarios config (D2).
+      "harness/scenarios/_lint_bypass_fixture.ts",
     ],
   },
   js.configs.recommended,
@@ -416,21 +453,14 @@ export default [
     },
   },
   {
-    files: ["harness/scenarios/**/*.{js,ts}"],
+    files: scenarioFileGlobs,
     linterOptions: { noInlineConfig: true },
     rules: {
       "no-restricted-syntax": [
         "error",
         ...harnessRestrictedSyntax,
-        ...scenarioNoThrow,
+        ...scenarioDenialGuards,
       ],
-    },
-  },
-  {
-    files: ["test/fixtures/lint-boundaries/scenario-tothrow.ts"],
-    linterOptions: { noInlineConfig: true },
-    rules: {
-      "no-restricted-syntax": ["error", ...scenarioNoThrow],
     },
   },
 ];

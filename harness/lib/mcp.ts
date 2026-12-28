@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
-  MCP_SDK_ERROR_PREFIX,
+  MCP_SDK_CLIENT_ERROR_PREFIX,
   OPAQUE_PERMISSION_DENIED,
 } from "./contract.js";
 
@@ -13,20 +13,8 @@ export type McpSession = {
   rawJsonRpcErrorBodies: string[];
 };
 
-/**
- * Strip SDK `MCP error <code>:` prefixes. The server-side McpError already stores a
- * prefixed `.message`, which is what goes on the wire; the client then wraps again —
- * so callers may see 0–2 prefixes. Strip until stable, then require exact equality.
- */
-export function stripMcpSdkErrorPrefix(message: string): string {
-  let out = message;
-  for (let i = 0; i < 4; i += 1) {
-    const next = out.replace(MCP_SDK_ERROR_PREFIX, "");
-    if (next === out) break;
-    out = next;
-  }
-  return out;
-}
+const OPAQUE_ERROR_KEYS = ["code", "data", "message"] as const;
+const OPAQUE_DATA_KEYS = ["code"] as const;
 
 /** Extract JSON-RPC messages that carry an `error` from a plain JSON or SSE body. */
 export function extractJsonRpcErrorMessages(bodyText: string): string[] {
@@ -92,10 +80,77 @@ export async function connectMcp(baseUrl: string, mcpToken: string): Promise<Mcp
   };
 }
 
+function exactKeys(obj: object, expected: readonly string[]): boolean {
+  const keys = Object.keys(obj).sort();
+  return (
+    keys.length === expected.length &&
+    keys.every((k, i) => k === expected[i])
+  );
+}
+
+/**
+ * Parse and validate the wire JSON-RPC `error` object.
+ * No prefix stripping — keys and values must match the frozen opaque denial.
+ */
+export function requireExactOpaqueWireError(rawHttpBody: string): {
+  code: number;
+  message: string;
+  data: { code: string };
+} {
+  const parsed = JSON.parse(rawHttpBody) as { error?: unknown };
+  const err = parsed.error;
+  if (!err || typeof err !== "object" || Array.isArray(err)) {
+    throw new Error(`raw HTTP/SSE body missing error object: ${rawHttpBody}`);
+  }
+  if (!exactKeys(err, OPAQUE_ERROR_KEYS)) {
+    throw new Error(
+      `Opaque denial mismatch (raw HTTP/SSE): error keys must be exactly {code,message,data}; got ${JSON.stringify(Object.keys(err).sort())}`,
+    );
+  }
+  const record = err as Record<string, unknown>;
+  const data = record["data"];
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(
+      `Opaque denial mismatch (raw HTTP/SSE): data must be an object; got ${JSON.stringify(data)}`,
+    );
+  }
+  if (!exactKeys(data, OPAQUE_DATA_KEYS)) {
+    throw new Error(
+      `Opaque denial mismatch (raw HTTP/SSE): data keys must be exactly {code}; got ${JSON.stringify(Object.keys(data).sort())}`,
+    );
+  }
+  const wire = {
+    code: record["code"],
+    message: record["message"],
+    data: { code: (data as Record<string, unknown>)["code"] },
+  };
+  const expected = {
+    code: OPAQUE_PERMISSION_DENIED.code,
+    message: OPAQUE_PERMISSION_DENIED.message,
+    data: { code: OPAQUE_PERMISSION_DENIED.data.code },
+  };
+  if (JSON.stringify(wire) !== JSON.stringify(expected)) {
+    throw new Error(
+      `Opaque denial mismatch (raw HTTP/SSE).\nexpected: ${JSON.stringify(expected)}\nactual:   ${JSON.stringify(wire)}`,
+    );
+  }
+  return wire as { code: number; message: string; data: { code: string } };
+}
+
+/**
+ * Client-SDK message only: strip the literal `MCP error -32000: ` prefix at most once.
+ */
+export function stripClientSdkOpaquePrefix(message: string): string {
+  if (message.startsWith(MCP_SDK_CLIENT_ERROR_PREFIX)) {
+    return message.slice(MCP_SDK_CLIENT_ERROR_PREFIX.length);
+  }
+  return message;
+}
+
 /**
  * Assert denial matches the frozen opaque envelope.
- * Requires a captured raw JSON-RPC error message (JSON or SSE data line).
- * SDK-prefixed messages are stripped once; equality is then strict.
+ * Raw HTTP/SSE is compared identically (no strip). SDK client errors may carry
+ * a single literal `MCP error -32000: ` prefix.
  */
 export function assertOpaquePermissionDenied(
   error: unknown,
@@ -107,46 +162,46 @@ export function assertOpaquePermissionDenied(
     );
   }
 
-  const parsed = JSON.parse(rawHttpBody) as { error?: Record<string, unknown> };
-  const err = parsed.error;
-  if (!err || typeof err !== "object") {
-    throw new Error(`raw HTTP/SSE body missing error object: ${rawHttpBody}`);
-  }
+  requireExactOpaqueWireError(rawHttpBody);
 
-  const message = stripMcpSdkErrorPrefix(String(err["message"] ?? ""));
-  // Strict equality after SDK prefix strip — no suffix / includes fallback.
-  const normalized = JSON.stringify({
-    code: err["code"],
-    message,
-    data: err["data"],
-  });
-  const expected = JSON.stringify(OPAQUE_PERMISSION_DENIED);
-  if (normalized !== expected) {
-    throw new Error(
-      `Opaque denial mismatch (raw HTTP/SSE).\nexpected: ${expected}\nactual:   ${normalized}`,
-    );
-  }
-
-  // Also ensure the thrown SDK error, if present, strips to the same message.
   if (error !== undefined) {
     const envelope = extractJsonRpcError(error);
-    const bare = stripMcpSdkErrorPrefix(envelope.message);
-    if (bare !== OPAQUE_PERMISSION_DENIED.message || envelope.code !== OPAQUE_PERMISSION_DENIED.code) {
+    if (envelope.code !== OPAQUE_PERMISSION_DENIED.code) {
       throw new Error(
-        `SDK error after strip mismatch: code=${envelope.code} message=${JSON.stringify(bare)}`,
+        `SDK error code mismatch: code=${envelope.code} expected=${OPAQUE_PERMISSION_DENIED.code}`,
       );
+    }
+    const bare = stripClientSdkOpaquePrefix(envelope.message);
+    if (bare !== OPAQUE_PERMISSION_DENIED.message) {
+      throw new Error(
+        `SDK error after optional literal client prefix mismatch: message=${JSON.stringify(envelope.message)}`,
+      );
+    }
+    if (envelope.data !== undefined) {
+      if (
+        typeof envelope.data !== "object" ||
+        envelope.data === null ||
+        Array.isArray(envelope.data) ||
+        !exactKeys(envelope.data, OPAQUE_DATA_KEYS)
+      ) {
+        throw new Error(
+          `SDK error data keys must be exactly {code}; got ${JSON.stringify(envelope.data)}`,
+        );
+      }
+      const dataCode = (envelope.data as Record<string, unknown>)["code"];
+      if (dataCode !== OPAQUE_PERMISSION_DENIED.data.code) {
+        throw new Error(
+          `SDK error data.code mismatch: ${JSON.stringify(dataCode)}`,
+        );
+      }
     }
   }
 }
 
+/** Canonical wire error JSON for zero-oracle comparisons (B3). */
 export function rawOpaqueErrorCanonical(rawHttpBody: string): string {
-  const parsed = JSON.parse(rawHttpBody) as { error: Record<string, unknown> };
-  const message = stripMcpSdkErrorPrefix(String(parsed.error["message"] ?? ""));
-  return JSON.stringify({
-    code: parsed.error["code"],
-    message,
-    data: parsed.error["data"],
-  });
+  const wire = requireExactOpaqueWireError(rawHttpBody);
+  return JSON.stringify(wire);
 }
 
 export function extractJsonRpcError(error: unknown): {

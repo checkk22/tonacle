@@ -122,5 +122,8 @@ export const DEFAULT_MIN_BUCKET_SIZE = 5;
 export const HEALTH_TOOL = "health_aggregate";
 export const FINANCE_TOOL = "finance_aggregate";
 
-/** SDK 1.32.3 prefixes McpError.message with this pattern (tolerant of sign/spacing). */
-export const MCP_SDK_ERROR_PREFIX = /^MCP error[^:]*:\s*/i;
+/**
+ * Literal client-SDK prefix applied once when reconstructing McpError from a
+ * wire denial. Not a regex — raw HTTP/SSE bodies must never be stripped.
+ */
+export const MCP_SDK_CLIENT_ERROR_PREFIX = "MCP error -32000: ";
