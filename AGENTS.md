@@ -8,14 +8,24 @@ Do not declare a vault slice done without the full output of `npm run verify`. S
 
 Product types live under `src/contracts/`. Module boundaries:
 
-- Domains (`src/domains/*`) must not import each other (ESLint `no-restricted-imports`).
-- SQLite (`better-sqlite3-multiple-ciphers`) only under `src/storage`.
+- Domains (`src/domains/*`) must not import each other (ESLint `no-restricted-imports`, merged with harness/SQLite bans).
+- SQLite (`better-sqlite3-multiple-ciphers`) only under `src/storage`; `node:sqlite` banned; no `import()` / `require` / `createRequire` in `src/**`; `linterOptions.noInlineConfig: true`.
 - Harness stays black-box: no imports of `src/` or `stub/`.
-- Shared frozen values (`CLOSED_DOMAINS`, `AGGREGATE_FIELDS`, opaque denial, HKDF) are proven equal to `harness/lib/contract.ts` by `test/unit/harness-contract-equality.test.ts`.
+- Shared frozen values (`CLOSED_DOMAINS`, `AGGREGATE_FIELDS`, opaque denial, HKDF salt/domain/auditInfo) are proven equal to `harness/lib/contract.ts` by `test/unit/harness-contract-equality.test.ts`.
 - Impossibility proofs: `src/contracts/__type_tests__/*` (`@ts-expect-error`).
-- Capability-token ports document **no cache** for revocation / `expires_at` checks.
-- Soft-delete only: tombstones; physical `DELETE` on `records` is rejected by trigger.
-- `audit_log` is append-only (UPDATE/DELETE triggers).
+- Capability tokens: per-request `VerifiedToken` bound to `RequestId` — no cache API on the port.
+- Soft-delete only: tombstones; physical `DELETE` / `INSERT OR REPLACE` on `records` rejected by triggers (`recursive_triggers=ON`).
+- `audit_entries` is append-only (UPDATE/DELETE/REPLACE triggers + `recursive_triggers=ON` at every open).
+
+## On-disk crypto / ATTACH
+
+- Engine: `better-sqlite3-multiple-ciphers` with `pragma cipher='sqlcipher'`
+- Keys: HKDF-SHA256(ikm=master_utf8, salt=`tonacle-v1-salt`, length=32):
+  - domain: info=`tonacle-domain:${domain}`
+  - audit.db SQLCipher: info=`tonacle-audit-hmac` (harness crypto-probe aligned)
+  - audit chain HMAC: info=`tonacle-audit-chain-hmac` (product-distinct; 6 keys total)
+- **ATTACH:** the binding does **not** expose `sqlite3_set_authorizer` or `sqlite3_limit(SQLITE_LIMIT_ATTACHED)` (`MAX_ATTACHED=10` is compile-time). Defense is a **sealed handle** (`SealedSqlCipherDb`): the raw `Database` never leaves `src/storage`; there is no arbitrary SQL / `loadExtension` / `VACUUM INTO` surface. Regex guards are forbidden.
+- Test-only re-derivation uses the known harness master passphrase from `contract.ts`
 
 ## Mistake classes → enforcement
 
@@ -24,31 +34,13 @@ Product types live under `src/contracts/`. Module boundaries:
 | Declaring done without verify | Skill + CI `verify` workflow |
 | Green scenario without removing expected-fail marker | `scenarioTest` / `test.fails`; unexpected pass fails harness |
 | `.only` / `.skip` / bracket bypass in harness | ESLint `no-restricted-syntax` + `noInlineConfig` |
-| `const t = test; t.skip(...)` alias bypass | ESLint bans importing `test`/`it` from vitest outside `scenario-test.ts` |
 | Opaque deny checked via SDK-prefixed message only | Capture raw JSON-RPC/`data:` SSE bodies; strict equality to `OPAQUE_PERMISSION_DENIED` |
 | Aggregate schema substring checks | `parseAggregatePayload` requires exact `Object.keys === AGGREGATE_FIELDS` |
-| Ingest 2xx without storage passes A | A is e2e with MCP exact aggregate witness |
-| Constant-zero aggregate passes B2 | Positive witness requires exact count/avg/min/max from known series |
-| Audit “invalid” via crash/non-JSON | `parseAuditVerifyOutput` + frozen `{ok:false,reason:"chain_broken"}` |
-| Byte-flip / product admin audit mutate | Harness mutates `audit.db` via SQLCipher file access (`mutateAuditViaFile`); no product `harness-audit-mutate` |
-| SHA-256 audit without HMAC accepted | verify-audit always HMAC-checks; mutate `rewrite-sha256-no-hmac` |
-| False encryption proof via proprietary `TON1` / header-only | SQLCipher (`better-sqlite3-multiple-ciphers`, `cipher=sqlcipher`); B2 asserts no plaintext header + cross-domain key open fails |
-| Shared domain key passes B2 | Mutant `shared-domain-key`; `assertDistinctDomainKeys` opens each DB with another domain's HKDF key |
-| B6 source mismatch mistaken for domain isolation | B6 cross-domain uses `{...financeEvent, source:"source-x"}`; mutant `ingest-cross-domain` |
+| ATTACH via comment/prepare/prototype | Sealed handle + attack tests |
+| Audit REPLACE bypassing DELETE trigger | `recursive_triggers=ON` + BEFORE INSERT exists-id abort |
+| Sensitivity downgrade via UPDATE | SQL trigger + `SENSITIVITY_FLOOR` + FlooredSensitivity brand |
+| Cross-domain module import / eslint-disable | Merged domain rules + `noInlineConfig` + fixtures |
 | Mutation suite-fail without hitting target | `verify.mjs` parses vitest JSON; each mutant must fail its target scenario for the expected reason |
-| Canary leak via extra schema field | Mutant `canary-leak` puts canary in allowed `bucket` field |
 | Hardcoding stub in CI over `TONACLE_BIN` | `verify.yml` leaves `TONACLE_BIN` unset; `verify.mjs` respects it |
-| Cross-domain module import | ESLint domain `no-restricted-imports` + lint fixture test |
-| SQLite outside storage | ESLint + lint fixture test |
-| Empty MCP `kinds` / unknown `allowed_fields` | Type nonempty tuple + zod `.nonempty()` / path check |
-| Non-opaque denial constructible | Branded `OpaquePermissionDenied` + `@ts-expect-error` |
-
-## On-disk crypto (harness contract)
-
-- Engine: `better-sqlite3-multiple-ciphers` with `pragma cipher='sqlcipher'`
-- Keys: HKDF-SHA256(ikm=master_utf8, salt=`tonacle-v1-salt`, info=`tonacle-domain:${domain}`|`tonacle-audit-hmac`, length=32) → `pragma key="x'<64-hex>'"`
-- Info strings: `src/contracts/keys.ts` `HKDF` (equality-tested against harness `CRYPTO`)
-- ATTACH denied via SQLite authorizer on product opens
-- Test-only re-derivation uses the known harness master passphrase from `contract.ts`
 
 Fixture vaults under `harness/fixtures/vaults/` are test doubles only — never ship them as the product vault.

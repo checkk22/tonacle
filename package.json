@@ -10,7 +10,7 @@
     "tonacle": "./dist/stub/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && mkdir -p dist/src/storage/migrations && cp src/storage/migrations/*.sql dist/src/storage/migrations/",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "test:unit": "vitest run --config vitest.unit.config.ts",

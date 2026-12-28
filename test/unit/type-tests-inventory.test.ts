@@ -8,7 +8,6 @@ const typeTestsDir = path.resolve(
   "../../src/contracts/__type_tests__",
 );
 
-/** Documented @ts-expect-error proofs required for Tranche 0. */
 const REQUIRED_PROOFS = [
   {
     file: "branded-db.ts",
@@ -29,6 +28,10 @@ const REQUIRED_PROOFS = [
   {
     file: "ingest-token.ts",
     needle: "ingest token requires domain",
+  },
+  {
+    file: "verified-token-request.ts",
+    needle: "VerifiedToken for request A cannot be used with request B",
   },
 ] as const;
 

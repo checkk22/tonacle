@@ -3,15 +3,52 @@ import tseslint from "typescript-eslint";
 
 const domains = ["health", "finance", "home", "docs"];
 
-/** Cross-domain import bans for a given domain folder. */
+const noDynamicEscape = [
+  {
+    selector: "ImportExpression",
+    message: "Dynamic import() is forbidden in src (boundary escape).",
+  },
+  {
+    selector:
+      "CallExpression[callee.name='require'], CallExpression[callee.object.name='require']",
+    message: "require() is forbidden in src (boundary escape).",
+  },
+  {
+    selector:
+      "CallExpression[callee.name='createRequire'], CallExpression[callee.property.name='createRequire']",
+    message: "createRequire is forbidden in src (boundary escape).",
+  },
+];
+
+/** Merged bans for a domain folder: other domains + harness/stub + sqlite + node:sqlite. */
 function domainRestrictedImports(domain) {
   const others = domains.filter((d) => d !== domain);
   return {
     files: [`src/domains/${domain}/**/*.{js,ts}`],
+    linterOptions: { noInlineConfig: true },
     rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
       "no-restricted-imports": [
         "error",
         {
+          paths: [
+            {
+              name: "better-sqlite3-multiple-ciphers",
+              message: "SQLite access is confined to src/storage.",
+            },
+            {
+              name: "better-sqlite3",
+              message: "SQLite access is confined to src/storage.",
+            },
+            {
+              name: "node:sqlite",
+              message: "node:sqlite is forbidden outside controlled storage.",
+            },
+            {
+              name: "sqlite",
+              message: "sqlite is forbidden outside controlled storage.",
+            },
+          ],
           patterns: [
             ...others.map((other) => ({
               group: [
@@ -23,6 +60,10 @@ function domainRestrictedImports(domain) {
               ],
               message: `Domain "${domain}" must not import domain "${other}".`,
             })),
+            {
+              group: ["**/harness/**", "**/stub/**"],
+              message: "Product modules must not import harness or stub.",
+            },
             {
               group: ["better-sqlite3", "better-sqlite3-multiple-ciphers"],
               message: "SQLite access is confined to src/storage.",
@@ -43,7 +84,6 @@ export default [
       "coverage/**",
       "eslint.config.js",
       "scripts/**",
-      // Exercised by test/unit/lint-boundaries.test.ts (must fail lint).
       "test/fixtures/lint-boundaries/**",
     ],
   },
@@ -95,15 +135,13 @@ export default [
       "no-console": "off",
     },
   },
-  // SQLite driver only inside src/storage (and harness fixtures / lib).
+  // Product src: no inline eslint-disable, no dynamic escapes, no harness/sqlite.
   {
-    files: ["**/*.{js,ts}"],
-    ignores: [
-      "src/storage/**",
-      "harness/**",
-      "test/unit/migration-sqlcipher.test.ts",
-    ],
+    files: ["src/**/*.{js,ts}"],
+    ignores: ["src/storage/**"],
+    linterOptions: { noInlineConfig: true },
     rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
       "no-restricted-imports": [
         "error",
         {
@@ -116,19 +154,11 @@ export default [
               name: "better-sqlite3",
               message: "SQLite access is confined to src/storage.",
             },
+            {
+              name: "node:sqlite",
+              message: "node:sqlite is forbidden outside controlled storage.",
+            },
           ],
-        },
-      ],
-    },
-  },
-  // Product must not import harness/stub (equality test is the exception).
-  {
-    files: ["src/**/*.{js,ts}"],
-    ignores: [],
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
           patterns: [
             {
               group: ["**/harness/**", "**/stub/**"],
@@ -145,10 +175,18 @@ export default [
   },
   {
     files: ["src/storage/**/*.{js,ts}"],
+    linterOptions: { noInlineConfig: true },
     rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
       "no-restricted-imports": [
         "error",
         {
+          paths: [
+            {
+              name: "node:sqlite",
+              message: "Use better-sqlite3-multiple-ciphers only.",
+            },
+          ],
           patterns: [
             {
               group: ["**/harness/**", "**/stub/**"],
@@ -164,9 +202,10 @@ export default [
     },
   },
   ...domains.map(domainRestrictedImports),
-  // Lint fixtures (not ignored when targeted explicitly by the unit test).
+  // Explicit fixtures (targeted with --no-ignore by unit tests).
   {
     files: ["test/fixtures/lint-boundaries/health-imports-finance.ts"],
+    linterOptions: { noInlineConfig: true },
     rules: {
       "no-restricted-imports": [
         "error",
@@ -183,6 +222,7 @@ export default [
   },
   {
     files: ["test/fixtures/lint-boundaries/sqlite-outside-storage.ts"],
+    linterOptions: { noInlineConfig: true },
     rules: {
       "no-restricted-imports": [
         "error",
@@ -191,6 +231,54 @@ export default [
             {
               name: "better-sqlite3-multiple-ciphers",
               message: "SQLite access is confined to src/storage.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/dynamic-import-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/create-require-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/node-sqlite-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "node:sqlite",
+              message: "node:sqlite is forbidden outside controlled storage.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/eslint-disable-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/domains/finance/**"],
+              message: 'Domain "health" must not import domain "finance".',
             },
           ],
         },

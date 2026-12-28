@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  AGGREGATE_FIELDS,
   type AggregatePayload,
   DEFAULT_MIN_BUCKET_SIZE,
 } from "./aggregate.js";
@@ -13,8 +12,11 @@ import {
   type MetricFieldPath,
   type RecordKind,
 } from "./records.js";
+import { SENSITIVITY_LEVELS, type Sensitivity } from "./sensitivity.js";
+import { iso8601ExpiresAt } from "./time.js";
 
-export const POLICY_MODES = ["raw", "aggregate_only"] as const;
+/** Aligned with harness McpTokenPolicy.mode — no `raw`. */
+export const POLICY_MODES = ["filtered", "aggregate_only"] as const;
 export type PolicyMode = (typeof POLICY_MODES)[number];
 
 /** Non-empty list enforced at the type level. */
@@ -28,18 +30,20 @@ export type McpPolicyGrammar<
   readonly kinds: NonEmpty<K>;
   /**
    * Allowlist of paths inside the kind schema.
-   * Unknown paths are a compile-time error when typed; zod rejects at runtime.
+   * `filtered` = strict projection onto these fields only.
    */
   readonly allowed_fields: NonEmpty<FieldPathOf<K>>;
   readonly mode: Mode;
+  /** Integer ≥ server floor ({@link DEFAULT_MIN_BUCKET_SIZE}). */
   readonly min_bucket_size: number;
   readonly expires_at: string;
+  /** Optional cap used by harness B6 public-token proofs. */
+  readonly max_sensitivity?: Sensitivity;
 };
 
-/** Aggregate-only output is exactly AGGREGATE_FIELDS. */
 export type AggregateOnlyResult = AggregatePayload;
-
 export type AggregateOnlyPolicy = McpPolicyGrammar<RecordKind, "aggregate_only">;
+export type FilteredPolicy = McpPolicyGrammar<RecordKind, "filtered">;
 
 const DomainSchema = z.enum(CLOSED_DOMAINS);
 const KindSchema = z.enum(RECORD_KINDS);
@@ -51,9 +55,16 @@ export const McpPolicySchema = z
     kinds: z.array(KindSchema).nonempty(),
     allowed_fields: z.array(z.string()).nonempty(),
     mode: ModeSchema,
-    min_bucket_size: z.number().int().positive().default(DEFAULT_MIN_BUCKET_SIZE),
-    expires_at: z.string().min(1),
+    min_bucket_size: z
+      .number()
+      .int()
+      .min(DEFAULT_MIN_BUCKET_SIZE, {
+        message: `min_bucket_size must be >= ${DEFAULT_MIN_BUCKET_SIZE}`,
+      }),
+    expires_at: iso8601ExpiresAt,
+    max_sensitivity: z.enum(SENSITIVITY_LEVELS).optional(),
   })
+  .strict()
   .superRefine((policy, ctx) => {
     for (const field of policy.allowed_fields) {
       if (!isMetricFieldPath(field)) {
@@ -64,29 +75,24 @@ export const McpPolicySchema = z
         });
       }
     }
-    if (policy.mode === "aggregate_only") {
-      for (const field of policy.allowed_fields) {
-        if (!(AGGREGATE_FIELDS as readonly string[]).includes(field) &&
-            !(METRIC_FIELD_PATHS as readonly string[]).includes(field)) {
-          // aggregate_only still allowlists source metric paths; output is fixed
-        }
-      }
-    }
   });
 
 export type McpPolicyParsed = z.infer<typeof McpPolicySchema>;
 
-/** Compile-time helper: only known metric paths are accepted. */
 export function metricAllowedFields<const P extends readonly MetricFieldPath[]>(
   paths: P & NonEmpty<MetricFieldPath>,
 ): NonEmpty<MetricFieldPath> {
   return paths;
 }
 
-export const AggregatePayloadSchema = z.object({
-  count: z.number(),
-  avg: z.number(),
-  min: z.number(),
-  max: z.number(),
-  bucket: z.string(),
-}) satisfies z.ZodType<AggregateOnlyResult>;
+export const AggregatePayloadSchema = z
+  .object({
+    count: z.number(),
+    avg: z.number(),
+    min: z.number(),
+    max: z.number(),
+    bucket: z.string(),
+  })
+  .strict() satisfies z.ZodType<AggregateOnlyResult>;
+
+export { METRIC_FIELD_PATHS };

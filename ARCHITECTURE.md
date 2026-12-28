@@ -58,7 +58,8 @@ flowchart TB
 ## On-disk layout
 
 - `health.db` / `finance.db` / `home.db` / `docs.db` — SQLCipher, HKDF per domain, `records` + `metric_points` + `tombstones`
-- `audit.db` — separate file, `audit_log` append-only (UPDATE/DELETE triggers), HMAC-SHA256 chain
+- `audit.db` — separate file, `audit_entries` append-only (UPDATE/DELETE/REPLACE triggers + `recursive_triggers=ON`), HMAC-SHA256 chain (key info `tonacle-audit-chain-hmac`, distinct from SQLCipher `tonacle-audit-hmac`)
+- Storage returns only `SealedSqlCipherDb` (raw better-sqlite3 handle never escapes `src/storage`; ATTACH unreachable)
 
 ## Next tranche
 

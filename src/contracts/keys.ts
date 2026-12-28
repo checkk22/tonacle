@@ -1,12 +1,17 @@
+import type { Domain } from "./domain.js";
+
 /**
  * HKDF info strings — single source of truth.
- * Must stay identical to harness CRYPTO (proven by equality test).
- * Harness crypto-probe re-derives with these exact strings.
+ * `salt` / `domainInfo` / `auditInfo` must stay identical to harness CRYPTO
+ * (equality-tested). `auditChainInfo` is product-only: chain HMAC ≠ SQLCipher key.
  */
 export const HKDF = {
   salt: "tonacle-v1-salt",
-  domainInfo: (domain: string) => `tonacle-domain:${domain}` as const,
+  domainInfo: (domain: Domain | string) => `tonacle-domain:${domain}` as const,
+  /** Opens audit.db (aligned with harness crypto-probe deriveAuditKey). */
   auditInfo: "tonacle-audit-hmac",
+  /** HMAC-SHA256 audit chain — distinct from audit.db SQLCipher key. */
+  auditChainInfo: "tonacle-audit-chain-hmac",
   length: 32,
 } as const;
 
@@ -23,23 +28,17 @@ export type MasterKeySource =
   | { readonly via: "fd"; readonly fd: number }
   | { readonly via: "stdin" };
 
-/**
- * Future OS keyring / Argon2id passphrase paths (reserved — not implemented in T0).
- */
 export type FutureKeyMaterial =
   | { readonly via: "os_keyring"; readonly service: "tonacle"; readonly account: string }
   | { readonly via: "argon2id_passphrase"; readonly salt: Uint8Array };
 
-export type DerivedDomainKey = {
+export type DerivedKeys = {
   readonly domainKey: Uint8Array;
-  readonly auditHmacKey: Uint8Array;
+  readonly auditDbKey: Uint8Array;
+  readonly auditChainHmacKey: Uint8Array;
 };
 
-/**
- * Port: obtain master key and derive per-domain + audit HMAC keys via HKDF-SHA256.
- * No caching of capability-token verification results — see CapabilityTokenPort.
- */
 export interface KeyProvider {
   resolveMasterKey(source: MasterKeySource): Promise<Uint8Array>;
-  deriveKeys(master: Uint8Array, domain: string): DerivedDomainKey;
+  deriveKeys(master: Uint8Array, domain: Domain): DerivedKeys;
 }

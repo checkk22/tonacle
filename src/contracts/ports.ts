@@ -5,7 +5,15 @@ import type { DomainDb } from "./domain-db.js";
 import type { KeyProvider } from "./keys.js";
 import type { McpPolicyGrammar } from "./policy.js";
 import type { DomainRecord, Tombstone } from "./records.js";
-import type { Sensitivity } from "./sensitivity.js";
+import type {
+  FlooredSensitivity,
+} from "./sensitivity.js";
+import type {
+  IngestCapabilityToken,
+  McpCapabilityToken,
+  RequestId,
+  VerifiedToken,
+} from "./tokens.js";
 
 export type { KeyProvider };
 
@@ -14,7 +22,6 @@ export interface DomainStoragePort<D extends Domain> {
   open(domain: D): Promise<DomainDb<D>>;
   insertRecord(db: DomainDb<D>, record: DomainRecord): Promise<void>;
   tombstone(db: DomainDb<D>, marker: Tombstone): Promise<void>;
-  /** Physical DELETE of records is not part of this port. */
 }
 
 export type PolicyEvaluationInput = {
@@ -33,7 +40,6 @@ export interface PolicyEvaluatorPort {
   evaluate(input: PolicyEvaluationInput): PolicyDecision;
 }
 
-/** Audit writer — gateway only; append-only HMAC chain. */
 export interface AuditWriterPort {
   append(entry: Omit<AuditEntry, "id" | "hmac" | "prev_hmac"> & {
     readonly decision: AuditEntry["decision"];
@@ -43,24 +49,28 @@ export interface AuditWriterPort {
 export type IngestAccepted = {
   readonly ok: true;
   readonly record_id: string;
-  readonly effective_sensitivity: Sensitivity;
+  readonly effective_sensitivity: FlooredSensitivity;
 };
 
 export type IngestRejected = { readonly ok: false };
 
 /**
- * Ingest port — no HTTP details. Sensitivity floor applied server-side.
+ * Ingest accepts only a floor-branded sensitivity + a VerifiedToken for this request.
  */
 export interface IngestPort {
-  ingest(input: {
+  ingest<R extends RequestId>(input: {
+    readonly requestId: R;
+    readonly verified: VerifiedToken<IngestCapabilityToken, R>;
     readonly domain: Domain;
     readonly source: string;
-    readonly sensitivity: Sensitivity;
+    readonly sensitivity: FlooredSensitivity;
     readonly record: DomainRecord;
   }): Promise<IngestAccepted | IngestRejected>;
 }
 
 export type AggregateQuery = {
+  readonly requestId: RequestId;
+  readonly verified: VerifiedToken<McpCapabilityToken, RequestId>;
   readonly db: DomainDb<"health"> | DomainDb<"finance"> | DomainDb<"home"> | DomainDb<"docs">;
   readonly metric: string;
   readonly min_bucket_size: number;

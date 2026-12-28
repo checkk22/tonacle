@@ -23,8 +23,9 @@ describe("mechanical domain / storage boundaries", () => {
       "test/fixtures/lint-boundaries/health-imports-finance.ts",
     );
     expect(result.status, result.stdout + result.stderr).not.toBe(0);
-    const blob = `${result.stdout}\n${result.stderr}`;
-    expect(blob).toMatch(/domains\/finance|no-restricted-imports|boundaries/i);
+    expect(`${result.stdout}\n${result.stderr}`).toMatch(
+      /domains\/finance|no-restricted-imports/i,
+    );
   });
 
   it("rejects SQLite driver outside src/storage", () => {
@@ -32,9 +33,43 @@ describe("mechanical domain / storage boundaries", () => {
       "test/fixtures/lint-boundaries/sqlite-outside-storage.ts",
     );
     expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toMatch(
+      /better-sqlite3|no-restricted-imports|storage/i,
+    );
+  });
+
+  it("rejects dynamic import()", () => {
+    const result = eslint(
+      "test/fixtures/lint-boundaries/dynamic-import-escape.ts",
+    );
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toMatch(/import\(\)|Dynamic import/i);
+  });
+
+  it("rejects createRequire", () => {
+    const result = eslint(
+      "test/fixtures/lint-boundaries/create-require-escape.ts",
+    );
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toMatch(/createRequire/i);
+  });
+
+  it("rejects node:sqlite", () => {
+    const result = eslint(
+      "test/fixtures/lint-boundaries/node-sqlite-escape.ts",
+    );
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toMatch(/node:sqlite/i);
+  });
+
+  it("rejects eslint-disable bypass (noInlineConfig)", () => {
+    const result = eslint(
+      "test/fixtures/lint-boundaries/eslint-disable-escape.ts",
+    );
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
     const blob = `${result.stdout}\n${result.stderr}`;
     expect(blob).toMatch(
-      /better-sqlite3|no-restricted-imports|storage/i,
+      /Inline configuration|noInlineConfig|no-restricted-imports|finance/i,
     );
   });
 });

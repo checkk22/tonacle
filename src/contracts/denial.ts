@@ -11,12 +11,20 @@ export type OpaquePermissionDenied = {
   readonly [opaqueDenialBrand]: true;
 };
 
-export const OPAQUE_PERMISSION_DENIED: OpaquePermissionDenied = {
+function deepFreeze<T extends object>(value: T): T {
+  for (const key of Reflect.ownKeys(value)) {
+    const child = Reflect.get(value, key);
+    if (child && typeof child === "object") deepFreeze(child as object);
+  }
+  return Object.freeze(value);
+}
+
+export const OPAQUE_PERMISSION_DENIED: OpaquePermissionDenied = deepFreeze({
   code: -32000,
   message: "PERMISSION_DENIED",
   data: { code: "PERMISSION_DENIED" },
   [opaqueDenialBrand]: true,
-};
+});
 
 /** Only factory — returns the frozen opaque denial. */
 export function permissionDenied(): OpaquePermissionDenied {
@@ -30,6 +38,7 @@ export type OpaquePermissionDeniedWire = {
   readonly data: { readonly code: "PERMISSION_DENIED" };
 };
 
+/** Fresh copy each call — mutations of the result cannot touch the frozen constant. */
 export function toWireDenial(
   denial: OpaquePermissionDenied,
 ): OpaquePermissionDeniedWire {

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   applyAuditMigration,
   applyDomainMigration,
+  AUDIT_ENTRIES_COLUMNS,
 } from "../../src/storage/migrate.js";
 import {
   deriveAuditKey,
@@ -28,18 +29,25 @@ describe("SQLCipher migrations", () => {
     const key = deriveDomainKey(MASTER, "health");
     const db = openSqlCipher(file, key);
     applyDomainMigration(db);
-    db.prepare(
-      `INSERT INTO records (id, kind, sensitivity, source, occurred_at, payload_json, created_at)
-       VALUES (?, 'metric', 'secret', 'source-x', ?, '{}', ?)`,
-    ).run("r1", new Date().toISOString(), new Date().toISOString());
-    db.prepare(
-      `INSERT INTO metric_points (record_id, metric, value, ts) VALUES (?, ?, ?, ?)`,
-    ).run("r1", "heart_rate", 72, new Date().toISOString());
-    const row = db
-      .prepare(`SELECT value FROM metric_points WHERE record_id = ?`)
-      .get("r1") as { value: number };
-    expect(row.value).toBe(72);
-    expect(() => db.exec(`DELETE FROM records WHERE id = 'r1'`)).toThrow(
+    const now = new Date().toISOString();
+    db.insertRecord({
+      id: "r1",
+      kind: "metric",
+      sensitivity: "secret",
+      source: "source-x",
+      occurred_at: now,
+      payload_json: "{}",
+      created_at: now,
+      tombstoned_at: null,
+    });
+    db.insertMetricPoint({
+      record_id: "r1",
+      metric: "heart_rate",
+      value: 72,
+      ts: now,
+    });
+    expect(db.getMetricValue("r1")).toBe(72);
+    expect(() => db.tryDeleteRecord("r1")).toThrow(
       /tombstones|soft-deleted|ABORT/i,
     );
     db.close();
@@ -50,23 +58,27 @@ describe("SQLCipher migrations", () => {
     );
   });
 
-  it("audit migration: UPDATE/DELETE rejected; no SQLite header", () => {
+  it("audit migration: UPDATE/DELETE rejected; no SQLite header; harness columns", () => {
     dir = mkdtempSync(path.join(tmpdir(), "tonacle-mig-audit-"));
     const file = path.join(dir, "audit.db");
     const key = deriveAuditKey(MASTER);
     const db = openSqlCipher(file, key);
     applyAuditMigration(db);
-    db.prepare(
-      `INSERT INTO audit_log (id, decision, token_id, ts, prev_hmac, hmac)
-       VALUES (1, 'allow', 'tok', ?, 'GENESIS', 'hmac1')`,
-    ).run(new Date().toISOString());
-
-    expect(() =>
-      db.exec(`UPDATE audit_log SET decision = 'deny' WHERE id = 1`),
-    ).toThrow(/append-only|ABORT/i);
-    expect(() => db.exec(`DELETE FROM audit_log WHERE id = 1`)).toThrow(
+    expect(db.tableInfo("audit_entries").map((c) => c.name)).toEqual([
+      ...AUDIT_ENTRIES_COLUMNS,
+    ]);
+    db.insertAuditEntry({
+      id: 1,
+      decision: "allow",
+      token_id: "tok",
+      ts: new Date().toISOString(),
+      prev_hmac: "GENESIS",
+      hmac: "hmac1",
+    });
+    expect(() => db.tryUpdateAuditDecision(1, "deny")).toThrow(
       /append-only|ABORT/i,
     );
+    expect(() => db.tryDeleteAudit(1)).toThrow(/append-only|ABORT/i);
     db.close();
 
     const bytes = readFileSync(file);
@@ -74,21 +86,4 @@ describe("SQLCipher migrations", () => {
       false,
     );
   });
-
-  it("ATTACH is denied by statement guard", () => {
-    dir = mkdtempSync(path.join(tmpdir(), "tonacle-mig-attach-"));
-    const a = path.join(dir, "a.db");
-    const b = path.join(dir, "b.db");
-    const key = deriveDomainKey(MASTER, "health");
-    const dbA = openSqlCipher(a, key);
-    applyDomainMigration(dbA);
-    const dbB = openSqlCipher(b, key);
-    applyDomainMigration(dbB);
-    dbB.close();
-    expect(() =>
-      dbA.exec(`ATTACH DATABASE '${b.replace(/'/g, "''")}' AS other`),
-    ).toThrow(/ATTACH is disabled/i);
-    dbA.close();
-  });
 });
-

@@ -13,10 +13,9 @@ export type DomainDb<D extends Domain> = {
   readonly filePath: string;
 };
 
-/** Typed operation bound to one domain — rejects cross-domain handles at compile time. */
 export type DomainBoundOp<D extends Domain, R> = (db: DomainDb<D>) => R;
 
-/** Internal constructor used only by src/storage — not a public capability. */
+/** Internal constructor used only by src/storage — not re-exported from index. */
 export function __brandDomainDb<D extends Domain>(
   domain: D,
   filePath: string,

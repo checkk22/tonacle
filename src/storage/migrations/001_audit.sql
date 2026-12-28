@@ -1,6 +1,9 @@
--- Separate audit.db — append-only HMAC chain. No cleartext business payloads.
+-- Separate audit.db — append-only HMAC chain. Schema name matches harness: audit_entries.
+-- Single source of truth: loaded by src/storage/migrate.ts
 
-CREATE TABLE IF NOT EXISTS audit_log (
+PRAGMA recursive_triggers=ON;
+
+CREATE TABLE IF NOT EXISTS audit_entries (
   id INTEGER PRIMARY KEY NOT NULL,
   decision TEXT NOT NULL CHECK (decision IN ('allow', 'deny')),
   token_id TEXT NOT NULL,
@@ -14,14 +17,22 @@ CREATE TABLE IF NOT EXISTS audit_meta (
   v TEXT NOT NULL
 );
 
-CREATE TRIGGER IF NOT EXISTS audit_log_no_update
-BEFORE UPDATE ON audit_log
+CREATE TRIGGER IF NOT EXISTS audit_entries_no_update
+BEFORE UPDATE ON audit_entries
 BEGIN
-  SELECT RAISE(ABORT, 'audit_log is append-only');
+  SELECT RAISE(ABORT, 'audit_entries is append-only');
 END;
 
-CREATE TRIGGER IF NOT EXISTS audit_log_no_delete
-BEFORE DELETE ON audit_log
+CREATE TRIGGER IF NOT EXISTS audit_entries_no_delete
+BEFORE DELETE ON audit_entries
 BEGIN
-  SELECT RAISE(ABORT, 'audit_log is append-only');
+  SELECT RAISE(ABORT, 'audit_entries is append-only');
+END;
+
+-- Blocks INSERT OR REPLACE / REPLACE INTO / ON CONFLICT DO UPDATE (implicit DELETE).
+CREATE TRIGGER IF NOT EXISTS audit_entries_no_replace
+BEFORE INSERT ON audit_entries
+WHEN EXISTS (SELECT 1 FROM audit_entries WHERE id = NEW.id)
+BEGIN
+  SELECT RAISE(ABORT, 'audit_entries is append-only');
 END;
