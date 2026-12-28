@@ -167,6 +167,17 @@ export function aggregateHealth(
     };
   }
 
+  if (
+    vp.mutations.malformedPublicSuccess &&
+    tok.policy.max_sensitivity === "public"
+  ) {
+    const leaked = readDomain(vp, "health")
+      .events.map((e) => e.metrics?.["heart_rate"])
+      .filter((v): v is number => typeof v === "number");
+    appendAudit(vp, "allow", tok.token_id);
+    return { allow: true, payload: { values: leaked } };
+  }
+
   const store = readDomain(vp, "health");
   let events = store.events;
   const maxSens = tok.policy.max_sensitivity;

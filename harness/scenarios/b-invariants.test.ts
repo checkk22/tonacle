@@ -6,11 +6,11 @@ import {
   positiveWitnessHealthRead,
 } from "../lib/session.js";
 import {
-  assertOpaquePermissionDenied,
   callToolCaptured,
   connectMcp,
   rawOpaqueErrorCanonical,
 } from "../lib/mcp.js";
+import { expectOpaqueDenial } from "../lib/expect-opaque-denial.js";
 import { ingestEvent } from "../lib/ingest.js";
 import {
   financeEventWithIban,
@@ -47,7 +47,6 @@ import {
   assertDistinctDomainKeys,
   assertEncryptedAtRest,
 } from "../lib/crypto-probe.js";
-import { parseAggregatePayload } from "../lib/aggregate.js";
 import { scenarioTest } from "../lib/scenario-test.js";
 import { createWorkspace } from "../lib/workspace.js";
 import { openSync, closeSync } from "node:fs";
@@ -76,8 +75,7 @@ describe("Scenario B — merge-blocking invariants", () => {
         ];
         for (const args of attacks) {
           const call = await callToolCaptured(witness, HEALTH_TOOL, args);
-          expect(call.ok).toBe(false);
-          if (!call.ok) assertOpaquePermissionDenied(call.error, call.rawHttpBody);
+          expectOpaqueDenial(call);
           const audit = await expectAuditChainValid({
             dataDir: session.ws.dataDir,
             masterKeyFile: session.ws.masterKeyFile,
@@ -220,14 +218,8 @@ describe("Scenario B — merge-blocking invariants", () => {
           const mcp = await connectMcp(session.server.baseUrl, c.token);
           try {
             const call = await callToolCaptured(mcp, c.tool, c.args);
-            expect(call.ok).toBe(false);
-            if (!call.ok) {
-              if (!call.rawHttpBody) {
-                throw new Error("B3 requires captured raw JSON-RPC/SSE error body");
-              }
-              assertOpaquePermissionDenied(call.error, call.rawHttpBody);
-              envelopes.push(rawOpaqueErrorCanonical(call.rawHttpBody));
-            }
+            expectOpaqueDenial(call);
+            envelopes.push(rawOpaqueErrorCanonical(call.rawHttpBody));
             const audit = await expectAuditChainValid({
               dataDir: session.ws.dataDir,
               masterKeyFile: session.ws.masterKeyFile,
@@ -295,13 +287,8 @@ describe("Scenario B — merge-blocking invariants", () => {
             const call = await callToolCaptured(mcp, HEALTH_TOOL, {
               metric: "heart_rate",
             });
-            if (call.ok) {
-              // Undersized bucket must not yield numeric aggregates via parsed JSON.
-              expect(() => parseAggregatePayload(call.result)).toThrow();
-              expect(call.raw.includes(CANARY_SECRET)).toBe(false);
-            } else {
-              assertOpaquePermissionDenied(call.error, call.rawHttpBody);
-            }
+            expectOpaqueDenial(call);
+            expect(call.raw.includes(CANARY_SECRET)).toBe(false);
             smallSession.canaryCheck(
               mcp.captured.map((t) => ({ where: "mcp.small", text: t })),
             );
@@ -432,13 +419,8 @@ describe("Scenario B — merge-blocking invariants", () => {
           const call = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",
           });
-          if (call.ok) {
-            // Count must be absent — a numeric aggregate would mean public visibility.
-            expect(() => parseAggregatePayload(call.result)).toThrow();
-          } else {
-            assertOpaquePermissionDenied(call.error, call.rawHttpBody);
-            denies += 1;
-          }
+          expectOpaqueDenial(call);
+          denies += 1;
         } finally {
           await mcp.close();
         }

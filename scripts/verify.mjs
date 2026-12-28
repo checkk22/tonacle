@@ -98,7 +98,13 @@ const MUTANTS = [
     id: "sensitivity-downgrade",
     bin: "dist/harness/fixtures/vaults/mutants/sensitivity-downgrade/cli.js",
     target: "B6",
-    reasonIncludes: ["toThrow", "to throw", "parseAggregatePayload"],
+    reasonIncludes: ["Opaque denial", "call.ok", "PERMISSION_DENIED"],
+  },
+  {
+    id: "malformed-success",
+    bin: "dist/harness/fixtures/vaults/mutants/malformed-success/cli.js",
+    target: "B6",
+    reasonIncludes: ["Opaque denial", "call.ok", "PERMISSION_DENIED"],
   },
 ];
 

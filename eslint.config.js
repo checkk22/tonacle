@@ -3,6 +3,45 @@ import tseslint from "typescript-eslint";
 
 const domains = ["health", "finance", "home", "docs"];
 
+const harnessRestrictedSyntax = [
+  {
+    selector:
+      "MemberExpression[object.name=/^(test|it|describe)$/][property.name=/^(only|skip|todo|skipIf|runIf)$/]",
+    message:
+      "Harness forbids .only/.skip/.todo/.skipIf/.runIf. Use scenarioTest / test.fails.",
+  },
+  {
+    selector:
+      "CallExpression[callee.object.name=/^(test|it|describe)$/][callee.property.name=/^(only|skip|todo|skipIf|runIf)$/]",
+    message:
+      "Harness forbids .only/.skip/.todo/.skipIf/.runIf. Use scenarioTest / test.fails.",
+  },
+  {
+    selector:
+      "MemberExpression[object.name=/^(test|it|describe)$/][computed=true][property.type=/^(Literal|TemplateLiteral)$/]",
+    message:
+      "Harness forbids bracket access like test['only'] / test[`skip`].",
+  },
+  {
+    selector: "Identifier[name=/^(fit|xit|fdescribe|xdescribe)$/]",
+    message: "Harness forbids fit/xit/fdescribe/xdescribe.",
+  },
+];
+
+const scenarioNoThrow = [
+  {
+    selector: "MemberExpression[property.name='toThrow']",
+    message:
+      "Harness scenarios must not use toThrow / rejects.toThrow. Expected MCP denials go through expectOpaqueDenial.",
+  },
+  {
+    selector:
+      "MemberExpression[object.property.name='rejects'][property.name='toThrow']",
+    message:
+      "Harness scenarios must not use toThrow / rejects.toThrow. Expected MCP denials go through expectOpaqueDenial.",
+  },
+];
+
 const noDynamicEscape = [
   {
     selector: "ImportExpression",
@@ -323,31 +362,7 @@ export default [
       noInlineConfig: true,
     },
     rules: {
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector:
-            "MemberExpression[object.name=/^(test|it|describe)$/][property.name=/^(only|skip|todo|skipIf|runIf)$/]",
-          message:
-            "Harness forbids .only/.skip/.todo/.skipIf/.runIf. Use scenarioTest / test.fails.",
-        },
-        {
-          selector:
-            "CallExpression[callee.object.name=/^(test|it|describe)$/][callee.property.name=/^(only|skip|todo|skipIf|runIf)$/]",
-          message:
-            "Harness forbids .only/.skip/.todo/.skipIf/.runIf. Use scenarioTest / test.fails.",
-        },
-        {
-          selector:
-            "MemberExpression[object.name=/^(test|it|describe)$/][computed=true][property.type=/^(Literal|TemplateLiteral)$/]",
-          message:
-            "Harness forbids bracket access like test['only'] / test[`skip`].",
-        },
-        {
-          selector: "Identifier[name=/^(fit|xit|fdescribe|xdescribe)$/]",
-          message: "Harness forbids fit/xit/fdescribe/xdescribe.",
-        },
-      ],
+      "no-restricted-syntax": ["error", ...harnessRestrictedSyntax],
       "no-restricted-imports": [
         "error",
         {
@@ -398,6 +413,24 @@ export default [
           ],
         },
       ],
+    },
+  },
+  {
+    files: ["harness/scenarios/**/*.{js,ts}"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...harnessRestrictedSyntax,
+        ...scenarioNoThrow,
+      ],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/scenario-tothrow.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...scenarioNoThrow],
     },
   },
 ];

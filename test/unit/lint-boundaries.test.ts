@@ -98,5 +98,15 @@ describe("mechanical domain / storage boundaries", () => {
     expect(result.status, result.stdout + result.stderr).not.toBe(0);
     expect(`${result.stdout}\n${result.stderr}`).toMatch(/getBuiltinModule/i);
   });
+
+  it("rejects toThrow in harness scenarios", () => {
+    const result = eslint(
+      "test/fixtures/lint-boundaries/scenario-tothrow.ts",
+    );
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toMatch(
+      /toThrow|expectOpaqueDenial|no-restricted-syntax/i,
+    );
+  });
 });
 

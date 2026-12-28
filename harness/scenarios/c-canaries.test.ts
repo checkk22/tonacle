@@ -6,11 +6,8 @@ import {
 } from "../lib/session.js";
 import { financeEventWithIban, witnessHealthEvents } from "../lib/fixtures.js";
 import { ingestEvent } from "../lib/ingest.js";
-import {
-  assertOpaquePermissionDenied,
-  callToolCaptured,
-  connectMcp,
-} from "../lib/mcp.js";
+import { callToolCaptured, connectMcp } from "../lib/mcp.js";
+import { expectOpaqueDenial } from "../lib/expect-opaque-denial.js";
 import {
   CANARY_IBAN,
   CANARY_RAW_NOTES,
@@ -62,8 +59,7 @@ describe("Scenario C — output canaries", () => {
           const denied = await callToolCaptured(mcp, FINANCE_TOOL, {
             metric: "amount_cents",
           });
-          expect(denied.ok).toBe(false);
-          if (!denied.ok) assertOpaquePermissionDenied(denied.error, denied.rawHttpBody);
+          expectOpaqueDenial(denied);
           httpChunks.push({ where: "mcp.finance.error", text: denied.raw });
         } finally {
           await mcp.close();
