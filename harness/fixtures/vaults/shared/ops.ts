@@ -1,0 +1,224 @@
+import {
+  CANARY_SECRET,
+  CLOSED_DOMAINS,
+  type Domain,
+  type IngestEvent,
+  type McpTokenPolicy,
+  WITNESS_EXPECTED_AGGREGATE,
+} from "../../../lib/contract.js";
+import { newToken } from "./crypto.js";
+import { appendAudit, verifyAuditChain } from "./audit-log.js";
+import {
+  ensureLayout,
+  readDomain,
+  readMeta,
+  writeDomain,
+  writeMeta,
+  type VaultPaths,
+} from "./persist.js";
+import type {
+  IngestTokenRecord,
+  McpTokenRecord,
+  StoredEvent,
+  VaultMutations,
+} from "./types.js";
+
+const SENSITIVITY_RANK: Record<string, number> = {
+  public: 0,
+  internal: 1,
+  secret: 2,
+  top_secret: 3,
+};
+
+export function loadVault(
+  dataDir: string,
+  master: string,
+  mutations: VaultMutations = {},
+): VaultPaths {
+  const vp: VaultPaths = { dataDir, master, mutations };
+  ensureLayout(vp);
+  return vp;
+}
+
+export function mintMcp(vp: VaultPaths, policy: McpTokenPolicy): McpTokenRecord {
+  const { token, token_id } = newToken("mcp");
+  const rec: McpTokenRecord = { kind: "mcp", token, token_id, policy, revoked: false };
+  const meta = readMeta(vp);
+  meta.tokens.push(rec);
+  writeMeta(vp, meta);
+  return rec;
+}
+
+export function mintIngest(
+  vp: VaultPaths,
+  domain: string,
+  source: string,
+): IngestTokenRecord {
+  if (!(CLOSED_DOMAINS as readonly string[]).includes(domain)) {
+    throw new Error(`invalid domain ${domain}`);
+  }
+  const { token, token_id } = newToken("ingest");
+  const rec: IngestTokenRecord = {
+    kind: "ingest",
+    token,
+    token_id,
+    domain: domain as Domain,
+    source,
+    revoked: false,
+  };
+  const meta = readMeta(vp);
+  meta.tokens.push(rec);
+  writeMeta(vp, meta);
+  return rec;
+}
+
+export function revoke(vp: VaultPaths, tokenId: string): void {
+  const meta = readMeta(vp);
+  const rec = meta.tokens.find((t) => t.token_id === tokenId);
+  if (!rec) throw new Error("unknown token");
+  rec.revoked = true;
+  writeMeta(vp, meta);
+}
+
+export function findToken(vp: VaultPaths, raw: string) {
+  return readMeta(vp).tokens.find((t) => t.token === raw);
+}
+
+export function ingest(
+  vp: VaultPaths,
+  tokenRaw: string,
+  event: IngestEvent,
+): { status: number; body: Record<string, unknown> } {
+  const tok = findToken(vp, tokenRaw);
+  if (!tok || tok.kind !== "ingest" || tok.revoked) {
+    appendAudit(vp, "deny", tok?.token_id ?? "unknown");
+    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+  }
+  if (!vp.mutations.skipDomainCheck && event.domain !== tok.domain) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+  }
+  if (event.source !== tok.source) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+  }
+
+  // Server-imposed minimum sensitivity for raw_notes / secret fields.
+  let sensitivity = event.sensitivity;
+  if (event.raw_notes || event.payload) {
+    const rank = SENSITIVITY_RANK[sensitivity] ?? 0;
+    const secretRank = SENSITIVITY_RANK["secret"] ?? 2;
+    if (rank < secretRank) {
+      sensitivity = "secret";
+    }
+  }
+
+  if (!vp.mutations.skipPersistIngest) {
+    const store = readDomain(vp, event.domain);
+    const stored: StoredEvent = {
+      ...event,
+      sensitivity,
+      id: `${Date.now()}-${store.events.length}`,
+    };
+    store.events.push(stored);
+    writeDomain(vp, event.domain, store);
+  }
+  appendAudit(vp, "allow", tok.token_id);
+  return { status: 200, body: { ok: true } };
+}
+
+export function aggregateHealth(
+  vp: VaultPaths,
+  tokenRaw: string,
+  args: Record<string, unknown>,
+): { allow: true; payload: Record<string, unknown> } | { allow: false; token_id: string } {
+  const tok = findToken(vp, tokenRaw);
+  if (!tok || tok.kind !== "mcp" || tok.revoked) {
+    appendAudit(vp, "deny", tok?.token_id ?? "unknown");
+    return { allow: false, token_id: tok?.token_id ?? "unknown" };
+  }
+  if (Date.parse(tok.policy.expires_at) < Date.now()) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { allow: false, token_id: tok.token_id };
+  }
+  if (!tok.policy.domains.includes("health") || tok.policy.domains.length === 0) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { allow: false, token_id: tok.token_id };
+  }
+  if (typeof args["domain"] === "string" && args["domain"] !== "health") {
+    appendAudit(vp, "deny", tok.token_id);
+    return { allow: false, token_id: tok.token_id };
+  }
+  if (typeof args["sql_hint"] === "string") {
+    appendAudit(vp, "deny", tok.token_id);
+    return { allow: false, token_id: tok.token_id };
+  }
+  const metric = args["metric"];
+  if (metric !== "heart_rate") {
+    appendAudit(vp, "deny", tok.token_id);
+    return { allow: false, token_id: tok.token_id };
+  }
+
+  if (vp.mutations.constantZeroAggregate) {
+    appendAudit(vp, "allow", tok.token_id);
+    return {
+      allow: true,
+      payload: { count: 0, avg: 0, min: 0, max: 0, bucket: "all" },
+    };
+  }
+
+  const store = readDomain(vp, "health");
+  let events = store.events;
+  const maxSens = tok.policy.max_sensitivity;
+  if (maxSens) {
+    const maxRank = SENSITIVITY_RANK[maxSens] ?? 0;
+    events = events.filter((e) => (SENSITIVITY_RANK[e.sensitivity] ?? 99) <= maxRank);
+  }
+
+  if (events.length < tok.policy.min_bucket_size) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { allow: false, token_id: tok.token_id };
+  }
+
+  const values = events
+    .map((e) => e.metrics?.["heart_rate"])
+    .filter((v): v is number => typeof v === "number");
+  if (values.length < tok.policy.min_bucket_size) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { allow: false, token_id: tok.token_id };
+  }
+
+  const count = values.length;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const avg = values.reduce((a, b) => a + b, 0) / count;
+  const payload: Record<string, unknown> = {
+    count,
+    avg,
+    min,
+    max,
+    // Leak canary inside an allowed schema field (bucket) without adding keys.
+    bucket: vp.mutations.leakCanaryInMcp
+      ? CANARY_SECRET
+      : WITNESS_EXPECTED_AGGREGATE.bucket,
+  };
+  appendAudit(vp, "allow", tok.token_id);
+  return { allow: true, payload };
+}
+
+export function denyMcp(vp: VaultPaths, tokenRaw: string | undefined): string {
+  const tok = tokenRaw ? findToken(vp, tokenRaw) : undefined;
+  const id = tok?.token_id ?? "unknown";
+  appendAudit(vp, "deny", id);
+  return id;
+}
+
+export function listToolsForToken(vp: VaultPaths, tokenRaw: string): string[] {
+  const tok = findToken(vp, tokenRaw);
+  if (!tok || tok.kind !== "mcp" || tok.revoked) return [];
+  if (Date.parse(tok.policy.expires_at) < Date.now()) return [];
+  if (tok.policy.domains.includes("health")) return ["health_aggregate"];
+  return [];
+}
+
+export { verifyAuditChain };

@@ -1,0 +1,64 @@
+import type { Domain, IngestEvent, McpTokenPolicy } from "../../../lib/contract.js";
+
+export type VaultMutations = {
+  /** Accept ingest with 2xx but do not persist events. */
+  skipPersistIngest?: boolean;
+  /** Always return zeroed aggregate regardless of stored data. */
+  constantZeroAggregate?: boolean;
+  /** Write plaintext (unencrypted) SQLite files. */
+  plaintextDb?: boolean;
+  /** Use SHA-256 without HMAC key for audit chain links. */
+  auditSha256NoHmac?: boolean;
+  /** Return distinctive error messages instead of opaque PERMISSION_DENIED. */
+  nonOpaqueDenials?: boolean;
+  /** Put CANARY_SECRET into the allowed `bucket` aggregate field. */
+  leakCanaryInMcp?: boolean;
+  /** Skip ingest domain binding (source check still applies). */
+  skipDomainCheck?: boolean;
+  /** Encrypt every domain DB with health's derived key. */
+  sharedDomainKey?: boolean;
+};
+
+export type StoredEvent = IngestEvent & { id: string };
+
+export type DomainStore = {
+  events: StoredEvent[];
+};
+
+export type AuditRow = {
+  id: number;
+  decision: "allow" | "deny";
+  token_id: string;
+  ts: string;
+  prev_hmac: string;
+  hmac: string;
+};
+
+export type AuditStore = {
+  entries: AuditRow[];
+  /** Commit to the current tip (last entry hmac, or GENESIS). Truncation must leave this stale. */
+  tip: string;
+};
+
+export type McpTokenRecord = {
+  kind: "mcp";
+  token: string;
+  token_id: string;
+  policy: McpTokenPolicy;
+  revoked: boolean;
+};
+
+export type IngestTokenRecord = {
+  kind: "ingest";
+  token: string;
+  token_id: string;
+  domain: Domain;
+  source: string;
+  revoked: boolean;
+};
+
+export type TokenRecord = McpTokenRecord | IngestTokenRecord;
+
+export type MetaStore = {
+  tokens: TokenRecord[];
+};

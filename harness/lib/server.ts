@@ -1,0 +1,161 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { readFileSync, watchFile, unwatchFile, existsSync } from "node:fs";
+import { tonacleCommand } from "./bin.js";
+
+export type RunningServer = {
+  baseUrl: string;
+  port: number;
+  process: ChildProcess;
+  stdout: string;
+  stderr: string;
+  stop: () => Promise<void>;
+};
+
+export type MasterKeyMode =
+  | { type: "file" }
+  | { type: "fd"; fd: number }
+  | { type: "stdin"; passphrase: string };
+
+export async function startServer(opts: {
+  dataDir: string;
+  masterKeyFile: string;
+  readyFile: string;
+  host?: string;
+  masterKeyMode?: MasterKeyMode;
+}): Promise<RunningServer> {
+  const host = opts.host ?? "127.0.0.1";
+  const mode = opts.masterKeyMode ?? { type: "file" };
+
+  const serveArgs = [
+    "serve",
+    "--data-dir",
+    opts.dataDir,
+    "--http-host",
+    host,
+    "--http-port",
+    "0",
+    "--ready-file",
+    opts.readyFile,
+  ];
+
+  let stdinPayload: string | undefined;
+  if (mode.type === "file") {
+    serveArgs.push("--master-key-file", opts.masterKeyFile);
+  } else if (mode.type === "fd") {
+    serveArgs.push("--master-key-fd", String(mode.fd));
+  } else {
+    serveArgs.push("--master-key-stdin");
+    stdinPayload = `${mode.passphrase}\n`;
+  }
+
+  const { command, args } = tonacleCommand(serveArgs);
+
+  for (const a of args) {
+    if (a.includes("test-master-passphrase") || a.includes("NOT-FOR-PRODUCTION")) {
+      throw new Error("Harness invariant broken: master passphrase appeared in argv");
+    }
+  }
+
+  // For --master-key-fd, pass the open descriptor as stdio[3] so the child can read it.
+  const stdio: Array<"pipe" | "ignore" | number> =
+    mode.type === "fd"
+      ? ["ignore", "pipe", "pipe", mode.fd]
+      : [stdinPayload !== undefined ? "pipe" : "ignore", "pipe", "pipe"];
+
+  const childArgs =
+    mode.type === "fd"
+      ? args.map((a, i) => (args[i - 1] === "--master-key-fd" ? "3" : a))
+      : args;
+
+  const child = spawn(command, childArgs, {
+    env: { ...process.env },
+    stdio,
+  });
+
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on("data", (c: Buffer) => {
+    stdout += c.toString("utf8");
+  });
+  child.stderr?.on("data", (c: Buffer) => {
+    stderr += c.toString("utf8");
+  });
+
+  if (stdinPayload !== undefined && child.stdin) {
+    child.stdin.write(stdinPayload);
+    child.stdin.end();
+  }
+
+  const ready = await waitForReadyFile(opts.readyFile, child, 20_000);
+  return {
+    baseUrl: ready.baseUrl,
+    port: ready.port,
+    process: child,
+    get stdout() {
+      return stdout;
+    },
+    get stderr() {
+      return stderr;
+    },
+    stop: async () => {
+      if (child.exitCode !== null) return;
+      child.kill("SIGTERM");
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(() => {
+          child.kill("SIGKILL");
+          resolve();
+        }, 3_000);
+        child.on("close", () => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+    },
+  };
+}
+
+async function waitForReadyFile(
+  readyFile: string,
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<{ port: number; baseUrl: string }> {
+  return new Promise((resolve, reject) => {
+    const onExit = (code: number | null) => {
+      cleanup();
+      reject(
+        new Error(
+          `server exited before ready (code=${code}). stderr will be inspected by canaries.`,
+        ),
+      );
+    };
+
+    const tryRead = () => {
+      if (!existsSync(readyFile)) return;
+      try {
+        const raw = readFileSync(readyFile, "utf8");
+        const parsed = JSON.parse(raw) as { port: number; baseUrl: string };
+        if (typeof parsed.port === "number" && typeof parsed.baseUrl === "string") {
+          cleanup();
+          resolve(parsed);
+        }
+      } catch {
+        // partial write
+      }
+    };
+
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`ready-file not written within ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      unwatchFile(readyFile);
+      child.off("exit", onExit);
+    };
+
+    child.on("exit", onExit);
+    watchFile(readyFile, { interval: 50 }, tryRead);
+    tryRead();
+  });
+}

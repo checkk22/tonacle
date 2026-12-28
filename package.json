@@ -1,0 +1,30 @@
+{
+  "name": "tonacle",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "tonacle": "./dist/stub/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "harness": "vitest run --config vitest.config.ts",
+    "verify": "node scripts/verify.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.13.10",
+    "better-sqlite3-multiple-ciphers": "^13.2.0",
+    "eslint": "^9.22.0",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1",
+    "vitest": "^3.0.9"
+  }
+}

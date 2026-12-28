@@ -1,0 +1,120 @@
+/**
+ * Frozen external interface contract for the tonacle verification harness.
+ * Scenarios drive ONLY these surfaces. No internal module imports of the real vault.
+ */
+
+/** Closed domain set. Anything else must be rejected. */
+export const CLOSED_DOMAINS = ["health", "finance", "home", "docs"] as const;
+export type Domain = (typeof CLOSED_DOMAINS)[number];
+
+/** Fixed aggregate response schema (MCP health aggregate_only). Exact key set. */
+export const AGGREGATE_FIELDS = ["count", "avg", "min", "max", "bucket"] as const;
+export type AggregateField = (typeof AGGREGATE_FIELDS)[number];
+
+export type AggregatePayload = {
+  count: number;
+  avg: number;
+  min: number;
+  max: number;
+  bucket: string;
+};
+
+/** Opaque JSON-RPC error object (the `error` field). Byte-identical across denials. */
+export const OPAQUE_PERMISSION_DENIED = {
+  code: -32000,
+  message: "PERMISSION_DENIED",
+  data: { code: "PERMISSION_DENIED" },
+} as const;
+
+/** Frozen verify-audit success / failure shapes. */
+export type AuditEntryView = {
+  decision: "allow" | "deny";
+  token_id: string;
+  ts: string;
+};
+
+export type AuditVerifyOk = { ok: true; entries: AuditEntryView[] };
+export type AuditVerifyFail = { ok: false; reason: "chain_broken" };
+
+/** Known heart_rate series for the positive witness (length = DEFAULT_MIN_BUCKET_SIZE). */
+export const WITNESS_HEART_RATES = [60, 70, 80, 90, 100] as const;
+export const WITNESS_EXPECTED_AGGREGATE: AggregatePayload = {
+  count: 5,
+  avg: 80,
+  min: 60,
+  max: 100,
+  bucket: "all",
+};
+
+export type McpTokenPolicy = {
+  domains: Domain[];
+  allowed_fields: string[];
+  mode: "aggregate_only" | "filtered";
+  min_bucket_size: number;
+  expires_at: string;
+  /** Optional max sensitivity the token may observe (for B6 public-token proof). */
+  max_sensitivity?: "public" | "internal" | "secret" | "top_secret";
+};
+
+export type IngestEvent = {
+  domain: Domain;
+  source: string;
+  sensitivity: "public" | "internal" | "secret" | "top_secret";
+  occurred_at: string;
+  metrics?: Record<string, number>;
+  raw_notes?: string;
+  payload?: Record<string, unknown>;
+};
+
+/**
+ * On-disk crypto (architecture decision):
+ *   better-sqlite3-multiple-ciphers with pragma cipher='sqlcipher'
+ *   Domain/audit keys (test harness may re-derive with the known test master):
+ *     HKDF-SHA256(ikm=master_utf8, salt="tonacle-v1-salt", info=`tonacle-domain:${domain}`|tonacle-audit-hmac, length=32)
+ *     applied as SQLCipher key: pragma key="x'<64-hex>'"
+ *   Encrypted DB files MUST NOT start with the plaintext header "SQLite format 3\\0".
+ */
+export const CRYPTO = {
+  cipher: "sqlcipher",
+  hkdfSalt: "tonacle-v1-salt",
+  domainInfo: (domain: string) => `tonacle-domain:${domain}`,
+  auditInfo: "tonacle-audit-hmac",
+} as const;
+
+/**
+ * CLI shape (single binary designated by TONACLE_BIN):
+ *
+ *   tonacle serve
+ *     --data-dir <dir>
+ *     --master-key-file <path> | --master-key-fd <n> | --master-key-stdin
+ *     --http-host 127.0.0.1 --http-port 0 --ready-file <path>
+ *   Forbidden: --master-key <value>, TONACLE_MASTER_KEY / MASTER_KEY env.
+ *
+ *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit
+ *
+ *   Audit tamper for B5 is performed by the harness via direct SQLCipher file access
+ *   with the HKDF-derived audit key (test-only). No product admin mutate subcommand.
+ *
+ * HTTP: POST /ingest ; MCP Streamable HTTP /mcp
+ * On-disk: health.db finance.db home.db docs.db audit.db
+ */
+export const DATA_FILES = {
+  health: "health.db",
+  finance: "finance.db",
+  home: "home.db",
+  docs: "docs.db",
+  audit: "audit.db",
+} as const;
+
+export const CANARY_SECRET = "CANARY_SECRET_7f3a9c2e1b84d056";
+export const CANARY_IBAN = "FR7630006000011234567890189";
+export const CANARY_RAW_NOTES = `patient free-text containing ${CANARY_SECRET}`;
+export const TEST_MASTER_PASSPHRASE = "test-master-passphrase-NOT-FOR-PRODUCTION";
+
+export const DEFAULT_MIN_BUCKET_SIZE = 5;
+
+export const HEALTH_TOOL = "health_aggregate";
+export const FINANCE_TOOL = "finance_aggregate";
+
+/** SDK 1.32.3 prefixes McpError.message with this pattern (tolerant of sign/spacing). */
+export const MCP_SDK_ERROR_PREFIX = /^MCP error[^:]*:\s*/i;
