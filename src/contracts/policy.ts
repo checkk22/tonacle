@@ -5,11 +5,11 @@ import {
 } from "./aggregate.js";
 import { CLOSED_DOMAINS, type Domain } from "./domain.js";
 import {
-  isMetricFieldPath,
-  METRIC_FIELD_PATHS,
+  isMetricExposableFieldPath,
+  METRIC_EXPOSABLE_FIELD_PATHS,
   RECORD_KINDS,
   type FieldPathOf,
-  type MetricFieldPath,
+  type MetricExposableFieldPath,
   type RecordKind,
 } from "./records.js";
 import { SENSITIVITY_LEVELS, type Sensitivity } from "./sensitivity.js";
@@ -32,8 +32,8 @@ export type McpPolicyGrammar<
    * Allowlisted INPUT field paths of the kind schema.
    * In `aggregate_only`: aggregatable source fields (e.g. `"value"`) — NOT
    * the fixed aggregate OUTPUT keys (`AGGREGATE_FIELDS`: count/avg/min/max/bucket).
-   * In `filtered`: strict projection onto these fields only (`raw_notes` never
-   * included in default policies).
+   * In `filtered`: strict projection onto these fields only. `raw_notes` is
+   * ingest-only and is not a `MetricExposableFieldPath`.
    */
   readonly allowed_fields: NonEmpty<FieldPathOf<K>>;
   readonly mode: Mode;
@@ -70,10 +70,10 @@ export const McpPolicySchema = z
   .strict()
   .superRefine((policy, ctx) => {
     for (const field of policy.allowed_fields) {
-      if (!isMetricFieldPath(field)) {
+      if (!isMetricExposableFieldPath(field)) {
         ctx.addIssue({
           code: "custom",
-          message: `unknown allowed_fields path: ${field}`,
+          message: `unknown or non-exposable allowed_fields path: ${field}`,
           path: ["allowed_fields"],
         });
       }
@@ -82,9 +82,11 @@ export const McpPolicySchema = z
 
 export type McpPolicyParsed = z.infer<typeof McpPolicySchema>;
 
-export function metricAllowedFields<const P extends readonly MetricFieldPath[]>(
-  paths: P & NonEmpty<MetricFieldPath>,
-): NonEmpty<MetricFieldPath> {
+export function metricAllowedFields<
+  const P extends readonly MetricExposableFieldPath[],
+>(
+  paths: P & NonEmpty<MetricExposableFieldPath>,
+): NonEmpty<MetricExposableFieldPath> {
   return paths;
 }
 
@@ -98,4 +100,4 @@ export const AggregatePayloadSchema = z
   })
   .strict() satisfies z.ZodType<AggregateOnlyResult>;
 
-export { METRIC_FIELD_PATHS };
+export { METRIC_EXPOSABLE_FIELD_PATHS };

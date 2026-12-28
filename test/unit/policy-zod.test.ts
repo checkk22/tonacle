@@ -30,6 +30,32 @@ describe("McpPolicySchema strict + harness alignment", () => {
     expect(parsed.success).toBe(false);
   });
 
+  it("rejects allowed_fields raw_notes in filtered and aggregate_only", () => {
+    for (const mode of ["filtered", "aggregate_only"] as const) {
+      const parsed = McpPolicySchema.safeParse({
+        domains: ["health"],
+        kinds: ["metric"],
+        allowed_fields: ["raw_notes"],
+        mode,
+        min_bucket_size: 5,
+        expires_at: "2099-01-01T00:00:00Z",
+      });
+      expect(parsed.success, mode).toBe(false);
+    }
+  });
+
+  it("rejects empty domains", () => {
+    const parsed = McpPolicySchema.safeParse({
+      domains: [],
+      kinds: ["metric"],
+      allowed_fields: ["value"],
+      mode: "aggregate_only",
+      min_bucket_size: 5,
+      expires_at: "2099-01-01T00:00:00Z",
+    });
+    expect(parsed.success).toBe(false);
+  });
+
   it("rejects unknown keys (strict) including writes/raw_notes/iban", () => {
     for (const extra of [{ writes: true }, { raw_notes: "x" }, { iban: "FR76" }]) {
       const parsed = McpPolicySchema.safeParse({
@@ -45,7 +71,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
     }
   });
 
-  it("rejects unknown keys inside metric fields (raw_notes is allowed optional)", () => {
+  it("rejects unknown keys inside metric fields (raw_notes is allowed optional ingest)", () => {
     expect(
       MetricFieldsSchema.safeParse({
         metric: "heart_rate",

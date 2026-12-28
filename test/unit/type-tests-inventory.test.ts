@@ -11,27 +11,27 @@ const typeTestsDir = path.resolve(
 const REQUIRED_PROOFS = [
   {
     file: "branded-db.ts",
-    needle: "DomainDb<\"finance\"> is not assignable",
+    needles: ['DomainDb<"finance"> is not assignable'],
   },
   {
     file: "policy-kinds.ts",
-    needle: "kinds must be a non-empty tuple",
+    needles: ["kinds must be a non-empty tuple"],
   },
   {
     file: "allowed-fields.ts",
-    needle: "unknown field path",
+    needles: ["unknown field path", "raw_notes is ingest-only"],
   },
   {
     file: "opaque-denial.ts",
-    needle: "non-branded object is not assignable",
+    needles: ["non-branded object is not assignable"],
   },
   {
     file: "ingest-token.ts",
-    needle: "ingest token requires domain",
+    needles: ["ingest token requires domain"],
   },
   {
     file: "verified-token-request.ts",
-    needle: "VerifiedToken for request A cannot be used with request B",
+    needles: ["VerifiedToken for request A cannot be used with request B"],
   },
 ] as const;
 
@@ -45,7 +45,9 @@ describe("@ts-expect-error type proofs inventory", () => {
     for (const proof of REQUIRED_PROOFS) {
       const src = readFileSync(path.join(typeTestsDir, proof.file), "utf8");
       expect(src).toContain("@ts-expect-error");
-      expect(src).toContain(proof.needle);
+      for (const needle of proof.needles) {
+        expect(src).toContain(needle);
+      }
     }
   });
 });

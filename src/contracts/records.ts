@@ -6,18 +6,25 @@ import { SensitivitySchema, type Sensitivity } from "./sensitivity.js";
 export const RECORD_KINDS = ["metric"] as const;
 export type RecordKind = (typeof RECORD_KINDS)[number];
 
-export const MetricFieldsSchema = z
+/**
+ * Fields accepted at ingest for kind `metric`.
+ * `raw_notes` is optional sensitive free text — never exposable via policy.
+ */
+export const MetricInputFieldsSchema = z
   .object({
     metric: z.string().min(1),
     value: z.number(),
     ts: z.string().min(1),
     tags: z.array(z.string()).optional(),
-    /** Sensitive free text — optional; never in default policies; canary-tested. */
     raw_notes: z.string().optional(),
   })
   .strict();
 
-export type MetricFields = z.infer<typeof MetricFieldsSchema>;
+export type MetricInputFields = z.infer<typeof MetricInputFieldsSchema>;
+
+/** @deprecated Use MetricInputFieldsSchema — kept as ingest alias. */
+export const MetricFieldsSchema = MetricInputFieldsSchema;
+export type MetricFields = MetricInputFields;
 
 export type MetricRecord = {
   readonly kind: "metric";
@@ -25,7 +32,7 @@ export type MetricRecord = {
   readonly sensitivity: Sensitivity;
   readonly source: string;
   readonly occurred_at: string;
-  readonly fields: MetricFields;
+  readonly fields: MetricInputFields;
 };
 
 export type DomainRecord = MetricRecord;
@@ -37,7 +44,7 @@ export const MetricRecordSchema = z
     sensitivity: SensitivitySchema,
     source: z.string().min(1),
     occurred_at: z.string().min(1),
-    fields: MetricFieldsSchema,
+    fields: MetricInputFieldsSchema,
   })
   .strict();
 
@@ -45,30 +52,58 @@ export const DomainRecordSchema = z.discriminatedUnion("kind", [
   MetricRecordSchema,
 ]);
 
+/** Paths that may be ingested on kind metric. */
+export type MetricInputFieldPath =
+  | "metric"
+  | "value"
+  | "ts"
+  | "tags"
+  | "raw_notes";
+
 /**
- * Paths inside the metric kind schema.
- * Policy `allowed_fields` lists INPUT paths (aggregatable / projectable),
- * never the fixed aggregate OUTPUT keys (`AGGREGATE_FIELDS`).
+ * Paths a policy may allow. `raw_notes` is excluded — ingest-only, never
+ * projectable / aggregatable through MCP.
  */
-export type MetricFieldPath = "metric" | "value" | "ts" | "tags" | "raw_notes";
+export type MetricExposableFieldPath = "metric" | "value" | "ts" | "tags";
 
 export type FieldPathsForKind = {
-  metric: MetricFieldPath;
+  metric: MetricExposableFieldPath;
 };
 
 export type FieldPathOf<K extends RecordKind> = FieldPathsForKind[K];
 
-export const METRIC_FIELD_PATHS = [
+export const METRIC_INPUT_FIELD_PATHS = [
   "metric",
   "value",
   "ts",
   "tags",
   "raw_notes",
-] as const satisfies readonly MetricFieldPath[];
+] as const satisfies readonly MetricInputFieldPath[];
 
-export function isMetricFieldPath(path: string): path is MetricFieldPath {
-  return (METRIC_FIELD_PATHS as readonly string[]).includes(path);
+export const METRIC_EXPOSABLE_FIELD_PATHS = [
+  "metric",
+  "value",
+  "ts",
+  "tags",
+] as const satisfies readonly MetricExposableFieldPath[];
+
+/** Policy allowlist check — exposable paths only (`raw_notes` rejected). */
+export function isMetricExposableFieldPath(
+  path: string,
+): path is MetricExposableFieldPath {
+  return (METRIC_EXPOSABLE_FIELD_PATHS as readonly string[]).includes(path);
 }
+
+/** @deprecated Prefer isMetricExposableFieldPath for policies. */
+export function isMetricFieldPath(path: string): path is MetricExposableFieldPath {
+  return isMetricExposableFieldPath(path);
+}
+
+/** @deprecated Prefer METRIC_EXPOSABLE_FIELD_PATHS for policies. */
+export const METRIC_FIELD_PATHS = METRIC_EXPOSABLE_FIELD_PATHS;
+
+/** @deprecated Prefer MetricExposableFieldPath for policies. */
+export type MetricFieldPath = MetricExposableFieldPath;
 
 /** HTTP ingest wire schema (harness IngestEvent) — product boundary, .strict(). */
 export const IngestEventSchema = z

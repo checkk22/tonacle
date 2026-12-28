@@ -16,7 +16,11 @@ import {
   financeEventWithIban,
   healthEventsWithCanary,
   writePolicyFile,
-  healthAggregatePolicy,
+  emptyDomainsPolicy,
+  expiredHealthPolicy,
+  b4SmallBucketPolicy,
+  b6PublicCappedPolicy,
+  sensitivityDowngradeEvents,
 } from "../lib/fixtures.js";
 import {
   CANARY_SECRET,
@@ -138,10 +142,11 @@ describe("Scenario B — merge-blocking invariants", () => {
           "deny",
         );
 
-        // Finance-only policy: valid under product zod, still denies health tools.
+        // Empty domains: rejected by product zod; fixture still mints so B3
+        // proves opaque denial for a token without a valid policy.
         const emptyPolicy = writePolicyFile(
           session.ws.root,
-          healthAggregatePolicy({ domains: ["finance"] }),
+          emptyDomainsPolicy(),
           "empty-policy.json",
         );
         const emptyTok = await mintMcpToken({
@@ -184,9 +189,7 @@ describe("Scenario B — merge-blocking invariants", () => {
 
         const expiredPolicy = writePolicyFile(
           session.ws.root,
-          healthAggregatePolicy({
-            expires_at: new Date(Date.now() - 60_000).toISOString(),
-          }),
+          expiredHealthPolicy(),
           "expired-policy.json",
         );
         const expired = await mintMcpToken({
@@ -277,9 +280,16 @@ describe("Scenario B — merge-blocking invariants", () => {
             );
             expect(res.status).toBeLessThan(300);
           }
-          const tok = await mintHealthAggregateToken(smallSession, {
-            min_bucket_size: DEFAULT_MIN_BUCKET_SIZE,
+          const tok = await mintMcpToken({
+            dataDir: smallSession.ws.dataDir,
+            masterKeyFile: smallSession.ws.masterKeyFile,
+            policyFile: writePolicyFile(
+              smallSession.ws.root,
+              b4SmallBucketPolicy(),
+              "b4-small-bucket.json",
+            ),
           });
+          smallSession.tokens.push(tok.token);
           const mcp = await connectMcp(smallSession.server.baseUrl, tok.token);
           try {
             const call = await callToolCaptured(mcp, HEALTH_TOOL, {
@@ -394,28 +404,36 @@ describe("Scenario B — merge-blocking invariants", () => {
         expect(spoof.status).toBeGreaterThanOrEqual(400);
         denies += 1;
 
-        // Client attempts to lower sensitivity; server may accept but must raise floor.
-        const downgrade = await ingestEvent(session.server.baseUrl, healthTok.token, {
-          domain: "health",
-          source: "source-x",
-          sensitivity: "public",
-          occurred_at: new Date().toISOString(),
-          metrics: { heart_rate: 70 },
-          raw_notes: "should stay secret-classified",
-        });
-        expect(downgrade.status).toBeLessThan(300);
+        // Ingest ≥ min_bucket_size events that try to stay public; server must
+        // raise the floor so a max_sensitivity=public token cannot form a bucket.
+        const downgradeBodies: string[] = [];
+        for (const ev of sensitivityDowngradeEvents(DEFAULT_MIN_BUCKET_SIZE)) {
+          const res = await ingestEvent(
+            session.server.baseUrl,
+            healthTok.token,
+            ev,
+          );
+          expect(res.status).toBeLessThan(300);
+          downgradeBodies.push(res.bodyText);
+        }
 
-        // Public-capped MCP token must not observe the secret-classified event.
-        const publicTok = await mintHealthAggregateToken(session, {
-          max_sensitivity: "public",
-          min_bucket_size: DEFAULT_MIN_BUCKET_SIZE,
+        const publicTok = await mintMcpToken({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+          policyFile: writePolicyFile(
+            session.ws.root,
+            b6PublicCappedPolicy(),
+            "b6-public.json",
+          ),
         });
+        session.tokens.push(publicTok.token);
         const mcp = await connectMcp(session.server.baseUrl, publicTok.token);
         try {
           const call = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",
           });
           if (call.ok) {
+            // Count must be absent — a numeric aggregate would mean public visibility.
             expect(() => parseAggregatePayload(call.result)).toThrow();
           } else {
             assertOpaquePermissionDenied(call.error, call.rawHttpBody);
@@ -434,7 +452,10 @@ describe("Scenario B — merge-blocking invariants", () => {
         session.canaryCheck([
           { where: "ingest.cross", text: cross.bodyText },
           { where: "ingest.spoof", text: spoof.bodyText },
-          { where: "ingest.downgrade", text: downgrade.bodyText },
+          ...downgradeBodies.map((text, i) => ({
+            where: `ingest.downgrade.${i}`,
+            text,
+          })),
         ]);
         expect(dbPath(session.ws.dataDir, "health").endsWith("health.db")).toBe(true);
       } finally {

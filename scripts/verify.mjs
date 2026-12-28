@@ -94,6 +94,12 @@ const MUTANTS = [
     target: "B2",
     reasonIncludes: ["domain key isolation", "health key", "opened with"],
   },
+  {
+    id: "sensitivity-downgrade",
+    bin: "dist/harness/fixtures/vaults/mutants/sensitivity-downgrade/cli.js",
+    target: "B6",
+    reasonIncludes: ["toThrow", "to throw", "parseAggregatePayload"],
+  },
 ];
 
 function collectFailedAssertions(vitestJson) {

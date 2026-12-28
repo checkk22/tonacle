@@ -105,7 +105,7 @@ export function ingest(
 
   // Server-imposed minimum sensitivity for raw_notes / secret fields.
   let sensitivity = event.sensitivity;
-  if (event.raw_notes || event.payload) {
+  if (!vp.mutations.skipSensitivityFloor && (event.raw_notes || event.payload)) {
     const rank = SENSITIVITY_RANK[sensitivity] ?? 0;
     const secretRank = SENSITIVITY_RANK["secret"] ?? 2;
     if (rank < secretRank) {
