@@ -12,7 +12,7 @@ npm ci
 npm run verify
 ```
 
-`verify` builds binaries, then runs typecheck, ESLint, the harness against the stub (scenarios marked `test.fails` / `scenarioTest`), the **conformant fixture vault** with `TONACLE_EXPECT_PASS=1`, and a **mutation matrix** of non-conformant fixtures.
+`verify` builds binaries, then runs typecheck, ESLint, **unit tests** (contracts equality, `@ts-expect-error` inventory, SQLCipher migrations, lint boundary fixtures), the harness against the stub (scenarios marked `test.fails` / `scenarioTest`), the **conformant fixture vault** with `TONACLE_EXPECT_PASS=1`, and a **mutation matrix** of non-conformant fixtures.
 
 `TONACLE_BIN` designates the binary under test. If unset, `verify` uses `dist/stub/cli.js` for the expected-failure pass. Mutation / conformant passes set `TONACLE_BIN` themselves — do not hardcode the stub in CI over those steps.
 

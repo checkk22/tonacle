@@ -176,14 +176,15 @@ export async function listToolNames(client: Client): Promise<string[]> {
   return listed.tools.map((t) => t.name);
 }
 
+export type McpCapturedCall =
+  | { ok: true; result: unknown; raw: string }
+  | { ok: false; error: unknown; raw: string; rawHttpBody?: string };
+
 export async function callToolCaptured(
   session: McpSession,
   name: string,
   args: Record<string, unknown>,
-): Promise<
-  | { ok: true; result: unknown; raw: string }
-  | { ok: false; error: unknown; raw: string; rawHttpBody?: string }
-> {
+): Promise<McpCapturedCall> {
   const before = session.rawJsonRpcErrorBodies.length;
   try {
     const result = await session.client.callTool({ name, arguments: args });

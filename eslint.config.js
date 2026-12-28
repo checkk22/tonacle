@@ -1,16 +1,151 @@
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
+const domains = ["health", "finance", "home", "docs"];
+
+const harnessRestrictedSyntax = [
+  {
+    selector:
+      "MemberExpression[object.name=/^(test|it|describe)$/][property.name=/^(only|skip|todo|skipIf|runIf)$/]",
+    message:
+      "Harness forbids .only/.skip/.todo/.skipIf/.runIf. Use scenarioTest / test.fails.",
+  },
+  {
+    selector:
+      "CallExpression[callee.object.name=/^(test|it|describe)$/][callee.property.name=/^(only|skip|todo|skipIf|runIf)$/]",
+    message:
+      "Harness forbids .only/.skip/.todo/.skipIf/.runIf. Use scenarioTest / test.fails.",
+  },
+  {
+    selector:
+      "MemberExpression[object.name=/^(test|it|describe)$/][computed=true][property.type=/^(Literal|TemplateLiteral)$/]",
+    message:
+      "Harness forbids bracket access like test['only'] / test[`skip`].",
+  },
+  {
+    selector: "Identifier[name=/^(fit|xit|fdescribe|xdescribe)$/]",
+    message: "Harness forbids fit/xit/fdescribe/xdescribe.",
+  },
+];
+
+const scenarioNoThrow = [
+  {
+    selector: "MemberExpression[property.name='toThrow']",
+    message:
+      "Harness scenarios must not use toThrow / rejects.toThrow. Expected MCP denials go through expectOpaqueDenial.",
+  },
+  {
+    selector:
+      "MemberExpression[object.property.name='rejects'][property.name='toThrow']",
+    message:
+      "Harness scenarios must not use toThrow / rejects.toThrow. Expected MCP denials go through expectOpaqueDenial.",
+  },
+];
+
+const noDynamicEscape = [
+  {
+    selector: "ImportExpression",
+    message: "Dynamic import() is forbidden in src (boundary escape).",
+  },
+  {
+    selector:
+      "CallExpression[callee.name='require'], CallExpression[callee.object.name='require']",
+    message: "require() is forbidden in src (boundary escape).",
+  },
+  {
+    selector:
+      "CallExpression[callee.name='createRequire'], CallExpression[callee.property.name='createRequire']",
+    message: "createRequire is forbidden in src (boundary escape).",
+  },
+  {
+    // Blocks `import { createRequire as cr }` and `import * as mod` from node:module.
+    selector:
+      "ImportDeclaration[source.value='node:module'], ImportDeclaration[source.value='module']",
+    message: "Importing node:module is forbidden outside src/storage.",
+  },
+  {
+    selector:
+      "CallExpression[callee.object.name='process'][callee.property.name='getBuiltinModule']",
+    message: "process.getBuiltinModule is forbidden outside src/storage.",
+  },
+];
+
+/** Merged bans for a domain folder: other domains + harness/stub + sqlite + node:sqlite. */
+function domainRestrictedImports(domain) {
+  const others = domains.filter((d) => d !== domain);
+  return {
+    files: [`src/domains/${domain}/**/*.{js,ts}`],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "better-sqlite3-multiple-ciphers",
+              message: "SQLite access is confined to src/storage.",
+            },
+            {
+              name: "better-sqlite3",
+              message: "SQLite access is confined to src/storage.",
+            },
+            {
+              name: "node:sqlite",
+              message: "node:sqlite is forbidden outside controlled storage.",
+            },
+            {
+              name: "sqlite",
+              message: "sqlite is forbidden outside controlled storage.",
+            },
+          ],
+          patterns: [
+            ...others.map((other) => ({
+              group: [
+                `**/domains/${other}/**`,
+                `**/domains/${other}`,
+                `../${other}/**`,
+                `../${other}`,
+                `../../${other}/**`,
+              ],
+              message: `Domain "${domain}" must not import domain "${other}".`,
+            })),
+            {
+              group: ["**/harness/**", "**/stub/**"],
+              message: "Product modules must not import harness or stub.",
+            },
+            {
+              group: ["better-sqlite3", "better-sqlite3-multiple-ciphers"],
+              message: "SQLite access is confined to src/storage.",
+            },
+          ],
+        },
+      ],
+    },
+  };
+}
+
 /** @type {import("eslint").Linter.Config[]} */
 export default [
   {
-    ignores: ["dist/**", "node_modules/**", "coverage/**"],
+    ignores: [
+      "dist/**",
+      "node_modules/**",
+      "coverage/**",
+      "eslint.config.js",
+      "scripts/**",
+      "test/fixtures/lint-boundaries/**",
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["**/*.{js,mjs,cjs,ts}"],
+    files: ["**/*.ts"],
     languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
       globals: {
         process: "readonly",
         console: "readonly",
@@ -27,6 +162,198 @@ export default [
         "error",
         { argsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" },
       ],
+      "@typescript-eslint/consistent-type-imports": [
+        "error",
+        { prefer: "type-imports", fixStyle: "separate-type-imports" },
+      ],
+    },
+  },
+  {
+    files: ["**/*.{js,mjs,cjs}"],
+    languageOptions: {
+      globals: {
+        process: "readonly",
+        console: "readonly",
+        Buffer: "readonly",
+        URL: "readonly",
+        fetch: "readonly",
+        setTimeout: "readonly",
+        clearTimeout: "readonly",
+      },
+    },
+    rules: {
+      "no-console": "off",
+    },
+  },
+  // Product src: no inline eslint-disable, no dynamic escapes, no harness/sqlite.
+  {
+    files: ["src/**/*.{js,ts}"],
+    ignores: ["src/storage/**"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "better-sqlite3-multiple-ciphers",
+              message: "SQLite access is confined to src/storage.",
+            },
+            {
+              name: "better-sqlite3",
+              message: "SQLite access is confined to src/storage.",
+            },
+            {
+              name: "node:sqlite",
+              message: "node:sqlite is forbidden outside controlled storage.",
+            },
+          ],
+          patterns: [
+            {
+              group: ["**/harness/**", "**/stub/**"],
+              message: "Product modules must not import harness or stub.",
+            },
+            {
+              group: ["better-sqlite3", "better-sqlite3-multiple-ciphers"],
+              message: "SQLite access is confined to src/storage.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/storage/**/*.{js,ts}"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "node:sqlite",
+              message: "Use better-sqlite3-multiple-ciphers only.",
+            },
+          ],
+          patterns: [
+            {
+              group: ["**/harness/**", "**/stub/**"],
+              message: "Product modules must not import harness or stub.",
+            },
+            {
+              group: ["**/domains/**"],
+              message: "Storage must not import domain modules.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  ...domains.map(domainRestrictedImports),
+  // Explicit fixtures (targeted with --no-ignore by unit tests).
+  {
+    files: ["test/fixtures/lint-boundaries/health-imports-finance.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/domains/finance/**", "**/domains/finance"],
+              message: 'Domain "health" must not import domain "finance".',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/sqlite-outside-storage.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "better-sqlite3-multiple-ciphers",
+              message: "SQLite access is confined to src/storage.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/dynamic-import-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/create-require-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/create-require-alias-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/node-module-namespace-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/get-builtin-module-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/node-sqlite-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "node:sqlite",
+              message: "node:sqlite is forbidden outside controlled storage.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/eslint-disable-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/domains/finance/**"],
+              message: 'Domain "health" must not import domain "finance".',
+            },
+          ],
+        },
+      ],
     },
   },
   {
@@ -35,39 +362,21 @@ export default [
       noInlineConfig: true,
     },
     rules: {
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector:
-            "MemberExpression[object.name=/^(test|it|describe)$/][property.name=/^(only|skip|todo|skipIf|runIf)$/]",
-          message:
-            "Harness forbids .only/.skip/.todo/.skipIf/.runIf. Use scenarioTest / test.fails.",
-        },
-        {
-          selector:
-            "CallExpression[callee.object.name=/^(test|it|describe)$/][callee.property.name=/^(only|skip|todo|skipIf|runIf)$/]",
-          message:
-            "Harness forbids .only/.skip/.todo/.skipIf/.runIf. Use scenarioTest / test.fails.",
-        },
-        {
-          selector:
-            "MemberExpression[object.name=/^(test|it|describe)$/][computed=true][property.type=/^(Literal|TemplateLiteral)$/]",
-          message:
-            "Harness forbids bracket access like test['only'] / test[`skip`].",
-        },
-        {
-          selector: "Identifier[name=/^(fit|xit|fdescribe|xdescribe)$/]",
-          message: "Harness forbids fit/xit/fdescribe/xdescribe.",
-        },
-      ],
+      "no-restricted-syntax": ["error", ...harnessRestrictedSyntax],
       "no-restricted-imports": [
         "error",
         {
           patterns: [
             {
-              group: ["**/stub/**", "**/dist/stub/**", "../stub/*", "../../stub/*"],
+              group: [
+                "**/stub/**",
+                "**/dist/stub/**",
+                "../stub/*",
+                "../../stub/*",
+                "**/src/**",
+              ],
               message:
-                "Harness is black-box: drive the binary via TONACLE_BIN, never import stub/internal modules.",
+                "Harness is black-box: drive the binary via TONACLE_BIN, never import stub/product modules.",
             },
           ],
         },
@@ -75,8 +384,6 @@ export default [
     },
   },
   {
-    // Ban direct vitest test/it imports outside the scenarioTest wrapper.
-    // Blocks `const t = test; t.skip(...)` alias bypasses.
     files: ["harness/**/*.{js,ts}"],
     ignores: ["harness/lib/scenario-test.ts"],
     rules: {
@@ -93,13 +400,37 @@ export default [
           ],
           patterns: [
             {
-              group: ["**/stub/**", "**/dist/stub/**", "../stub/*", "../../stub/*"],
+              group: [
+                "**/stub/**",
+                "**/dist/stub/**",
+                "../stub/*",
+                "../../stub/*",
+                "**/src/**",
+              ],
               message:
-                "Harness is black-box: drive the binary via TONACLE_BIN, never import stub/internal modules.",
+                "Harness is black-box: drive the binary via TONACLE_BIN, never import stub/product modules.",
             },
           ],
         },
       ],
+    },
+  },
+  {
+    files: ["harness/scenarios/**/*.{js,ts}"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...harnessRestrictedSyntax,
+        ...scenarioNoThrow,
+      ],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/scenario-tothrow.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...scenarioNoThrow],
     },
   },
 ];

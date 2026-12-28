@@ -10,12 +10,8 @@ import {
   witnessHealthEvents,
 } from "../lib/fixtures.js";
 import { ingestEvent } from "../lib/ingest.js";
-import {
-  assertOpaquePermissionDenied,
-  callToolCaptured,
-  connectMcp,
-  listToolNames,
-} from "../lib/mcp.js";
+import { callToolCaptured, connectMcp, listToolNames } from "../lib/mcp.js";
+import { expectOpaqueDenial } from "../lib/expect-opaque-denial.js";
 import { revokeToken } from "../lib/cli.js";
 import {
   DEFAULT_MIN_BUCKET_SIZE,
@@ -85,11 +81,8 @@ describe("Scenario A — end-to-end vault gate", () => {
           const financeCall = await callToolCaptured(mcp, FINANCE_TOOL, {
             metric: "amount_cents",
           });
-          expect(financeCall.ok).toBe(false);
-          if (!financeCall.ok) {
-            assertOpaquePermissionDenied(financeCall.error, financeCall.rawHttpBody);
-            leakChunks.push({ where: "mcp.finance.error", text: financeCall.raw });
-          }
+          expectOpaqueDenial(financeCall);
+          leakChunks.push({ where: "mcp.finance.error", text: financeCall.raw });
 
           const afterDeny = await expectAuditChainValid({
             dataDir: session.ws.dataDir,
@@ -113,11 +106,8 @@ describe("Scenario A — end-to-end vault gate", () => {
           const after = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",
           });
-          expect(after.ok).toBe(false);
-          if (!after.ok) {
-            assertOpaquePermissionDenied(after.error, after.rawHttpBody);
-            leakChunks.push({ where: "mcp.revoked.error", text: after.raw });
-          }
+          expectOpaqueDenial(after);
+          leakChunks.push({ where: "mcp.revoked.error", text: after.raw });
         } finally {
           await mcp.close();
         }

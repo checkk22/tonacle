@@ -17,6 +17,13 @@ export type VaultMutations = {
   skipDomainCheck?: boolean;
   /** Encrypt every domain DB with health's derived key. */
   sharedDomainKey?: boolean;
+  /** Skip server-side sensitivity floor raise on ingest (targets B6). */
+  skipSensitivityFloor?: boolean;
+  /**
+   * For max_sensitivity=public tokens, return `{ values: [...] }` as tool
+   * success instead of an opaque denial (targets B6).
+   */
+  malformedPublicSuccess?: boolean;
 };
 
 export type StoredEvent = IngestEvent & { id: string };

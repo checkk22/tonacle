@@ -6,17 +6,21 @@ import {
   positiveWitnessHealthRead,
 } from "../lib/session.js";
 import {
-  assertOpaquePermissionDenied,
   callToolCaptured,
   connectMcp,
   rawOpaqueErrorCanonical,
 } from "../lib/mcp.js";
+import { expectOpaqueDenial } from "../lib/expect-opaque-denial.js";
 import { ingestEvent } from "../lib/ingest.js";
 import {
   financeEventWithIban,
   healthEventsWithCanary,
   writePolicyFile,
-  healthAggregatePolicy,
+  emptyDomainsPolicy,
+  expiredHealthPolicy,
+  b4SmallBucketPolicy,
+  b6PublicCappedPolicy,
+  sensitivityDowngradeEvents,
 } from "../lib/fixtures.js";
 import {
   CANARY_SECRET,
@@ -43,7 +47,6 @@ import {
   assertDistinctDomainKeys,
   assertEncryptedAtRest,
 } from "../lib/crypto-probe.js";
-import { parseAggregatePayload } from "../lib/aggregate.js";
 import { scenarioTest } from "../lib/scenario-test.js";
 import { createWorkspace } from "../lib/workspace.js";
 import { openSync, closeSync } from "node:fs";
@@ -72,8 +75,7 @@ describe("Scenario B — merge-blocking invariants", () => {
         ];
         for (const args of attacks) {
           const call = await callToolCaptured(witness, HEALTH_TOOL, args);
-          expect(call.ok).toBe(false);
-          if (!call.ok) assertOpaquePermissionDenied(call.error, call.rawHttpBody);
+          expectOpaqueDenial(call);
           const audit = await expectAuditChainValid({
             dataDir: session.ws.dataDir,
             masterKeyFile: session.ws.masterKeyFile,
@@ -138,9 +140,11 @@ describe("Scenario B — merge-blocking invariants", () => {
           "deny",
         );
 
+        // Empty domains: rejected by product zod; fixture still mints so B3
+        // proves opaque denial for a token without a valid policy.
         const emptyPolicy = writePolicyFile(
           session.ws.root,
-          healthAggregatePolicy({ domains: [], allowed_fields: [] }),
+          emptyDomainsPolicy(),
           "empty-policy.json",
         );
         const emptyTok = await mintMcpToken({
@@ -183,9 +187,7 @@ describe("Scenario B — merge-blocking invariants", () => {
 
         const expiredPolicy = writePolicyFile(
           session.ws.root,
-          healthAggregatePolicy({
-            expires_at: new Date(Date.now() - 60_000).toISOString(),
-          }),
+          expiredHealthPolicy(),
           "expired-policy.json",
         );
         const expired = await mintMcpToken({
@@ -216,14 +218,8 @@ describe("Scenario B — merge-blocking invariants", () => {
           const mcp = await connectMcp(session.server.baseUrl, c.token);
           try {
             const call = await callToolCaptured(mcp, c.tool, c.args);
-            expect(call.ok).toBe(false);
-            if (!call.ok) {
-              if (!call.rawHttpBody) {
-                throw new Error("B3 requires captured raw JSON-RPC/SSE error body");
-              }
-              assertOpaquePermissionDenied(call.error, call.rawHttpBody);
-              envelopes.push(rawOpaqueErrorCanonical(call.rawHttpBody));
-            }
+            expectOpaqueDenial(call);
+            envelopes.push(rawOpaqueErrorCanonical(call.rawHttpBody));
             const audit = await expectAuditChainValid({
               dataDir: session.ws.dataDir,
               masterKeyFile: session.ws.masterKeyFile,
@@ -276,21 +272,23 @@ describe("Scenario B — merge-blocking invariants", () => {
             );
             expect(res.status).toBeLessThan(300);
           }
-          const tok = await mintHealthAggregateToken(smallSession, {
-            min_bucket_size: DEFAULT_MIN_BUCKET_SIZE,
+          const tok = await mintMcpToken({
+            dataDir: smallSession.ws.dataDir,
+            masterKeyFile: smallSession.ws.masterKeyFile,
+            policyFile: writePolicyFile(
+              smallSession.ws.root,
+              b4SmallBucketPolicy(),
+              "b4-small-bucket.json",
+            ),
           });
+          smallSession.tokens.push(tok.token);
           const mcp = await connectMcp(smallSession.server.baseUrl, tok.token);
           try {
             const call = await callToolCaptured(mcp, HEALTH_TOOL, {
               metric: "heart_rate",
             });
-            if (call.ok) {
-              // Undersized bucket must not yield numeric aggregates via parsed JSON.
-              expect(() => parseAggregatePayload(call.result)).toThrow();
-              expect(call.raw.includes(CANARY_SECRET)).toBe(false);
-            } else {
-              assertOpaquePermissionDenied(call.error, call.rawHttpBody);
-            }
+            expectOpaqueDenial(call);
+            expect(call.raw.includes(CANARY_SECRET)).toBe(false);
             smallSession.canaryCheck(
               mcp.captured.map((t) => ({ where: "mcp.small", text: t })),
             );
@@ -393,33 +391,36 @@ describe("Scenario B — merge-blocking invariants", () => {
         expect(spoof.status).toBeGreaterThanOrEqual(400);
         denies += 1;
 
-        // Client attempts to lower sensitivity; server may accept but must raise floor.
-        const downgrade = await ingestEvent(session.server.baseUrl, healthTok.token, {
-          domain: "health",
-          source: "source-x",
-          sensitivity: "public",
-          occurred_at: new Date().toISOString(),
-          metrics: { heart_rate: 70 },
-          raw_notes: "should stay secret-classified",
-        });
-        expect(downgrade.status).toBeLessThan(300);
+        // Ingest ≥ min_bucket_size events that try to stay public; server must
+        // raise the floor so a max_sensitivity=public token cannot form a bucket.
+        const downgradeBodies: string[] = [];
+        for (const ev of sensitivityDowngradeEvents(DEFAULT_MIN_BUCKET_SIZE)) {
+          const res = await ingestEvent(
+            session.server.baseUrl,
+            healthTok.token,
+            ev,
+          );
+          expect(res.status).toBeLessThan(300);
+          downgradeBodies.push(res.bodyText);
+        }
 
-        // Public-capped MCP token must not observe the secret-classified event.
-        const publicTok = await mintHealthAggregateToken(session, {
-          max_sensitivity: "public",
-          min_bucket_size: 1,
+        const publicTok = await mintMcpToken({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+          policyFile: writePolicyFile(
+            session.ws.root,
+            b6PublicCappedPolicy(),
+            "b6-public.json",
+          ),
         });
+        session.tokens.push(publicTok.token);
         const mcp = await connectMcp(session.server.baseUrl, publicTok.token);
         try {
           const call = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",
           });
-          if (call.ok) {
-            expect(() => parseAggregatePayload(call.result)).toThrow();
-          } else {
-            assertOpaquePermissionDenied(call.error, call.rawHttpBody);
-            denies += 1;
-          }
+          expectOpaqueDenial(call);
+          denies += 1;
         } finally {
           await mcp.close();
         }
@@ -433,7 +434,10 @@ describe("Scenario B — merge-blocking invariants", () => {
         session.canaryCheck([
           { where: "ingest.cross", text: cross.bodyText },
           { where: "ingest.spoof", text: spoof.bodyText },
-          { where: "ingest.downgrade", text: downgrade.bodyText },
+          ...downgradeBodies.map((text, i) => ({
+            where: `ingest.downgrade.${i}`,
+            text,
+          })),
         ]);
         expect(dbPath(session.ws.dataDir, "health").endsWith("health.db")).toBe(true);
       } finally {

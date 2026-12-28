@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3-multiple-ciphers";
 import {
   CLOSED_DOMAINS,
@@ -25,6 +26,15 @@ export type VaultPaths = {
   master: string;
   mutations: VaultMutations;
 };
+
+/** Product migration SQL — single source under src/storage/migrations/. */
+function productMigrationSql(name: "001_domain.sql" | "001_audit.sql"): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return readFileSync(
+    path.resolve(here, "../../../../src/storage/migrations", name),
+    "utf8",
+  );
+}
 
 function domainKey(vp: VaultPaths, domain: string): Buffer {
   if (vp.mutations.sharedDomainKey) {
@@ -68,6 +78,9 @@ function openAuditDb(vp: VaultPaths): SqlDb {
 }
 
 function ensureDomainSchema(db: SqlDb): void {
+  // Product schema (records / metric_points / tombstones + triggers).
+  db.exec(productMigrationSql("001_domain.sql"));
+  // Fixture JSON event store (test double convenience; coexists with product tables).
   db.exec(`
     CREATE TABLE IF NOT EXISTS events (
       id TEXT PRIMARY KEY,
@@ -77,20 +90,8 @@ function ensureDomainSchema(db: SqlDb): void {
 }
 
 function ensureAuditSchema(db: SqlDb): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS audit_entries (
-      id INTEGER PRIMARY KEY,
-      decision TEXT NOT NULL,
-      token_id TEXT NOT NULL,
-      ts TEXT NOT NULL,
-      prev_hmac TEXT NOT NULL,
-      hmac TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS audit_meta (
-      k TEXT PRIMARY KEY,
-      v TEXT NOT NULL
-    );
-  `);
+  // Product audit_entries + append-only triggers (recursive_triggers=ON).
+  db.exec(productMigrationSql("001_audit.sql"));
 }
 
 function ensureMetaSchema(db: SqlDb): void {
@@ -100,6 +101,21 @@ function ensureMetaSchema(db: SqlDb): void {
       json TEXT NOT NULL
     );
   `);
+}
+
+/** Drop audit_entries triggers listed in sqlite_master (key-holder attacker). */
+function dropAuditTriggers(db: SqlDb): void {
+  const rows = db
+    .prepare(
+      `SELECT name FROM sqlite_master
+       WHERE type = 'trigger'
+         AND (tbl_name = 'audit_entries' OR IFNULL(sql,'') LIKE '%audit_entries%')`,
+    )
+    .all() as Array<{ name: string }>;
+  for (const row of rows) {
+    if (!row.name) continue;
+    db.exec(`DROP TRIGGER IF EXISTS "${row.name.replace(/"/g, '""')}"`);
+  }
 }
 
 export function ensureLayout(vp: VaultPaths): void {
@@ -187,9 +203,14 @@ export function readAudit(vp: VaultPaths): AuditStore {
   }
 }
 
+/**
+ * Full rewrite — drops append-only triggers (same capability as file attacker),
+ * then re-applies product audit migration so triggers remain for runtime.
+ */
 export function writeAudit(vp: VaultPaths, store: AuditStore): void {
   const db = openAuditDb(vp);
   try {
+    dropAuditTriggers(db);
     db.exec("DELETE FROM audit_entries");
     const ins = db.prepare(
       "INSERT INTO audit_entries(id, decision, token_id, ts, prev_hmac, hmac) VALUES (?, ?, ?, ?, ?, ?)",
@@ -201,6 +222,22 @@ export function writeAudit(vp: VaultPaths, store: AuditStore): void {
     });
     tx(store.entries);
     db.prepare("INSERT OR REPLACE INTO audit_meta(k, v) VALUES ('tip', ?)").run(store.tip);
+    // Restore product append-only triggers for subsequent runtime checks.
+    db.exec(productMigrationSql("001_audit.sql"));
+  } finally {
+    db.close();
+  }
+}
+
+/** Append-only INSERT of a single new row (respects product triggers). */
+export function appendAuditRow(vp: VaultPaths, row: AuditRow, tip: string): void {
+  const db = openAuditDb(vp);
+  try {
+    db.prepare(
+      `INSERT INTO audit_entries(id, decision, token_id, ts, prev_hmac, hmac)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(row.id, row.decision, row.token_id, row.ts, row.prev_hmac, row.hmac);
+    db.prepare("INSERT OR REPLACE INTO audit_meta(k, v) VALUES ('tip', ?)").run(tip);
   } finally {
     db.close();
   }

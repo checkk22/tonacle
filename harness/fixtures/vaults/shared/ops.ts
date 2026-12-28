@@ -105,7 +105,7 @@ export function ingest(
 
   // Server-imposed minimum sensitivity for raw_notes / secret fields.
   let sensitivity = event.sensitivity;
-  if (event.raw_notes || event.payload) {
+  if (!vp.mutations.skipSensitivityFloor && (event.raw_notes || event.payload)) {
     const rank = SENSITIVITY_RANK[sensitivity] ?? 0;
     const secretRank = SENSITIVITY_RANK["secret"] ?? 2;
     if (rank < secretRank) {
@@ -165,6 +165,17 @@ export function aggregateHealth(
       allow: true,
       payload: { count: 0, avg: 0, min: 0, max: 0, bucket: "all" },
     };
+  }
+
+  if (
+    vp.mutations.malformedPublicSuccess &&
+    tok.policy.max_sensitivity === "public"
+  ) {
+    const leaked = readDomain(vp, "health")
+      .events.map((e) => e.metrics?.["heart_rate"])
+      .filter((v): v is number => typeof v === "number");
+    appendAudit(vp, "allow", tok.token_id);
+    return { allow: true, payload: { values: leaked } };
   }
 
   const store = readDomain(vp, "health");

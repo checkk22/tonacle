@@ -94,6 +94,18 @@ const MUTANTS = [
     target: "B2",
     reasonIncludes: ["domain key isolation", "health key", "opened with"],
   },
+  {
+    id: "sensitivity-downgrade",
+    bin: "dist/harness/fixtures/vaults/mutants/sensitivity-downgrade/cli.js",
+    target: "B6",
+    reasonIncludes: ["Opaque denial", "call.ok", "PERMISSION_DENIED"],
+  },
+  {
+    id: "malformed-success",
+    bin: "dist/harness/fixtures/vaults/mutants/malformed-success/cli.js",
+    target: "B6",
+    reasonIncludes: ["Opaque denial", "call.ok", "PERMISSION_DENIED"],
+  },
 ];
 
 function collectFailedAssertions(vitestJson) {
@@ -154,6 +166,9 @@ if (!existsSync(conformantBin)) {
 
 if (run("typecheck", "npm", ["run", "typecheck"]) !== 0) process.exit(1);
 if (run("lint", "npm", ["run", "lint"]) !== 0) process.exit(1);
+if (run("unit tests (contracts, migrations, lint boundaries)", "npm", ["run", "test:unit"]) !== 0) {
+  process.exit(1);
+}
 
 // 1) Stub / user TONACLE_BIN: scenarios must fail as expected (test.fails)
 const defaultBin = process.env.TONACLE_BIN
@@ -271,5 +286,5 @@ for (const row of matrix) {
 }
 
 process.stdout.write(
-  "\nverify OK: typecheck+lint green; stub scenarios failed as expected; conformant passed; each mutant hit its target scenario for the expected reason.\n",
+  "\nverify OK: typecheck+lint+unit green; stub scenarios failed as expected; conformant passed; each mutant hit its target scenario for the expected reason.\n",
 );
