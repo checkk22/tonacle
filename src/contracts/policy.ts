@@ -29,8 +29,11 @@ export type McpPolicyGrammar<
   readonly domains: NonEmpty<Domain>;
   readonly kinds: NonEmpty<K>;
   /**
-   * Allowlist of paths inside the kind schema.
-   * `filtered` = strict projection onto these fields only.
+   * Allowlisted INPUT field paths of the kind schema.
+   * In `aggregate_only`: aggregatable source fields (e.g. `"value"`) — NOT
+   * the fixed aggregate OUTPUT keys (`AGGREGATE_FIELDS`: count/avg/min/max/bucket).
+   * In `filtered`: strict projection onto these fields only (`raw_notes` never
+   * included in default policies).
    */
   readonly allowed_fields: NonEmpty<FieldPathOf<K>>;
   readonly mode: Mode;

@@ -44,3 +44,8 @@ Product types live under `src/contracts/`. Module boundaries:
 | Hardcoding stub in CI over `TONACLE_BIN` | `verify.yml` leaves `TONACLE_BIN` unset; `verify.mjs` respects it |
 
 Fixture vaults under `harness/fixtures/vaults/` are test doubles only — never ship them as the product vault.
+
+## Deferred to Tranche 1 (do not implement in T0)
+
+- Force `SENSITIVITY_FLOOR` inside storage `insertRecord` at the SQLite layer (not only typed `FlooredSensitivity`).
+- Require `RequestId`-bound `VerifiedToken` on `AggregateQuery` end-to-end in the MCP gateway.

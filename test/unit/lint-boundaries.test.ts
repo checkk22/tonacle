@@ -72,4 +72,31 @@ describe("mechanical domain / storage boundaries", () => {
       /Inline configuration|noInlineConfig|no-restricted-imports|finance/i,
     );
   });
+
+  it("rejects createRequire alias", () => {
+    const result = eslint(
+      "test/fixtures/lint-boundaries/create-require-alias-escape.ts",
+    );
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toMatch(
+      /createRequire|node:module/i,
+    );
+  });
+
+  it("rejects node:module namespace import", () => {
+    const result = eslint(
+      "test/fixtures/lint-boundaries/node-module-namespace-escape.ts",
+    );
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toMatch(/node:module/i);
+  });
+
+  it("rejects process.getBuiltinModule", () => {
+    const result = eslint(
+      "test/fixtures/lint-boundaries/get-builtin-module-escape.ts",
+    );
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toMatch(/getBuiltinModule/i);
+  });
 });
+

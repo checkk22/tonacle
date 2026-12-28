@@ -48,6 +48,12 @@ export const WITNESS_EXPECTED_AGGREGATE: AggregatePayload = {
 
 export type McpTokenPolicy = {
   domains: Domain[];
+  /** Non-empty kind allowlist — aligned with product McpPolicyGrammar.kinds. */
+  kinds: Array<"metric">;
+  /**
+   * Allowlisted INPUT field paths of the kind schema (aggregatable / projectable).
+   * NOT the fixed aggregate OUTPUT keys (`AGGREGATE_FIELDS`).
+   */
   allowed_fields: string[];
   mode: "aggregate_only" | "filtered";
   min_bucket_size: number;

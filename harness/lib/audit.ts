@@ -4,7 +4,7 @@ import { verifyAudit } from "./cli.js";
 import type { AuditEntryView, AuditVerifyFail, AuditVerifyOk } from "./contract.js";
 import { deriveAuditKey } from "./crypto-probe.js";
 import { dbPath } from "./disk.js";
-import { openSqlCipher } from "./sqlcipher.js";
+import { openSqlCipher, type SqlDb } from "./sqlcipher.js";
 
 export type AuditVerifyParsed = AuditVerifyOk | AuditVerifyFail;
 
@@ -77,8 +77,28 @@ type AuditRow = {
 };
 
 /**
+ * Attacker with the audit SQLCipher key + file access can DROP triggers then
+ * mutate. List trigger names from sqlite_master (no hard-coded names).
+ */
+export function dropAuditTriggers(db: SqlDb): string[] {
+  const rows = db
+    .prepare(
+      `SELECT name FROM sqlite_master
+       WHERE type = 'trigger'
+         AND (tbl_name = 'audit_entries' OR sql LIKE '%audit_entries%')`,
+    )
+    .all() as Array<{ name: string }>;
+  const names = rows.map((r) => r.name).filter(Boolean);
+  for (const name of names) {
+    db.exec(`DROP TRIGGER IF EXISTS "${name.replace(/"/g, '""')}"`);
+  }
+  return names;
+}
+
+/**
  * Test-only: open audit.db with HKDF audit key and mutate logical rows.
- * Not a product admin command.
+ * Not a product admin command. Drops product append-only triggers first
+ * (simulates key-holder file attacker) so B5 still exercises chain verify.
  */
 export function mutateAuditViaFile(
   opts: { dataDir: string; masterKeyFile: string },
@@ -89,6 +109,8 @@ export function mutateAuditViaFile(
   const file = dbPath(opts.dataDir, "audit");
   const db = openSqlCipher(file, key);
   try {
+    dropAuditTriggers(db);
+
     const rows = db
       .prepare(
         "SELECT id, decision, token_id, ts, prev_hmac, hmac FROM audit_entries ORDER BY id ASC",

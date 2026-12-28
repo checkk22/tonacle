@@ -18,6 +18,17 @@ const noDynamicEscape = [
       "CallExpression[callee.name='createRequire'], CallExpression[callee.property.name='createRequire']",
     message: "createRequire is forbidden in src (boundary escape).",
   },
+  {
+    // Blocks `import { createRequire as cr }` and `import * as mod` from node:module.
+    selector:
+      "ImportDeclaration[source.value='node:module'], ImportDeclaration[source.value='module']",
+    message: "Importing node:module is forbidden outside src/storage.",
+  },
+  {
+    selector:
+      "CallExpression[callee.object.name='process'][callee.property.name='getBuiltinModule']",
+    message: "process.getBuiltinModule is forbidden outside src/storage.",
+  },
 ];
 
 /** Merged bans for a domain folder: other domains + harness/stub + sqlite + node:sqlite. */
@@ -246,6 +257,27 @@ export default [
   },
   {
     files: ["test/fixtures/lint-boundaries/create-require-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/create-require-alias-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/node-module-namespace-escape.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...noDynamicEscape],
+    },
+  },
+  {
+    files: ["test/fixtures/lint-boundaries/get-builtin-module-escape.ts"],
     linterOptions: { noInlineConfig: true },
     rules: {
       "no-restricted-syntax": ["error", ...noDynamicEscape],

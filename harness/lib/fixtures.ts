@@ -26,7 +26,9 @@ export function healthAggregatePolicy(
   const expires = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   return {
     domains: ["health"],
-    allowed_fields: ["count", "avg", "min", "max", "bucket"],
+    kinds: ["metric"],
+    // Input fields of kind metric that may be aggregated — not AGGREGATE_FIELDS output.
+    allowed_fields: ["value"],
     mode: "aggregate_only",
     min_bucket_size: DEFAULT_MIN_BUCKET_SIZE,
     expires_at: expires,

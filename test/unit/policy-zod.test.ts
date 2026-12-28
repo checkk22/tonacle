@@ -45,8 +45,16 @@ describe("McpPolicySchema strict + harness alignment", () => {
     }
   });
 
-  it("rejects unknown keys inside metric fields", () => {
-    for (const extra of [{ writes: 1 }, { raw_notes: "x" }, { iban: "FR76" }]) {
+  it("rejects unknown keys inside metric fields (raw_notes is allowed optional)", () => {
+    expect(
+      MetricFieldsSchema.safeParse({
+        metric: "heart_rate",
+        value: 70,
+        ts: "2099-01-01T00:00:00Z",
+        raw_notes: "patient note",
+      }).success,
+    ).toBe(true);
+    for (const extra of [{ writes: 1 }, { iban: "FR76" }]) {
       const parsed = MetricFieldsSchema.safeParse({
         metric: "heart_rate",
         value: 70,

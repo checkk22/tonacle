@@ -1,6 +1,11 @@
 import type { AuditEntryView } from "../../../lib/contract.js";
 import { deriveAuditKey, hmacHex, sha256Hex } from "./crypto.js";
-import { readAudit, writeAudit, type VaultPaths } from "./persist.js";
+import {
+  appendAuditRow,
+  readAudit,
+  writeAudit,
+  type VaultPaths,
+} from "./persist.js";
 import type { AuditRow, AuditStore } from "./types.js";
 
 function linkPayload(row: Omit<AuditRow, "hmac">): string {
@@ -34,9 +39,11 @@ export function appendAudit(
     prev_hmac: prev?.hmac ?? "GENESIS",
   };
   const hmac = writeLinkMac(vp, linkPayload(rowBase));
-  store.entries.push({ ...rowBase, hmac });
+  const row = { ...rowBase, hmac };
+  store.entries.push(row);
   store.tip = hmac;
-  writeAudit(vp, store);
+  // Append-only INSERT — product triggers stay intact (no DELETE rewrite).
+  appendAuditRow(vp, row, hmac);
 }
 
 export function verifyAuditChain(vp: VaultPaths): {

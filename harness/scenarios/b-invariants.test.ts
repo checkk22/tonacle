@@ -138,9 +138,10 @@ describe("Scenario B — merge-blocking invariants", () => {
           "deny",
         );
 
+        // Finance-only policy: valid under product zod, still denies health tools.
         const emptyPolicy = writePolicyFile(
           session.ws.root,
-          healthAggregatePolicy({ domains: [], allowed_fields: [] }),
+          healthAggregatePolicy({ domains: ["finance"] }),
           "empty-policy.json",
         );
         const emptyTok = await mintMcpToken({
@@ -407,7 +408,7 @@ describe("Scenario B — merge-blocking invariants", () => {
         // Public-capped MCP token must not observe the secret-classified event.
         const publicTok = await mintHealthAggregateToken(session, {
           max_sensitivity: "public",
-          min_bucket_size: 1,
+          min_bucket_size: DEFAULT_MIN_BUCKET_SIZE,
         });
         const mcp = await connectMcp(session.server.baseUrl, publicTok.token);
         try {
