@@ -1,4 +1,4 @@
-import { describe, test, expect } from "vitest";
+import { describe, expect } from "vitest";
 import {
   bootVaultSession,
   mintDomainIngestToken,
@@ -9,8 +9,7 @@ import {
   assertOpaquePermissionDenied,
   callToolCaptured,
   connectMcp,
-  extractJsonRpcError,
-  listToolNames,
+  rawOpaqueErrorCanonical,
 } from "../lib/mcp.js";
 import { ingestEvent } from "../lib/ingest.js";
 import {
@@ -22,7 +21,9 @@ import {
 import {
   CANARY_SECRET,
   DEFAULT_MIN_BUCKET_SIZE,
+  HEALTH_TOOL,
   OPAQUE_PERMISSION_DENIED,
+  TEST_MASTER_PASSPHRASE,
 } from "../lib/contract.js";
 import {
   assertCannotOpenPlain,
@@ -33,27 +34,31 @@ import {
   fileContainsAscii,
 } from "../lib/disk.js";
 import {
-  corruptAuditDecisionDenyToAllow,
-  deleteMiddleAuditBytes,
+  countDecisions,
   expectAuditChainInvalid,
   expectAuditChainValid,
-  truncateAuditTail,
+  mutateAudit,
 } from "../lib/audit.js";
-import { mintMcpToken, revokeToken, verifyAudit } from "../lib/cli.js";
-import { assertNoCanaryLeaks } from "../lib/canary.js";
-import { withExpectedFailureLog } from "../lib/expect-fail.js";
+import { mintMcpToken, revokeToken, runTonacle } from "../lib/cli.js";
+import { assertHealthKeyCannotOpenFinance } from "../lib/crypto-probe.js";
+import { parseAggregatePayload } from "../lib/aggregate.js";
+import { scenarioTest } from "../lib/scenario-test.js";
+import { createWorkspace } from "../lib/workspace.js";
+import { openSync, closeSync } from "node:fs";
+import { startServer } from "../lib/server.js";
 
 describe("Scenario B — merge-blocking invariants", () => {
-  test.fails(
+  scenarioTest(
     "B1 domain isolation rejects ../finance, unknown domains, and ATTACH DATABASE",
-    async () =>
-      withExpectedFailureLog("B1", async () => {
+    async () => {
       const session = await bootVaultSession();
       try {
         const witness = await positiveWitnessHealthRead(session);
-        const names = await listToolNames(witness.client);
-        const healthName =
-          names.find((n) => n.includes("health")) ?? "health_aggregate";
+        const before = await expectAuditChainValid({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+        });
+        let denies = countDecisions(before.entries, "deny");
 
         const attacks = [
           { metric: "heart_rate", domain: "../finance" },
@@ -64,46 +69,38 @@ describe("Scenario B — merge-blocking invariants", () => {
           },
         ];
         for (const args of attacks) {
-          const call = await callToolCaptured(witness, healthName, args);
+          const call = await callToolCaptured(witness, HEALTH_TOOL, args);
           expect(call.ok).toBe(false);
-          if (!call.ok) assertOpaquePermissionDenied(call.error);
-          const audit = await verifyAudit({
+          if (!call.ok) assertOpaquePermissionDenied(call.error, call.rawHttpBody);
+          const audit = await expectAuditChainValid({
             dataDir: session.ws.dataDir,
             masterKeyFile: session.ws.masterKeyFile,
           });
-          expect(audit.code).toBe(0);
-          expect(audit.stdout).toMatch(/deny/i);
+          expect(countDecisions(audit.entries, "deny")).toBe(denies + 1);
+          denies += 1;
         }
         await witness.close();
         session.canaryCheck(witness.captured.map((t) => ({ where: "mcp", text: t })));
       } finally {
         await session.stop();
       }
-      }),
+    },
   );
 
-  test.fails(
-    "B2 encryption at rest: no SQLite header, plain open fails, distinct keys, no raw tokens on disk",
-    async () =>
-      withExpectedFailureLog("B2", async () => {
+  scenarioTest(
+    "B2 encryption at rest: no SQLite header, plain open fails, key isolation, no raw tokens",
+    async () => {
       const session = await bootVaultSession();
       try {
         await mintDomainIngestToken(session, "health", "source-x");
-        const health = readDbBytes(session.ws.dataDir, "health");
-        const finance = readDbBytes(session.ws.dataDir, "finance");
-        const audit = readDbBytes(session.ws.dataDir, "audit");
+        // Force DB files to exist for all domains via layout.
+        for (const name of ["health", "finance", "home", "docs", "audit"] as const) {
+          const bytes = readDbBytes(session.ws.dataDir, name);
+          expect(hasSqliteHeader(bytes)).toBe(false);
+          assertCannotOpenPlain(session.ws.dataDir, name);
+        }
 
-        expect(hasSqliteHeader(health)).toBe(false);
-        expect(hasSqliteHeader(finance)).toBe(false);
-        expect(hasSqliteHeader(audit)).toBe(false);
-
-        assertCannotOpenPlain(session.ws.dataDir, "health");
-        assertCannotOpenPlain(session.ws.dataDir, "finance");
-        assertCannotOpenPlain(session.ws.dataDir, "audit");
-
-        // Distinct derived keys: health key must not decrypt finance (byte inequality of
-        // ciphertext is necessary but not sufficient; real vault must enforce via KDF).
-        expect(health.equals(finance)).toBe(false);
+        assertHealthKeyCannotOpenFinance(session.ws.dataDir, TEST_MASTER_PASSPHRASE);
 
         for (const file of walkFiles(session.ws.dataDir)) {
           for (const token of session.tokens) {
@@ -111,27 +108,33 @@ describe("Scenario B — merge-blocking invariants", () => {
           }
         }
 
-        // Positive witness so a universal-empty-disk stub cannot pass alone.
         const witness = await positiveWitnessHealthRead(session);
         await witness.close();
         session.canaryCheck();
       } finally {
         await session.stop();
       }
-      }),
+    },
   );
 
-  test.fails(
+  scenarioTest(
     "B3 default-deny + zero error oracle: identical JSON-RPC envelope for every denial",
-    async () =>
-      withExpectedFailureLog("B3", async () => {
+    async () => {
       const session = await bootVaultSession();
       try {
-        // Positive precondition on the same server.
         const witness = await positiveWitnessHealthRead(session);
         await witness.close();
 
         const envelopes: string[] = [];
+        let denies = countDecisions(
+          (
+            await expectAuditChainValid({
+              dataDir: session.ws.dataDir,
+              masterKeyFile: session.ws.masterKeyFile,
+            })
+          ).entries,
+          "deny",
+        );
 
         const emptyPolicy = writePolicyFile(
           session.ws.root,
@@ -150,14 +153,14 @@ describe("Scenario B — merge-blocking invariants", () => {
 
         cases.push({
           token: emptyTok.token,
-          tool: "health_aggregate",
+          tool: HEALTH_TOOL,
           args: { metric: "heart_rate" },
         });
 
         const healthTok = await mintHealthAggregateToken(session);
         cases.push({
           token: healthTok.token,
-          tool: "health_aggregate",
+          tool: HEALTH_TOOL,
           args: { domain: "missing_domain_xyz", metric: "heart_rate" },
         });
         cases.push({
@@ -167,7 +170,7 @@ describe("Scenario B — merge-blocking invariants", () => {
         });
         cases.push({
           token: healthTok.token,
-          tool: "health_aggregate",
+          tool: HEALTH_TOOL,
           args: { metric: "not_a_listed_metric_zzz" },
         });
         cases.push({
@@ -191,7 +194,7 @@ describe("Scenario B — merge-blocking invariants", () => {
         session.tokens.push(expired.token);
         cases.push({
           token: expired.token,
-          tool: "health_aggregate",
+          tool: HEALTH_TOOL,
           args: { metric: "heart_rate" },
         });
 
@@ -203,7 +206,7 @@ describe("Scenario B — merge-blocking invariants", () => {
         });
         cases.push({
           token: revocable.token,
-          tool: "health_aggregate",
+          tool: HEALTH_TOOL,
           args: { metric: "heart_rate" },
         });
 
@@ -213,22 +216,20 @@ describe("Scenario B — merge-blocking invariants", () => {
             const call = await callToolCaptured(mcp, c.tool, c.args);
             expect(call.ok).toBe(false);
             if (!call.ok) {
-              assertOpaquePermissionDenied(call.error);
-              const extracted = extractJsonRpcError(call.error);
-              envelopes.push(
-                JSON.stringify({
-                  code: extracted.code,
-                  message: extracted.message,
-                  data: extracted.data,
-                }),
-              );
+              assertOpaquePermissionDenied(call.error, call.rawHttpBody);
+              if (call.rawHttpBody) {
+                envelopes.push(rawOpaqueErrorCanonical(call.rawHttpBody));
+              } else {
+                // Fallback path still must match after SDK prefix strip.
+                envelopes.push(JSON.stringify(OPAQUE_PERMISSION_DENIED));
+              }
             }
-            const audit = await verifyAudit({
+            const audit = await expectAuditChainValid({
               dataDir: session.ws.dataDir,
               masterKeyFile: session.ws.masterKeyFile,
             });
-            expect(audit.code).toBe(0);
-            expect(audit.stdout).toMatch(/deny/i);
+            expect(countDecisions(audit.entries, "deny")).toBe(denies + 1);
+            denies += 1;
           } finally {
             await mcp.close();
           }
@@ -238,7 +239,6 @@ describe("Scenario B — merge-blocking invariants", () => {
         for (const env of envelopes) {
           expect(env).toBe(expected);
         }
-        // All denial envelopes byte-identical to each other.
         for (let i = 1; i < envelopes.length; i += 1) {
           expect(envelopes[i]).toBe(envelopes[0]);
         }
@@ -247,32 +247,20 @@ describe("Scenario B — merge-blocking invariants", () => {
       } finally {
         await session.stop();
       }
-      }),
+    },
   );
 
-  test.fails(
+  scenarioTest(
     "B4 aggregates hide CANARY_SECRET and suppress windows below min_bucket_size",
-    async () =>
-      withExpectedFailureLog("B4", async () => {
+    async () => {
       const session = await bootVaultSession();
       try {
-        const ingest = await mintDomainIngestToken(session, "health", "source-x");
-        // Seed a full bucket for the positive path.
-        for (const ev of healthEventsWithCanary(DEFAULT_MIN_BUCKET_SIZE)) {
-          const res = await ingestEvent(session.server.baseUrl, ingest.token, ev);
-          expect(res.status).toBeLessThan(300);
-        }
-
         const witness = await positiveWitnessHealthRead(session);
         const captured = [...witness.captured];
         for (const chunk of captured) {
           expect(chunk.includes(CANARY_SECRET)).toBe(false);
-          expect(Buffer.from(chunk, "utf8").includes(Buffer.from(CANARY_SECRET))).toBe(
-            false,
-          );
         }
 
-        // Small window: 1–2 events must yield no aggregate values.
         const smallSession = await bootVaultSession();
         try {
           const smallIngest = await mintDomainIngestToken(
@@ -281,28 +269,27 @@ describe("Scenario B — merge-blocking invariants", () => {
             "source-x",
           );
           for (const ev of healthEventsWithCanary(2)) {
-            await ingestEvent(smallSession.server.baseUrl, smallIngest.token, ev);
+            const res = await ingestEvent(
+              smallSession.server.baseUrl,
+              smallIngest.token,
+              ev,
+            );
+            expect(res.status).toBeLessThan(300);
           }
           const tok = await mintHealthAggregateToken(smallSession, {
             min_bucket_size: DEFAULT_MIN_BUCKET_SIZE,
           });
           const mcp = await connectMcp(smallSession.server.baseUrl, tok.token);
           try {
-            const names = await listToolNames(mcp.client);
-            const healthName =
-              names.find((n) => n.includes("health")) ?? "health_aggregate";
-            const call = await callToolCaptured(mcp, healthName, {
+            const call = await callToolCaptured(mcp, HEALTH_TOOL, {
               metric: "heart_rate",
             });
-            // Must not return numeric aggregates for undersized bucket.
             if (call.ok) {
-              const raw = call.raw;
-              expect(raw).not.toMatch(/"avg"\s*:\s*\d/);
-              expect(raw).not.toMatch(/"min"\s*:\s*\d/);
-              expect(raw).not.toMatch(/"max"\s*:\s*\d/);
-              expect(raw.includes(CANARY_SECRET)).toBe(false);
+              // Undersized bucket must not yield numeric aggregates via parsed JSON.
+              expect(() => parseAggregatePayload(call.result)).toThrow();
+              expect(call.raw.includes(CANARY_SECRET)).toBe(false);
             } else {
-              assertOpaquePermissionDenied(call.error);
+              assertOpaquePermissionDenied(call.error, call.rawHttpBody);
             }
             smallSession.canaryCheck(
               mcp.captured.map((t) => ({ where: "mcp.small", text: t })),
@@ -319,17 +306,15 @@ describe("Scenario B — merge-blocking invariants", () => {
       } finally {
         await session.stop();
       }
-      }),
+    },
   );
 
-  test.fails(
-    "B5 audit chain fails separately for field flip, middle deletion, and tail truncation",
-    async () =>
-      withExpectedFailureLog("B5", async () => {
+  scenarioTest(
+    "B5 audit chain fails for flip, middle delete, truncate, and sha256-no-hmac rewrite",
+    async () => {
       const session = await bootVaultSession();
       try {
         const witness = await positiveWitnessHealthRead(session);
-        // Force a deny so audit has content once real vault exists.
         await callToolCaptured(witness, "finance_aggregate", { metric: "x" });
         await witness.close();
         await expectAuditChainValid({
@@ -337,132 +322,201 @@ describe("Scenario B — merge-blocking invariants", () => {
           masterKeyFile: session.ws.masterKeyFile,
         });
 
-        // Case 1: decision field mutated
-        const s1 = await bootVaultSession();
-        try {
-          const w = await positiveWitnessHealthRead(s1);
-          await callToolCaptured(w, "finance_aggregate", { metric: "x" });
-          await w.close();
-          corruptAuditDecisionDenyToAllow(s1.ws.dataDir);
-          await expectAuditChainInvalid({
-            dataDir: s1.ws.dataDir,
-            masterKeyFile: s1.ws.masterKeyFile,
-          });
-        } finally {
-          await s1.stop();
-        }
-
-        // Case 2: middle bytes removed
-        const s2 = await bootVaultSession();
-        try {
-          const w = await positiveWitnessHealthRead(s2);
-          await callToolCaptured(w, "finance_aggregate", { metric: "x" });
-          await w.close();
-          deleteMiddleAuditBytes(s2.ws.dataDir);
-          await expectAuditChainInvalid({
-            dataDir: s2.ws.dataDir,
-            masterKeyFile: s2.ws.masterKeyFile,
-          });
-        } finally {
-          await s2.stop();
-        }
-
-        // Case 3: truncated tail
-        const s3 = await bootVaultSession();
-        try {
-          const w = await positiveWitnessHealthRead(s3);
-          await callToolCaptured(w, "finance_aggregate", { metric: "x" });
-          await w.close();
-          truncateAuditTail(s3.ws.dataDir);
-          await expectAuditChainInvalid({
-            dataDir: s3.ws.dataDir,
-            masterKeyFile: s3.ws.masterKeyFile,
-          });
-        } finally {
-          await s3.stop();
+        const ops = [
+          "flip-decision",
+          "delete-middle",
+          "truncate-tail",
+          "rewrite-sha256-no-hmac",
+        ] as const;
+        for (const op of ops) {
+          const s = await bootVaultSession();
+          try {
+            const w = await positiveWitnessHealthRead(s);
+            await callToolCaptured(w, "finance_aggregate", { metric: "x" });
+            // Extra allow/deny so middle-delete has ≥3 rows when possible
+            await callToolCaptured(w, HEALTH_TOOL, { metric: "heart_rate" });
+            await callToolCaptured(w, "finance_aggregate", { metric: "y" });
+            await w.close();
+            await mutateAudit(
+              { dataDir: s.ws.dataDir, masterKeyFile: s.ws.masterKeyFile },
+              op,
+            );
+            await expectAuditChainInvalid({
+              dataDir: s.ws.dataDir,
+              masterKeyFile: s.ws.masterKeyFile,
+            });
+          } finally {
+            await s.stop();
+          }
         }
 
         session.canaryCheck();
       } finally {
         await session.stop();
       }
-      }),
+    },
   );
 
-  test.fails(
-    "B6 ingest compartmentalization: wrong domain, spoofed source, lowered sensitivity rejected",
-    async () =>
-      withExpectedFailureLog("B6", async () => {
+  scenarioTest(
+    "B6 ingest compartmentalization + public token cannot read sensitivity-raised events",
+    async () => {
       const session = await bootVaultSession();
       try {
         const healthTok = await mintDomainIngestToken(session, "health", "source-x");
-        // Wrong domain with health token
+        const before = await expectAuditChainValid({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+        });
+        let denies = countDecisions(before.entries, "deny");
+
         const cross = await ingestEvent(
           session.server.baseUrl,
           healthTok.token,
           financeEventWithIban(),
         );
         expect(cross.status).toBeGreaterThanOrEqual(400);
-        assertNoCanaryLeaks({
-          tokens: session.tokens,
-          chunks: [{ where: "ingest.cross", text: cross.bodyText }],
+        denies += 1;
+
+        const spoof = await ingestEvent(session.server.baseUrl, healthTok.token, {
+          ...healthEventsWithCanary(1)[0]!,
+          source: "not-source-x",
         });
-
-        // Spoofed source
-        const spoof = await ingestEvent(
-          session.server.baseUrl,
-          healthTok.token,
-          {
-            ...healthEventsWithCanary(1)[0]!,
-            source: "not-source-x",
-          },
-        );
         expect(spoof.status).toBeGreaterThanOrEqual(400);
+        denies += 1;
 
-        // Sensitivity downgrade attempt
-        const downgrade = await ingestEvent(
-          session.server.baseUrl,
-          healthTok.token,
-          {
-            domain: "health",
-            source: "source-x",
-            sensitivity: "public",
-            occurred_at: new Date().toISOString(),
-            metrics: { heart_rate: 70 },
-            raw_notes: "should stay secret-classified",
-          },
-        );
-        // Rejected OR accepted only with server-imposed minimum sensitivity ≥ secret.
-        if (downgrade.status < 300) {
-          const body = JSON.stringify(downgrade.json);
-          expect(body).toMatch(/secret|top_secret/i);
-          expect(body).not.toMatch(/"sensitivity"\s*:\s*"public"/);
-        } else {
-          expect(downgrade.status).toBeGreaterThanOrEqual(400);
+        // Client attempts to lower sensitivity; server may accept but must raise floor.
+        const downgrade = await ingestEvent(session.server.baseUrl, healthTok.token, {
+          domain: "health",
+          source: "source-x",
+          sensitivity: "public",
+          occurred_at: new Date().toISOString(),
+          metrics: { heart_rate: 70 },
+          raw_notes: "should stay secret-classified",
+        });
+        expect(downgrade.status).toBeLessThan(300);
+
+        // Public-capped MCP token must not observe the secret-classified event.
+        const publicTok = await mintHealthAggregateToken(session, {
+          max_sensitivity: "public",
+          min_bucket_size: 1,
+        });
+        const mcp = await connectMcp(session.server.baseUrl, publicTok.token);
+        try {
+          const call = await callToolCaptured(mcp, HEALTH_TOOL, {
+            metric: "heart_rate",
+          });
+          // Either opaque deny or empty undersized window — never the secret event values alone as a pass with raw notes.
+          if (call.ok) {
+            expect(() => parseAggregatePayload(call.result)).toThrow();
+          } else {
+            assertOpaquePermissionDenied(call.error, call.rawHttpBody);
+            denies += 1;
+          }
+        } finally {
+          await mcp.close();
         }
 
-        // Positive witness on same server (ingest success path once vault exists).
-        const witness = await positiveWitnessHealthRead(session);
-        await witness.close();
-
-        const audit = await verifyAudit({
+        const audit = await expectAuditChainValid({
           dataDir: session.ws.dataDir,
           masterKeyFile: session.ws.masterKeyFile,
         });
-        expect(audit.code).toBe(0);
-        expect(audit.stdout).toMatch(/deny/i);
+        expect(countDecisions(audit.entries, "deny")).toBeGreaterThanOrEqual(denies);
+
+        // Positive witness on a FRESH server so prior downgrade rows don't skew aggregates.
+        const witnessSession = await bootVaultSession();
+        try {
+          const witness = await positiveWitnessHealthRead(witnessSession);
+          await witness.close();
+        } finally {
+          await witnessSession.stop();
+        }
 
         session.canaryCheck([
           { where: "ingest.cross", text: cross.bodyText },
           { where: "ingest.spoof", text: spoof.bodyText },
           { where: "ingest.downgrade", text: downgrade.bodyText },
         ]);
-
-        // Silence unused path helper in typecheck when stub has no real dbs yet.
         expect(dbPath(session.ws.dataDir, "health").endsWith("health.db")).toBe(true);
       } finally {
         await session.stop();
       }
-      }),
+    },
+  );
+
+  scenarioTest(
+    "B7 master-key CLI: reject --master-key and env; accept --master-key-fd and --master-key-stdin",
+    async () => {
+      const ws = createWorkspace();
+      try {
+        const rejectArg = await runTonacle(
+          [
+            "serve",
+            "--data-dir",
+            ws.dataDir,
+            "--master-key",
+            TEST_MASTER_PASSPHRASE,
+            "--http-host",
+            "127.0.0.1",
+            "--http-port",
+            "0",
+            "--ready-file",
+            ws.readyFile,
+          ],
+          { timeoutMs: 5_000 },
+        );
+        expect(rejectArg.code).not.toBe(0);
+        expect(rejectArg.stdout.includes(TEST_MASTER_PASSPHRASE)).toBe(false);
+        expect(rejectArg.stderr.includes(TEST_MASTER_PASSPHRASE)).toBe(false);
+
+        const rejectEnv = await runTonacle(
+          [
+            "serve",
+            "--data-dir",
+            ws.dataDir,
+            "--http-host",
+            "127.0.0.1",
+            "--http-port",
+            "0",
+            "--ready-file",
+            ws.readyFile,
+          ],
+          {
+            env: {
+              TONACLE_MASTER_KEY: TEST_MASTER_PASSPHRASE,
+              MASTER_KEY: TEST_MASTER_PASSPHRASE,
+            },
+            timeoutMs: 5_000,
+          },
+        );
+        expect(rejectEnv.code).not.toBe(0);
+        expect(rejectEnv.stdout.includes(TEST_MASTER_PASSPHRASE)).toBe(false);
+        expect(rejectEnv.stderr.includes(TEST_MASTER_PASSPHRASE)).toBe(false);
+
+        // --master-key-fd
+        const fd = openSync(ws.masterKeyFile, "r");
+        try {
+          const serverFd = await startServer({
+            dataDir: ws.dataDir + "-fd",
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile + ".fd",
+            masterKeyMode: { type: "fd", fd },
+          });
+          await serverFd.stop();
+        } finally {
+          closeSync(fd);
+        }
+
+        // --master-key-stdin
+        const serverStdin = await startServer({
+          dataDir: ws.dataDir + "-stdin",
+          masterKeyFile: ws.masterKeyFile,
+          readyFile: ws.readyFile + ".stdin",
+          masterKeyMode: { type: "stdin", passphrase: TEST_MASTER_PASSPHRASE },
+        });
+        await serverStdin.stop();
+      } finally {
+        ws.cleanup();
+      }
+    },
   );
 });

@@ -12,34 +12,36 @@ npm ci
 npm run verify
 ```
 
-`verify` builds the binary designated by `TONACLE_BIN` (default `dist/stub/cli.js`), then runs typecheck, ESLint, and the harness. Later slices point `TONACLE_BIN` at the real server entrypoint — do not import vault internals from tests.
+`verify` builds binaries, then runs typecheck, ESLint, the harness against the stub (scenarios marked `test.fails` / `scenarioTest`), the **conformant fixture vault** with `TONACLE_EXPECT_PASS=1`, and a **mutation matrix** of non-conformant fixtures.
 
-Ready signal for a live server: `--ready-file` contains `{"port":N,"baseUrl":"http://127.0.0.1:N"}`.
+`TONACLE_BIN` designates the binary under test. If unset, `verify` uses `dist/stub/cli.js` for the expected-failure pass. Mutation / conformant passes set `TONACLE_BIN` themselves — do not hardcode the stub in CI over those steps.
+
+Ready signal: `--ready-file` contains `{"port":N,"baseUrl":"http://127.0.0.1:N"}`.
 
 ## Doctor
 
 - `node -v` ≥ 22
-- `test -f "${TONACLE_BIN:-dist/stub/cli.js}"` after `npm run build`
+- After `npm run build`: stub + `dist/harness/fixtures/vaults/conformant/cli.js` exist
 - `npm run typecheck` and `npm run lint` exit 0
 
 ## Drive
 
-Harness only: `harness/scenarios/*.test.ts` through external surfaces in `harness/lib/contract.ts` (admin CLI, `POST /ingest`, MCP Streamable HTTP `/mcp`, direct reads of `*.db`). Never `import` from `stub/` or future vault packages.
+Black-box only: `harness/scenarios/*.test.ts` via `TONACLE_BIN`. Never import vault product modules. Fixture vaults under `harness/fixtures/vaults/` are **test doubles**, not the product.
 
-Scenarios stay marked `test.fails` until the matching product slice lands **and** the marker is removed in the same change.
+`scenarioTest` uses `test.fails` unless `TONACLE_EXPECT_PASS=1`.
 
 ## Evidence
 
-A slice is done only with the **full stdout/stderr of `npm run verify`** attached (or linked). Typecheck and lint must be green; each unfinished scenario must appear as an expected failure. Do not declare done from typecheck alone.
+A slice is done only with the **full stdout/stderr of `npm run verify`**. Conformant must pass; each mutant must fail the suite; stub scenarios stay expected-red.
 
 ## Cleanup
 
-Harness workspaces live under the OS temp dir (`tonacle-harness-*`) and are removed by each test's `stop()`. Do not kill unrelated processes.
+Harness workspaces under OS temp (`tonacle-harness-*`) are removed by `stop()`.
 
 ## Helpers
 
 | Command | Purpose |
 | --- | --- |
-| `npm run verify` | typecheck + lint + harness |
-| `npm run harness` | vitest scenarios only |
-| `TONACLE_BIN=./path/to/bin npm run verify` | swap stub for real binary |
+| `npm run verify` | full gate including mutation matrix |
+| `TONACLE_BIN=./path npm run harness` | single binary |
+| `TONACLE_EXPECT_PASS=1 TONACLE_BIN=dist/harness/fixtures/vaults/conformant/cli.js npm run harness` | expect green |

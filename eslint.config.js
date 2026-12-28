@@ -31,20 +31,33 @@ export default [
   },
   {
     files: ["harness/**/*.{js,ts}"],
+    linterOptions: {
+      noInlineConfig: true,
+    },
     rules: {
       "no-restricted-syntax": [
         "error",
         {
           selector:
-            "MemberExpression[object.name=/^(test|it|describe)$/][property.name=/^(only|skip)$/]",
+            "MemberExpression[object.name=/^(test|it|describe)$/][property.name=/^(only|skip|todo|skipIf|runIf)$/]",
           message:
-            "Harness forbids .only and .skip. Use test.fails for expected failures until a slice lands.",
+            "Harness forbids .only/.skip/.todo/.skipIf/.runIf. Use scenarioTest / test.fails.",
         },
         {
           selector:
-            "CallExpression[callee.object.name=/^(test|it|describe)$/][callee.property.name=/^(only|skip)$/]",
+            "CallExpression[callee.object.name=/^(test|it|describe)$/][callee.property.name=/^(only|skip|todo|skipIf|runIf)$/]",
           message:
-            "Harness forbids .only and .skip. Use test.fails for expected failures until a slice lands.",
+            "Harness forbids .only/.skip/.todo/.skipIf/.runIf. Use scenarioTest / test.fails.",
+        },
+        {
+          selector:
+            "MemberExpression[object.name=/^(test|it|describe)$/][computed=true][property.type=/^(Literal|TemplateLiteral)$/]",
+          message:
+            "Harness forbids bracket access like test['only'] / test[`skip`].",
+        },
+        {
+          selector: "Identifier[name=/^(fit|xit|fdescribe|xdescribe)$/]",
+          message: "Harness forbids fit/xit/fdescribe/xdescribe.",
         },
       ],
       "no-restricted-imports": [

@@ -11,47 +11,80 @@ export type RunningServer = {
   stop: () => Promise<void>;
 };
 
+export type MasterKeyMode =
+  | { type: "file" }
+  | { type: "fd"; fd: number }
+  | { type: "stdin"; passphrase: string };
+
 export async function startServer(opts: {
   dataDir: string;
   masterKeyFile: string;
   readyFile: string;
   host?: string;
+  masterKeyMode?: MasterKeyMode;
 }): Promise<RunningServer> {
   const host = opts.host ?? "127.0.0.1";
-  const { command, args } = tonacleCommand([
+  const mode = opts.masterKeyMode ?? { type: "file" };
+
+  const serveArgs = [
     "serve",
     "--data-dir",
     opts.dataDir,
-    "--master-key-file",
-    opts.masterKeyFile,
     "--http-host",
     host,
     "--http-port",
     "0",
     "--ready-file",
     opts.readyFile,
-  ]);
+  ];
 
-  // Refuse master key leakage via argv: ensure passphrase itself is never an arg.
+  let stdinPayload: string | undefined;
+  if (mode.type === "file") {
+    serveArgs.push("--master-key-file", opts.masterKeyFile);
+  } else if (mode.type === "fd") {
+    serveArgs.push("--master-key-fd", String(mode.fd));
+  } else {
+    serveArgs.push("--master-key-stdin");
+    stdinPayload = `${mode.passphrase}\n`;
+  }
+
+  const { command, args } = tonacleCommand(serveArgs);
+
   for (const a of args) {
     if (a.includes("test-master-passphrase") || a.includes("NOT-FOR-PRODUCTION")) {
       throw new Error("Harness invariant broken: master passphrase appeared in argv");
     }
   }
 
-  const child = spawn(command, args, {
+  // For --master-key-fd, pass the open descriptor as stdio[3] so the child can read it.
+  const stdio: Array<"pipe" | "ignore" | number> =
+    mode.type === "fd"
+      ? ["ignore", "pipe", "pipe", mode.fd]
+      : [stdinPayload !== undefined ? "pipe" : "ignore", "pipe", "pipe"];
+
+  const childArgs =
+    mode.type === "fd"
+      ? args.map((a, i) => (args[i - 1] === "--master-key-fd" ? "3" : a))
+      : args;
+
+  const child = spawn(command, childArgs, {
     env: { ...process.env },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio,
   });
 
   let stdout = "";
   let stderr = "";
-  child.stdout.on("data", (c: Buffer) => {
+  child.stdout?.on("data", (c: Buffer) => {
     stdout += c.toString("utf8");
   });
-  child.stderr.on("data", (c: Buffer) => {
+  child.stderr?.on("data", (c: Buffer) => {
     stderr += c.toString("utf8");
   });
+
+  if (stdinPayload !== undefined && child.stdin) {
+    child.stdin.write(stdinPayload);
+    child.stdin.end();
+  }
 
   const ready = await waitForReadyFile(opts.readyFile, child, 20_000);
   return {

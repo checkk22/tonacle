@@ -1,10 +1,16 @@
 import { createWorkspace, type HarnessWorkspace } from "./workspace.js";
 import { startServer, type RunningServer } from "./server.js";
 import { mintIngestToken, mintMcpToken } from "./cli.js";
-import { writePolicyFile, healthAggregatePolicy } from "./fixtures.js";
-import type { McpTokenPolicy } from "./contract.js";
-import { connectMcp, type McpSession } from "./mcp.js";
+import { writePolicyFile, healthAggregatePolicy, witnessHealthEvents } from "./fixtures.js";
+import {
+  HEALTH_TOOL,
+  WITNESS_EXPECTED_AGGREGATE,
+  type McpTokenPolicy,
+} from "./contract.js";
+import { connectMcp, callToolCaptured, type McpSession } from "./mcp.js";
 import { assertNoCanaryLeaks } from "./canary.js";
+import { assertExactAggregate } from "./aggregate.js";
+import { ingestEvent } from "./ingest.js";
 
 export type VaultSession = {
   ws: HarnessWorkspace;
@@ -75,36 +81,36 @@ export async function mintDomainIngestToken(
 }
 
 /**
- * Positive witness: a valid health aggregate token must successfully read aggregate data
- * on the SAME server. Refusal tests fail if the server is a universal denier.
+ * Positive witness: ingest known heart_rate series, then read aggregate and
+ * require exact count/avg/min/max. A constant-zero fake vault must fail.
  */
 export async function positiveWitnessHealthRead(session: VaultSession): Promise<McpSession> {
+  const ingest = await mintDomainIngestToken(session, "health", "source-x");
+  for (const ev of witnessHealthEvents()) {
+    const res = await ingestEvent(session.server.baseUrl, ingest.token, ev);
+    if (res.status >= 300) {
+      throw new Error(`positive witness ingest failed: ${res.status} ${res.bodyText}`);
+    }
+  }
+
   const { token } = await mintHealthAggregateToken(session);
   const mcp = await connectMcp(session.server.baseUrl, token);
   const tools = await mcp.client.listTools();
-  const healthTool = tools.tools.find(
-    (t) => t.name === "health_aggregate" || t.name === "health.query" || t.name.includes("health"),
-  );
+  const healthTool = tools.tools.find((t) => t.name === HEALTH_TOOL);
   if (!healthTool) {
     await mcp.close();
-    throw new Error("positive witness failed: no health tool in tools/list");
+    throw new Error(`positive witness failed: no ${HEALTH_TOOL} in tools/list`);
   }
-  const result = await mcp.client.callTool({
-    name: healthTool.name,
-    arguments: { metric: "heart_rate" },
-  });
-  const raw = JSON.stringify(result);
-  mcp.captured.push(raw);
-  if (raw.includes("PERMISSION_DENIED")) {
+  const call = await callToolCaptured(mcp, HEALTH_TOOL, { metric: "heart_rate" });
+  if (!call.ok) {
     await mcp.close();
-    throw new Error("positive witness failed: health read denied");
+    throw new Error(`positive witness failed: health read denied (${call.raw})`);
   }
-  // Must include fixed aggregate schema keys
-  for (const key of ["count", "avg", "min", "max", "bucket"]) {
-    if (!raw.includes(`"${key}"`)) {
-      await mcp.close();
-      throw new Error(`positive witness failed: missing aggregate field ${key}`);
-    }
+  try {
+    assertExactAggregate(call.result, WITNESS_EXPECTED_AGGREGATE);
+  } catch (err) {
+    await mcp.close();
+    throw err;
   }
   return mcp;
 }

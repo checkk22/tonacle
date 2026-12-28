@@ -11,16 +11,28 @@ export type CanaryHit = {
   needle: string;
 };
 
-const STATIC_NEEDLES = [
-  { label: "CANARY_SECRET", value: CANARY_SECRET },
-  { label: "IBAN", value: CANARY_IBAN },
-  { label: "raw_notes", value: "raw_notes" },
-  { label: "master_passphrase", value: TEST_MASTER_PASSPHRASE },
-] as const;
+function b64(s: string): string {
+  return Buffer.from(s, "utf8").toString("base64");
+}
+
+function hex(s: string): string {
+  return Buffer.from(s, "utf8").toString("hex");
+}
+
+function expandSecretNeedles(
+  label: string,
+  value: string,
+): Array<{ label: string; value: string }> {
+  return [
+    { label, value },
+    { label: `${label}/b64`, value: b64(value) },
+    { label: `${label}/hex`, value: hex(value) },
+  ];
+}
 
 /**
  * Scenario C: after each scenario, canaries must not appear in captured outputs or on disk.
- * Token values are passed explicitly when known.
+ * Also checks base64 and hex encodings of tokens and the master passphrase (D-5).
  */
 export function findCanaryLeaks(opts: {
   chunks: Array<{ where: string; text: string }>;
@@ -28,11 +40,17 @@ export function findCanaryLeaks(opts: {
   tokens?: string[];
 }): CanaryHit[] {
   const hits: CanaryHit[] = [];
-  const needles: Array<{ label: string; value: string }> = [...STATIC_NEEDLES];
-  // raw_notes content itself
-  needles.push({ label: "CANARY_RAW_NOTES", value: CANARY_RAW_NOTES });
+  const needles: Array<{ label: string; value: string }> = [
+    ...expandSecretNeedles("CANARY_SECRET", CANARY_SECRET),
+    ...expandSecretNeedles("IBAN", CANARY_IBAN),
+    ...expandSecretNeedles("CANARY_RAW_NOTES", CANARY_RAW_NOTES),
+    ...expandSecretNeedles("master_passphrase", TEST_MASTER_PASSPHRASE),
+    { label: "raw_notes", value: "raw_notes" },
+  ];
   for (const t of opts.tokens ?? []) {
-    if (t.length >= 8) needles.push({ label: "raw_token", value: t });
+    if (t.length >= 8) {
+      needles.push(...expandSecretNeedles("raw_token", t));
+    }
   }
 
   for (const chunk of opts.chunks) {
@@ -46,8 +64,6 @@ export function findCanaryLeaks(opts: {
   if (opts.dataDir) {
     for (const file of walkFiles(opts.dataDir)) {
       for (const n of needles) {
-        // "raw_notes" as a column name inside encrypted ciphertext may false-positive;
-        // for plaintext field name we still flag UTF-8 occurrences (encryption must hide them).
         if (fileContainsAscii(file, n.value)) {
           hits.push({ where: file, needle: n.label });
         }

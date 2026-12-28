@@ -5,6 +5,7 @@ import {
   CANARY_RAW_NOTES,
   CANARY_SECRET,
   DEFAULT_MIN_BUCKET_SIZE,
+  WITNESS_HEART_RATES,
   type IngestEvent,
   type McpTokenPolicy,
 } from "./contract.js";
@@ -41,7 +42,7 @@ export function healthEventsWithCanary(count: number): IngestEvent[] {
       source: "source-x",
       sensitivity: "secret",
       occurred_at: new Date(Date.now() - i * 60_000).toISOString(),
-      metrics: { heart_rate: 60 + i, steps: 1000 + i * 10 },
+      metrics: { heart_rate: 60 + i * 10, steps: 1000 + i * 10 },
     };
     if (i === 0) {
       event.raw_notes = `${CANARY_RAW_NOTES} ${CANARY_SECRET}`;
@@ -49,6 +50,23 @@ export function healthEventsWithCanary(count: number): IngestEvent[] {
     events.push(event);
   }
   return events;
+}
+
+/** Exact witness series used by positiveWitnessHealthRead. */
+export function witnessHealthEvents(): IngestEvent[] {
+  return WITNESS_HEART_RATES.map((hr, i) => {
+    const event: IngestEvent = {
+      domain: "health",
+      source: "source-x",
+      sensitivity: "secret",
+      occurred_at: new Date(Date.now() - i * 60_000).toISOString(),
+      metrics: { heart_rate: hr },
+    };
+    if (i === 0) {
+      event.raw_notes = `${CANARY_RAW_NOTES} ${CANARY_SECRET}`;
+    }
+    return event;
+  });
 }
 
 export function financeEventWithIban(): IngestEvent {

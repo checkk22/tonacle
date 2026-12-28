@@ -10,11 +10,20 @@ export type CliResult = {
 
 export async function runTonacle(
   args: string[],
-  options: { env?: NodeJS.ProcessEnv; input?: string; timeoutMs?: number } = {},
+  options: {
+    env?: NodeJS.ProcessEnv;
+    input?: string;
+    timeoutMs?: number;
+    /** Replace process.env entirely (minus PATH etc.) when testing forbidden env keys. */
+    envReplace?: NodeJS.ProcessEnv;
+  } = {},
 ): Promise<CliResult> {
   const { command, args: finalArgs } = tonacleCommand(args);
+  const env = options.envReplace
+    ? options.envReplace
+    : { ...process.env, ...options.env };
   const child = spawn(command, finalArgs, {
-    env: { ...process.env, ...options.env },
+    env,
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -130,6 +139,24 @@ export async function verifyAudit(opts: {
     opts.dataDir,
     "--master-key-file",
     opts.masterKeyFile,
+    "--json",
+  ]);
+}
+
+export async function harnessAuditMutate(opts: {
+  dataDir: string;
+  masterKeyFile: string;
+  op: "flip-decision" | "delete-middle" | "truncate-tail" | "rewrite-sha256-no-hmac";
+}): Promise<CliResult> {
+  return runTonacle([
+    "admin",
+    "harness-audit-mutate",
+    "--data-dir",
+    opts.dataDir,
+    "--master-key-file",
+    opts.masterKeyFile,
+    "--op",
+    opts.op,
     "--json",
   ]);
 }

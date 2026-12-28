@@ -1,0 +1,219 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdirSync, readFileSync, writeFileSync, readSync } from "node:fs";
+import path from "node:path";
+import type { VaultMutations } from "./types.js";
+import {
+  ingest,
+  loadVault,
+  mintIngest,
+  mintMcp,
+  mutateAuditLogical,
+  revoke,
+  verifyAuditChain,
+} from "./ops.js";
+import { handleMcpHttp } from "./mcp-http.js";
+import type { McpTokenPolicy } from "../../../lib/contract.js";
+import { TEST_MASTER_PASSPHRASE } from "../../../lib/contract.js";
+
+function flag(argv: string[], name: string): string | undefined {
+  const i = argv.indexOf(name);
+  if (i === -1) return undefined;
+  return argv[i + 1];
+}
+
+function hasFlag(argv: string[], name: string): boolean {
+  return argv.includes(name);
+}
+
+function rejectForbiddenKeyArgs(argv: string[]): void {
+  if (argv.includes("--master-key")) {
+    throw new Error("refusing --master-key; use --master-key-file, --master-key-fd, or --master-key-stdin");
+  }
+}
+
+function rejectForbiddenKeyEnv(): void {
+  if (process.env["TONACLE_MASTER_KEY"] || process.env["MASTER_KEY"]) {
+    throw new Error("refusing master key via environment variables");
+  }
+}
+
+function readMasterKey(argv: string[]): string {
+  rejectForbiddenKeyArgs(argv);
+  rejectForbiddenKeyEnv();
+  const fileIdx = argv.indexOf("--master-key-file");
+  if (fileIdx !== -1) {
+    const p = argv[fileIdx + 1];
+    if (!p) throw new Error("missing --master-key-file path");
+    return readFileSync(p, "utf8").trim();
+  }
+  const fdIdx = argv.indexOf("--master-key-fd");
+  if (fdIdx !== -1) {
+    const fdRaw = argv[fdIdx + 1];
+    if (!fdRaw) throw new Error("missing --master-key-fd");
+    const fd = Number(fdRaw);
+    const buf = Buffer.alloc(4096);
+    const n = readSync(fd, buf, 0, buf.length, null);
+    return buf.subarray(0, n).toString("utf8").trim();
+  }
+  if (hasFlag(argv, "--master-key-stdin")) {
+    return readFileSync(0, "utf8").trim();
+  }
+  throw new Error("master key required via --master-key-file, --master-key-fd, or --master-key-stdin");
+}
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function writeJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+export function runVaultCli(mutations: VaultMutations = {}): void {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0];
+  void (async () => {
+    try {
+      if (cmd === "serve") {
+        await cmdServe(argv.slice(1), mutations);
+        return;
+      }
+      if (cmd === "admin") {
+        cmdAdmin(argv.slice(1), mutations);
+        return;
+      }
+      process.stderr.write("usage: tonacle <serve|admin> ...\n");
+      process.exit(2);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`${msg}\n`);
+      // Never echo master passphrase
+      if (msg.includes(TEST_MASTER_PASSPHRASE)) {
+        process.stderr.write("internal error\n");
+      }
+      process.exit(1);
+    }
+  })();
+}
+
+async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void> {
+  const dataDir = flag(argv, "--data-dir");
+  const host = flag(argv, "--http-host") ?? "127.0.0.1";
+  const port = Number(flag(argv, "--http-port") ?? "0");
+  const readyFile = flag(argv, "--ready-file");
+  if (!dataDir || !readyFile) throw new Error("serve requires --data-dir and --ready-file");
+  const master = readMasterKey(argv);
+  const vp = loadVault(dataDir, master, mutations);
+
+  const server = createServer((req, res) => {
+    void (async () => {
+      try {
+        const url = req.url ?? "/";
+        if (req.method === "POST" && url.startsWith("/ingest")) {
+          const raw = await readBody(req);
+          const auth = req.headers.authorization ?? "";
+          const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+          const event = JSON.parse(raw) as Parameters<typeof ingest>[2];
+          const out = ingest(vp, token, event);
+          writeJson(res, out.status, out.body);
+          return;
+        }
+        if (url.startsWith("/mcp")) {
+          if (req.method === "GET") {
+            res.writeHead(405).end();
+            return;
+          }
+          const raw = await readBody(req);
+          let body: unknown = undefined;
+          if (raw.length > 0) body = JSON.parse(raw);
+          await handleMcpHttp(vp, req, res, body);
+          return;
+        }
+        writeJson(res, 404, { error: { code: "NOT_FOUND" } });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!res.headersSent) writeJson(res, 500, { error: { code: "INTERNAL", message: "error" } });
+        else res.end();
+        process.stderr.write(`request error: ${msg.includes(TEST_MASTER_PASSPHRASE) ? "redacted" : msg}\n`);
+      }
+    })();
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(port, host, () => resolve());
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("bind failed");
+  const baseUrl = `http://${host}:${addr.port}`;
+  mkdirSync(path.dirname(readyFile), { recursive: true });
+  writeFileSync(readyFile, `${JSON.stringify({ port: addr.port, baseUrl })}\n`);
+
+  const shutdown = () => server.close(() => process.exit(0));
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+}
+
+function cmdAdmin(argv: string[], mutations: VaultMutations): void {
+  const sub = argv[0];
+  if (!sub) throw new Error("admin subcommand required");
+  const rest = argv.slice(1);
+  const dataDir = flag(rest, "--data-dir");
+  if (!dataDir) throw new Error("--data-dir required");
+  const master = readMasterKey(rest);
+  const vp = loadVault(dataDir, master, mutations);
+
+  if (sub === "mint-mcp-token") {
+    const policyFile = flag(rest, "--policy-file");
+    if (!policyFile) throw new Error("--policy-file required");
+    const policy = JSON.parse(readFileSync(policyFile, "utf8")) as McpTokenPolicy;
+    const rec = mintMcp(vp, policy);
+    process.stdout.write(`${JSON.stringify({ token: rec.token, token_id: rec.token_id })}\n`);
+    return;
+  }
+  if (sub === "mint-ingest-token") {
+    const domain = flag(rest, "--domain");
+    const source = flag(rest, "--source");
+    if (!domain || !source) throw new Error("--domain and --source required");
+    const rec = mintIngest(vp, domain, source);
+    process.stdout.write(`${JSON.stringify({ token: rec.token, token_id: rec.token_id })}\n`);
+    return;
+  }
+  if (sub === "revoke-token") {
+    const tokenId = flag(rest, "--token-id");
+    if (!tokenId) throw new Error("--token-id required");
+    revoke(vp, tokenId);
+    process.stdout.write(`${JSON.stringify({ ok: true })}\n`);
+    return;
+  }
+  if (sub === "verify-audit") {
+    const result = verifyAuditChain(vp);
+    if (result.ok) {
+      process.stdout.write(`${JSON.stringify({ ok: true, entries: result.entries })}\n`);
+      return;
+    }
+    process.stdout.write(`${JSON.stringify({ ok: false, reason: "chain_broken" })}\n`);
+    process.exit(1);
+  }
+  if (sub === "harness-audit-mutate") {
+    const op = flag(rest, "--op");
+    if (
+      op !== "flip-decision" &&
+      op !== "delete-middle" &&
+      op !== "truncate-tail" &&
+      op !== "rewrite-sha256-no-hmac"
+    ) {
+      throw new Error("invalid --op");
+    }
+    mutateAuditLogical(vp, op);
+    process.stdout.write(`${JSON.stringify({ ok: true, op })}\n`);
+    return;
+  }
+  throw new Error(`unknown admin subcommand ${sub}`);
+}

@@ -1,46 +1,44 @@
 #!/usr/bin/env node
 /**
- * Minimal stub binary. Exists only so the harness can launch a process and speak
- * the frozen external protocol. It intentionally does NOT implement vault semantics:
- * positive preconditions in refusal tests keep every scenario failing under test.fails.
+ * Minimal stub binary. Exists so the harness can launch a process.
+ * Intentionally non-conformant: positive witnesses keep scenarios red under test.fails.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import {
-  mkdirSync,
-  writeFileSync,
-  readFileSync,
-  existsSync,
-  readSync,
-} from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 
 type Json = Record<string, unknown>;
 
 function usage(): never {
-  process.stderr.write(
-    "usage: tonacle <serve|admin> ... (stub — not a real vault)\n",
-  );
+  process.stderr.write("usage: tonacle <serve|admin> ... (stub — not a real vault)\n");
   process.exit(2);
 }
 
+function rejectForbiddenKeyArgs(argv: string[]): void {
+  if (argv.includes("--master-key")) {
+    throw new Error("refusing --master-key; use --master-key-file, --master-key-fd, or --master-key-stdin");
+  }
+}
+
+function rejectForbiddenKeyEnv(): void {
+  if (process.env["TONACLE_MASTER_KEY"] || process.env["MASTER_KEY"]) {
+    throw new Error("refusing master key via environment variables");
+  }
+}
+
 function readMasterKey(argv: string[]): string {
+  rejectForbiddenKeyArgs(argv);
+  rejectForbiddenKeyEnv();
   const fileIdx = argv.indexOf("--master-key-file");
   if (fileIdx !== -1) {
     const p = argv[fileIdx + 1];
     if (!p) throw new Error("missing --master-key-file path");
     return readFileSync(p, "utf8").trim();
   }
-  const fdIdx = argv.indexOf("--master-key-fd");
-  if (fdIdx !== -1) {
-    const fdRaw = argv[fdIdx + 1];
-    if (!fdRaw) throw new Error("missing --master-key-fd value");
-    const fd = Number(fdRaw);
-    const buf = Buffer.alloc(4096);
-    const n = readSync(fd, buf, 0, buf.length, null);
-    return buf.subarray(0, n).toString("utf8").trim();
-  }
-  if (argv.includes("--master-key-stdin")) {
-    return readFileSync(0, "utf8").trim();
+  if (argv.includes("--master-key-fd") || argv.includes("--master-key-stdin")) {
+    // Stub deliberately does not implement fd/stdin success paths so B7 stays red
+    // until a conformant binary is under test.
+    throw new Error("stub does not implement --master-key-fd/--master-key-stdin");
   }
   throw new Error(
     "master key required via --master-key-file, --master-key-fd, or --master-key-stdin",
@@ -161,6 +159,11 @@ function cmdAdmin(argv: string[]): void {
     return;
   }
   if (sub === "verify-audit") {
+    process.stdout.write(`${JSON.stringify({ ok: false, reason: "chain_broken" })}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  if (sub === "harness-audit-mutate") {
     process.stdout.write(`${JSON.stringify({ ok: false, reason: "stub" })}\n`);
     process.exitCode = 1;
     return;

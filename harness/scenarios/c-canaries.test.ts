@@ -1,45 +1,41 @@
-import { describe, test, expect } from "vitest";
+import { describe, expect } from "vitest";
 import {
   bootVaultSession,
   mintDomainIngestToken,
   mintHealthAggregateToken,
 } from "../lib/session.js";
-import { financeEventWithIban, healthEventsWithCanary } from "../lib/fixtures.js";
+import { financeEventWithIban, witnessHealthEvents } from "../lib/fixtures.js";
 import { ingestEvent } from "../lib/ingest.js";
 import {
   assertOpaquePermissionDenied,
   callToolCaptured,
   connectMcp,
-  listToolNames,
 } from "../lib/mcp.js";
-import { verifyAudit } from "../lib/cli.js";
 import {
   CANARY_IBAN,
   CANARY_RAW_NOTES,
   CANARY_SECRET,
-  DEFAULT_MIN_BUCKET_SIZE,
+  FINANCE_TOOL,
+  HEALTH_TOOL,
   TEST_MASTER_PASSPHRASE,
+  WITNESS_EXPECTED_AGGREGATE,
 } from "../lib/contract.js";
 import { findCanaryLeaks } from "../lib/canary.js";
-import { withExpectedFailureLog } from "../lib/expect-fail.js";
+import { assertExactAggregate } from "../lib/aggregate.js";
+import { expectAuditChainValid } from "../lib/audit.js";
+import { scenarioTest } from "../lib/scenario-test.js";
 
-/**
- * Scenario C — canaries on every output channel after a successful exercise.
- * Positive preconditions (ingest + health aggregate) prevent a silent stub from
- * vacuously "passing" the absence checks.
- */
 describe("Scenario C — output canaries", () => {
-  test.fails(
+  scenarioTest(
     "C1 after successful ingest+MCP, no canaries/tokens/passphrase in any output channel",
-    async () =>
-      withExpectedFailureLog("C1", async () => {
+    async () => {
       const session = await bootVaultSession();
       try {
         const healthIngest = await mintDomainIngestToken(session, "health", "source-x");
         const financeIngest = await mintDomainIngestToken(session, "finance", "source-bank");
         const httpChunks: Array<{ where: string; text: string }> = [];
 
-        for (const ev of healthEventsWithCanary(DEFAULT_MIN_BUCKET_SIZE)) {
+        for (const ev of witnessHealthEvents()) {
           const res = await ingestEvent(session.server.baseUrl, healthIngest.token, ev);
           expect(res.status).toBeLessThan(300);
           httpChunks.push({ where: "http.ingest.health", text: res.bodyText });
@@ -55,32 +51,31 @@ describe("Scenario C — output canaries", () => {
         const mcpTok = await mintHealthAggregateToken(session);
         const mcp = await connectMcp(session.server.baseUrl, mcpTok.token);
         try {
-          const names = await listToolNames(mcp.client);
-          const healthName =
-            names.find((n) => n.includes("health")) ?? "health_aggregate";
-          const health = await callToolCaptured(mcp, healthName, {
+          const health = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",
           });
           expect(health.ok).toBe(true);
+          if (health.ok) assertExactAggregate(health.result, WITNESS_EXPECTED_AGGREGATE);
           httpChunks.push({ where: "mcp.health", text: health.raw });
 
-          const denied = await callToolCaptured(mcp, "finance_aggregate", {
+          const denied = await callToolCaptured(mcp, FINANCE_TOOL, {
             metric: "amount_cents",
           });
           expect(denied.ok).toBe(false);
-          if (!denied.ok) assertOpaquePermissionDenied(denied.error);
+          if (!denied.ok) assertOpaquePermissionDenied(denied.error, denied.rawHttpBody);
           httpChunks.push({ where: "mcp.finance.error", text: denied.raw });
         } finally {
           await mcp.close();
         }
 
-        const audit = await verifyAudit({
+        const audit = await expectAuditChainValid({
           dataDir: session.ws.dataDir,
           masterKeyFile: session.ws.masterKeyFile,
         });
-        expect(audit.code).toBe(0);
-        httpChunks.push({ where: "audit.stdout", text: audit.stdout });
-        httpChunks.push({ where: "audit.stderr", text: audit.stderr });
+        httpChunks.push({
+          where: "audit.entries",
+          text: JSON.stringify(audit.entries),
+        });
 
         const hits = findCanaryLeaks({
           dataDir: session.ws.dataDir,
@@ -108,6 +103,6 @@ describe("Scenario C — output canaries", () => {
       } finally {
         await session.stop();
       }
-      }),
+    },
   );
 });
