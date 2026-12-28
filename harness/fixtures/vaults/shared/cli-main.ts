@@ -7,7 +7,6 @@ import {
   loadVault,
   mintIngest,
   mintMcp,
-  mutateAuditLogical,
   revoke,
   verifyAuditChain,
 } from "./ops.js";
@@ -200,20 +199,6 @@ function cmdAdmin(argv: string[], mutations: VaultMutations): void {
     }
     process.stdout.write(`${JSON.stringify({ ok: false, reason: "chain_broken" })}\n`);
     process.exit(1);
-  }
-  if (sub === "harness-audit-mutate") {
-    const op = flag(rest, "--op");
-    if (
-      op !== "flip-decision" &&
-      op !== "delete-middle" &&
-      op !== "truncate-tail" &&
-      op !== "rewrite-sha256-no-hmac"
-    ) {
-      throw new Error("invalid --op");
-    }
-    mutateAuditLogical(vp, op);
-    process.stdout.write(`${JSON.stringify({ ok: true, op })}\n`);
-    return;
   }
   throw new Error(`unknown admin subcommand ${sub}`);
 }

@@ -1,20 +1,20 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import Database from "better-sqlite3-multiple-ciphers";
 import {
   CLOSED_DOMAINS,
   DATA_FILES,
   type Domain,
 } from "../../../lib/contract.js";
-import {
-  deriveAuditKey,
-  deriveDomainKey,
-  openSealedJson,
-  sealJson,
-} from "./crypto.js";
+import { deriveAuditKey, deriveDomainKey } from "./crypto.js";
+import { openSqlCipher, type SqlDb } from "./sqlcipher.js";
 import type {
+  AuditRow,
   AuditStore,
   DomainStore,
   MetaStore,
+  StoredEvent,
+  TokenRecord,
   VaultMutations,
 } from "./types.js";
 
@@ -26,80 +26,208 @@ export type VaultPaths = {
   mutations: VaultMutations;
 };
 
-function metaPath(dataDir: string): string {
-  return path.join(dataDir, "meta.db");
+function domainKey(vp: VaultPaths, domain: string): Buffer {
+  if (vp.mutations.sharedDomainKey) {
+    // All domains share the health key — cross-open with health key wrongly succeeds.
+    return deriveDomainKey(vp.master, "health");
+  }
+  return deriveDomainKey(vp.master, domain);
+}
+
+function domainFile(vp: VaultPaths, domain: string): string {
+  if (domain === "meta") return path.join(vp.dataDir, "meta.db");
+  return path.join(vp.dataDir, DATA_FILES[domain as Domain]);
+}
+
+function openPlain(file: string): SqlDb {
+  return new Database(file);
+}
+
+function openDomainDb(vp: VaultPaths, domain: string): SqlDb {
+  const file = domainFile(vp, domain);
+  if (vp.mutations.plaintextDb) {
+    const db = openPlain(file);
+    ensureDomainSchema(db);
+    return db;
+  }
+  const db = openSqlCipher(file, domainKey(vp, domain));
+  ensureDomainSchema(db);
+  return db;
+}
+
+function openAuditDb(vp: VaultPaths): SqlDb {
+  const file = path.join(vp.dataDir, DATA_FILES.audit);
+  if (vp.mutations.plaintextDb) {
+    const db = openPlain(file);
+    ensureAuditSchema(db);
+    return db;
+  }
+  const db = openSqlCipher(file, deriveAuditKey(vp.master));
+  ensureAuditSchema(db);
+  return db;
+}
+
+function ensureDomainSchema(db: SqlDb): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS events (
+      id TEXT PRIMARY KEY,
+      json TEXT NOT NULL
+    );
+  `);
+}
+
+function ensureAuditSchema(db: SqlDb): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS audit_entries (
+      id INTEGER PRIMARY KEY,
+      decision TEXT NOT NULL,
+      token_id TEXT NOT NULL,
+      ts TEXT NOT NULL,
+      prev_hmac TEXT NOT NULL,
+      hmac TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS audit_meta (
+      k TEXT PRIMARY KEY,
+      v TEXT NOT NULL
+    );
+  `);
+}
+
+function ensureMetaSchema(db: SqlDb): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tokens (
+      token_id TEXT PRIMARY KEY,
+      json TEXT NOT NULL
+    );
+  `);
 }
 
 export function ensureLayout(vp: VaultPaths): void {
   mkdirSync(vp.dataDir, { recursive: true });
-  for (const domain of CLOSED_DOMAINS) {
-    const p = path.join(vp.dataDir, DATA_FILES[domain]);
-    if (!existsSync(p)) {
-      writeDomain(vp, domain, { events: [] });
-    }
-  }
-  const auditP = path.join(vp.dataDir, DATA_FILES.audit);
-  if (!existsSync(auditP)) {
-    writeAudit(vp, { entries: [], tip: "GENESIS" });
-  }
-  if (!existsSync(metaPath(vp.dataDir))) {
-    writeMeta(vp, { tokens: [] });
-  }
-}
 
-function writeBytes(vp: VaultPaths, file: string, key: Buffer, value: unknown): void {
-  const p = path.join(vp.dataDir, file);
   if (vp.mutations.plaintextDb) {
-    writeFileSync(p, `${JSON.stringify(value, null, 2)}\n`);
+    for (const domain of CLOSED_DOMAINS) {
+      writeFileSync(domainFile(vp, domain), "");
+      const db = openPlain(domainFile(vp, domain));
+      ensureDomainSchema(db);
+      db.close();
+    }
+    writeFileSync(path.join(vp.dataDir, DATA_FILES.audit), "");
+    const adb = openPlain(path.join(vp.dataDir, DATA_FILES.audit));
+    ensureAuditSchema(adb);
+    adb.prepare("INSERT OR REPLACE INTO audit_meta(k, v) VALUES ('tip', 'GENESIS')").run();
+    adb.close();
+    writeFileSync(domainFile(vp, "meta"), "");
+    const mdb = openPlain(domainFile(vp, "meta"));
+    ensureMetaSchema(mdb);
+    mdb.close();
     return;
   }
-  writeFileSync(p, sealJson(key, value));
-}
 
-function readBytes<T>(vp: VaultPaths, file: string, key: Buffer, fallback: T): T {
-  const p = path.join(vp.dataDir, file);
-  if (!existsSync(p)) return fallback;
-  const buf = readFileSync(p);
-  if (vp.mutations.plaintextDb) {
-    return JSON.parse(buf.toString("utf8")) as T;
+  for (const domain of CLOSED_DOMAINS) {
+    const db = openDomainDb(vp, domain);
+    db.close();
   }
-  return openSealedJson<T>(key, buf);
+  {
+    const db = openAuditDb(vp);
+    const tip = db.prepare("SELECT v FROM audit_meta WHERE k = 'tip'").get() as
+      | { v: string }
+      | undefined;
+    if (!tip) {
+      db.prepare("INSERT INTO audit_meta(k, v) VALUES ('tip', 'GENESIS')").run();
+    }
+    db.close();
+  }
+  {
+    const db = openDomainDb(vp, "meta");
+    ensureMetaSchema(db);
+    db.close();
+  }
 }
 
 export function readDomain(vp: VaultPaths, domain: Domain): DomainStore {
-  const key = deriveDomainKey(vp.master, domain);
-  return readBytes(vp, DATA_FILES[domain], key, { events: [] });
+  const db = openDomainDb(vp, domain);
+  try {
+    const rows = db.prepare("SELECT json FROM events").all() as Array<{ json: string }>;
+    return { events: rows.map((r) => JSON.parse(r.json) as StoredEvent) };
+  } finally {
+    db.close();
+  }
 }
 
 export function writeDomain(vp: VaultPaths, domain: Domain, store: DomainStore): void {
-  const key = deriveDomainKey(vp.master, domain);
-  writeBytes(vp, DATA_FILES[domain], key, store);
+  const db = openDomainDb(vp, domain);
+  try {
+    db.exec("DELETE FROM events");
+    const ins = db.prepare("INSERT INTO events(id, json) VALUES (?, ?)");
+    const tx = db.transaction((events: StoredEvent[]) => {
+      for (const e of events) ins.run(e.id, JSON.stringify(e));
+    });
+    tx(store.events);
+  } finally {
+    db.close();
+  }
 }
 
 export function readAudit(vp: VaultPaths): AuditStore {
-  const key = deriveAuditKey(vp.master);
-  const store = readBytes(vp, DATA_FILES.audit, key, {
-    entries: [] as AuditStore["entries"],
-    tip: "GENESIS",
-  });
-  if (!store.tip) {
-    const last = store.entries[store.entries.length - 1];
-    store.tip = last?.hmac ?? "GENESIS";
+  const db = openAuditDb(vp);
+  try {
+    const rows = db
+      .prepare(
+        "SELECT id, decision, token_id, ts, prev_hmac, hmac FROM audit_entries ORDER BY id ASC",
+      )
+      .all() as AuditRow[];
+    const tipRow = db.prepare("SELECT v FROM audit_meta WHERE k = 'tip'").get() as
+      | { v: string }
+      | undefined;
+    const last = rows[rows.length - 1];
+    return { entries: rows, tip: tipRow?.v ?? last?.hmac ?? "GENESIS" };
+  } finally {
+    db.close();
   }
-  return store;
 }
 
 export function writeAudit(vp: VaultPaths, store: AuditStore): void {
-  const key = deriveAuditKey(vp.master);
-  writeBytes(vp, DATA_FILES.audit, key, store);
+  const db = openAuditDb(vp);
+  try {
+    db.exec("DELETE FROM audit_entries");
+    const ins = db.prepare(
+      "INSERT INTO audit_entries(id, decision, token_id, ts, prev_hmac, hmac) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    const tx = db.transaction((entries: AuditRow[]) => {
+      for (const e of entries) {
+        ins.run(e.id, e.decision, e.token_id, e.ts, e.prev_hmac, e.hmac);
+      }
+    });
+    tx(store.entries);
+    db.prepare("INSERT OR REPLACE INTO audit_meta(k, v) VALUES ('tip', ?)").run(store.tip);
+  } finally {
+    db.close();
+  }
 }
 
 export function readMeta(vp: VaultPaths): MetaStore {
-  const key = deriveDomainKey(vp.master, "meta");
-  return readBytes(vp, "meta.db", key, { tokens: [] });
+  const db = openDomainDb(vp, "meta");
+  try {
+    ensureMetaSchema(db);
+    const rows = db.prepare("SELECT json FROM tokens").all() as Array<{ json: string }>;
+    return { tokens: rows.map((r) => JSON.parse(r.json) as TokenRecord) };
+  } finally {
+    db.close();
+  }
 }
 
 export function writeMeta(vp: VaultPaths, store: MetaStore): void {
-  const key = deriveDomainKey(vp.master, "meta");
-  writeBytes(vp, "meta.db", key, store);
+  const db = openDomainDb(vp, "meta");
+  try {
+    ensureMetaSchema(db);
+    db.exec("DELETE FROM tokens");
+    const ins = db.prepare("INSERT INTO tokens(token_id, json) VALUES (?, ?)");
+    const tx = db.transaction((tokens: TokenRecord[]) => {
+      for (const t of tokens) ins.run(t.token_id, JSON.stringify(t));
+    });
+    tx(store.tokens);
+  } finally {
+    db.close();
+  }
 }

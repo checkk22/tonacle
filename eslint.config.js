@@ -74,4 +74,32 @@ export default [
       ],
     },
   },
+  {
+    // Ban direct vitest test/it imports outside the scenarioTest wrapper.
+    // Blocks `const t = test; t.skip(...)` alias bypasses.
+    files: ["harness/**/*.{js,ts}"],
+    ignores: ["harness/lib/scenario-test.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "vitest",
+              importNames: ["test", "it"],
+              message:
+                "Do not import test/it from vitest outside scenario-test.ts; use scenarioTest.",
+            },
+          ],
+          patterns: [
+            {
+              group: ["**/stub/**", "**/dist/stub/**", "../stub/*", "../../stub/*"],
+              message:
+                "Harness is black-box: drive the binary via TONACLE_BIN, never import stub/internal modules.",
+            },
+          ],
+        },
+      ],
+    },
+  },
 ];

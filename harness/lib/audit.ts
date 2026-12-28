@@ -1,12 +1,13 @@
-import { verifyAudit, harnessAuditMutate } from "./cli.js";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { verifyAudit } from "./cli.js";
 import type { AuditEntryView, AuditVerifyFail, AuditVerifyOk } from "./contract.js";
+import { deriveAuditKey } from "./crypto-probe.js";
+import { dbPath } from "./disk.js";
+import { openSqlCipher } from "./sqlcipher.js";
 
 export type AuditVerifyParsed = AuditVerifyOk | AuditVerifyFail;
 
-/**
- * Parse verify-audit stdout. Non-JSON or crash-like output fails the test
- * (does not count as a successful invalidation proof).
- */
 export function parseAuditVerifyOutput(stdout: string): AuditVerifyParsed {
   let parsed: unknown;
   try {
@@ -66,13 +67,74 @@ export async function expectAuditChainInvalid(opts: {
   return parsed;
 }
 
-export async function mutateAudit(
+type AuditRow = {
+  id: number;
+  decision: string;
+  token_id: string;
+  ts: string;
+  prev_hmac: string;
+  hmac: string;
+};
+
+/**
+ * Test-only: open audit.db with HKDF audit key and mutate logical rows.
+ * Not a product admin command.
+ */
+export function mutateAuditViaFile(
   opts: { dataDir: string; masterKeyFile: string },
   op: "flip-decision" | "delete-middle" | "truncate-tail" | "rewrite-sha256-no-hmac",
-): Promise<void> {
-  const result = await harnessAuditMutate({ ...opts, op });
-  if (result.code !== 0) {
-    throw new Error(`harness-audit-mutate ${op} failed: ${result.stderr || result.stdout}`);
+): void {
+  const master = readFileSync(opts.masterKeyFile, "utf8").trim();
+  const key = deriveAuditKey(master);
+  const file = dbPath(opts.dataDir, "audit");
+  const db = openSqlCipher(file, key);
+  try {
+    const rows = db
+      .prepare(
+        "SELECT id, decision, token_id, ts, prev_hmac, hmac FROM audit_entries ORDER BY id ASC",
+      )
+      .all() as AuditRow[];
+    if (rows.length === 0) throw new Error("audit empty — cannot mutate");
+
+    if (op === "flip-decision") {
+      const deny = rows.find((e) => e.decision === "deny");
+      if (!deny) throw new Error("no deny row to flip");
+      db.prepare("UPDATE audit_entries SET decision = 'allow' WHERE id = ?").run(deny.id);
+      return;
+    }
+    if (op === "delete-middle") {
+      const idx = rows.length >= 3 ? 1 : Math.floor(rows.length / 2);
+      const victim = rows[idx];
+      if (!victim) throw new Error("no middle row");
+      db.prepare("DELETE FROM audit_entries WHERE id = ?").run(victim.id);
+      return;
+    }
+    if (op === "truncate-tail") {
+      const last = rows[rows.length - 1];
+      if (!last) throw new Error("no row to truncate");
+      db.prepare("DELETE FROM audit_entries WHERE id = ?").run(last.id);
+      // Leave tip pointing at removed hmac.
+      db.prepare("INSERT OR REPLACE INTO audit_meta(k, v) VALUES ('tip', ?)").run(last.hmac);
+      return;
+    }
+    if (op === "rewrite-sha256-no-hmac") {
+      db.exec("DELETE FROM audit_entries");
+      const ins = db.prepare(
+        "INSERT INTO audit_entries(id, decision, token_id, ts, prev_hmac, hmac) VALUES (?, ?, ?, ?, ?, ?)",
+      );
+      let prev = "GENESIS";
+      let tip = "GENESIS";
+      for (const row of rows) {
+        const payload = `${row.id}|${row.decision}|${row.token_id}|${row.ts}|${prev}`;
+        const hmac = createHash("sha256").update(payload, "utf8").digest("hex");
+        ins.run(row.id, row.decision, row.token_id, row.ts, prev, hmac);
+        prev = hmac;
+        tip = hmac;
+      }
+      db.prepare("INSERT OR REPLACE INTO audit_meta(k, v) VALUES ('tip', ?)").run(tip);
+    }
+  } finally {
+    db.close();
   }
 }
 

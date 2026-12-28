@@ -163,11 +163,6 @@ function cmdAdmin(argv: string[]): void {
     process.exitCode = 1;
     return;
   }
-  if (sub === "harness-audit-mutate") {
-    process.stdout.write(`${JSON.stringify({ ok: false, reason: "stub" })}\n`);
-    process.exitCode = 1;
-    return;
-  }
   usage();
 }
 

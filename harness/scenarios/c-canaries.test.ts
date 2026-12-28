@@ -21,7 +21,7 @@ import {
   WITNESS_EXPECTED_AGGREGATE,
 } from "../lib/contract.js";
 import { findCanaryLeaks } from "../lib/canary.js";
-import { assertExactAggregate } from "../lib/aggregate.js";
+import { assertExactAggregate, parseAggregatePayload } from "../lib/aggregate.js";
 import { expectAuditChainValid } from "../lib/audit.js";
 import { scenarioTest } from "../lib/scenario-test.js";
 
@@ -55,8 +55,9 @@ describe("Scenario C — output canaries", () => {
             metric: "heart_rate",
           });
           expect(health.ok).toBe(true);
-          if (health.ok) assertExactAggregate(health.result, WITNESS_EXPECTED_AGGREGATE);
           httpChunks.push({ where: "mcp.health", text: health.raw });
+          // Schema must hold before value checks so canary-in-allowed-field is visible.
+          if (health.ok) parseAggregatePayload(health.result);
 
           const denied = await callToolCaptured(mcp, FINANCE_TOOL, {
             metric: "amount_cents",
@@ -100,6 +101,11 @@ describe("Scenario C — output canaries", () => {
         for (const t of session.tokens) {
           expect(blob.includes(t)).toBe(false);
         }
+
+        // Exact witness values only after canary channels are clean.
+        const healthChunk = httpChunks.find((c) => c.where === "mcp.health");
+        if (!healthChunk) throw new Error("missing mcp.health capture");
+        assertExactAggregate(JSON.parse(healthChunk.text), WITNESS_EXPECTED_AGGREGATE);
       } finally {
         await session.stop();
       }

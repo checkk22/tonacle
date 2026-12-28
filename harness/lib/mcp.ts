@@ -9,14 +9,48 @@ export type McpSession = {
   client: Client;
   close: () => Promise<void>;
   captured: string[];
-  /** Raw HTTP response bodies that contained a JSON-RPC `error` object. */
+  /** Raw JSON-RPC message texts (from JSON or SSE `data:` lines) that contain `error`. */
   rawJsonRpcErrorBodies: string[];
 };
 
 /**
- * Real official MCP SDK client (no mocks) over Streamable HTTP.
- * Wraps fetch to capture raw JSON-RPC error envelopes for byte-identical B3 checks.
+ * Strip SDK `MCP error <code>:` prefixes. The server-side McpError already stores a
+ * prefixed `.message`, which is what goes on the wire; the client then wraps again —
+ * so callers may see 0–2 prefixes. Strip until stable, then require exact equality.
  */
+export function stripMcpSdkErrorPrefix(message: string): string {
+  let out = message;
+  for (let i = 0; i < 4; i += 1) {
+    const next = out.replace(MCP_SDK_ERROR_PREFIX, "");
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/** Extract JSON-RPC messages that carry an `error` from a plain JSON or SSE body. */
+export function extractJsonRpcErrorMessages(bodyText: string): string[] {
+  const out: string[] = [];
+  const tryPush = (raw: string) => {
+    try {
+      const parsed = JSON.parse(raw) as { error?: unknown };
+      if (parsed && typeof parsed === "object" && parsed.error) {
+        out.push(raw.trim());
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  tryPush(bodyText);
+  for (const line of bodyText.split(/\r?\n/)) {
+    if (line.startsWith("data:")) {
+      tryPush(line.slice("data:".length).trim());
+    }
+  }
+  return out;
+}
+
 export async function connectMcp(baseUrl: string, mcpToken: string): Promise<McpSession> {
   const captured: string[] = [];
   const rawJsonRpcErrorBodies: string[] = [];
@@ -27,18 +61,11 @@ export async function connectMcp(baseUrl: string, mcpToken: string): Promise<Mcp
     const clone = res.clone();
     try {
       const text = await clone.text();
-      if (text.includes('"error"')) {
-        try {
-          const parsed = JSON.parse(text) as { error?: unknown };
-          if (parsed && typeof parsed === "object" && parsed.error) {
-            rawJsonRpcErrorBodies.push(text);
-          }
-        } catch {
-          // ignore non-JSON
-        }
+      for (const msg of extractJsonRpcErrorMessages(text)) {
+        rawJsonRpcErrorBodies.push(msg);
       }
     } catch {
-      // ignore body read failures
+      // ignore
     }
     return res;
   };
@@ -67,68 +94,57 @@ export async function connectMcp(baseUrl: string, mcpToken: string): Promise<Mcp
 
 /**
  * Assert denial matches the frozen opaque envelope.
- * Prefer raw HTTP JSON-RPC `error` object when captured; otherwise strip the
- * SDK 1.32.3 message prefix ("MCP error -32000: ") and compare code + data + bare message.
+ * Requires a captured raw JSON-RPC error message (JSON or SSE data line).
+ * SDK-prefixed messages are stripped once; equality is then strict.
  */
 export function assertOpaquePermissionDenied(
   error: unknown,
   rawHttpBody?: string,
 ): void {
-  if (rawHttpBody) {
-    const parsed = JSON.parse(rawHttpBody) as { error?: unknown };
-    const err = parsed.error;
-    if (!err || typeof err !== "object") {
-      throw new Error(`raw HTTP body missing error object: ${rawHttpBody}`);
-    }
-    const e = err as Record<string, unknown>;
-    const normalized = JSON.stringify({
-      code: e["code"],
-      message: e["message"],
-      data: e["data"],
-    });
-    const expected = JSON.stringify(OPAQUE_PERMISSION_DENIED);
-    if (normalized !== expected) {
-      throw new Error(
-        `Opaque denial mismatch (raw HTTP).\nexpected: ${expected}\nactual:   ${normalized}`,
-      );
-    }
-    return;
+  if (!rawHttpBody) {
+    throw new Error(
+      `Opaque denial requires captured raw JSON-RPC error body; SDK error was: ${JSON.stringify(error)}`,
+    );
   }
 
-  const envelope = extractJsonRpcError(error);
-  let bareMessage = envelope.message;
-  // Strip every leading SDK prefix layer (some paths double-wrap).
-  while (MCP_SDK_ERROR_PREFIX.test(bareMessage)) {
-    bareMessage = bareMessage.replace(MCP_SDK_ERROR_PREFIX, "");
+  const parsed = JSON.parse(rawHttpBody) as { error?: Record<string, unknown> };
+  const err = parsed.error;
+  if (!err || typeof err !== "object") {
+    throw new Error(`raw HTTP/SSE body missing error object: ${rawHttpBody}`);
   }
-  if (bareMessage !== OPAQUE_PERMISSION_DENIED.message) {
-    // Last resort: accept suffix match after SDK chrome.
-    if (!envelope.message.endsWith(OPAQUE_PERMISSION_DENIED.message)) {
-      throw new Error(
-        `Opaque denial message mismatch.\nexpected bare: ${OPAQUE_PERMISSION_DENIED.message}\nactual: ${envelope.message}`,
-      );
-    }
-    bareMessage = OPAQUE_PERMISSION_DENIED.message;
-  }
-  const actual = JSON.stringify({
-    code: envelope.code,
-    message: bareMessage,
-    data: envelope.data,
+
+  const message = stripMcpSdkErrorPrefix(String(err["message"] ?? ""));
+  // Strict equality after SDK prefix strip — no suffix / includes fallback.
+  const normalized = JSON.stringify({
+    code: err["code"],
+    message,
+    data: err["data"],
   });
   const expected = JSON.stringify(OPAQUE_PERMISSION_DENIED);
-  if (actual !== expected) {
+  if (normalized !== expected) {
     throw new Error(
-      `Opaque denial mismatch (SDK-stripped).\nexpected: ${expected}\nactual:   ${actual}`,
+      `Opaque denial mismatch (raw HTTP/SSE).\nexpected: ${expected}\nactual:   ${normalized}`,
     );
+  }
+
+  // Also ensure the thrown SDK error, if present, strips to the same message.
+  if (error !== undefined) {
+    const envelope = extractJsonRpcError(error);
+    const bare = stripMcpSdkErrorPrefix(envelope.message);
+    if (bare !== OPAQUE_PERMISSION_DENIED.message || envelope.code !== OPAQUE_PERMISSION_DENIED.code) {
+      throw new Error(
+        `SDK error after strip mismatch: code=${envelope.code} message=${JSON.stringify(bare)}`,
+      );
+    }
   }
 }
 
-/** Extract the `error` object from a raw HTTP JSON-RPC body as a canonical string. */
 export function rawOpaqueErrorCanonical(rawHttpBody: string): string {
   const parsed = JSON.parse(rawHttpBody) as { error: Record<string, unknown> };
+  const message = stripMcpSdkErrorPrefix(String(parsed.error["message"] ?? ""));
   return JSON.stringify({
     code: parsed.error["code"],
-    message: parsed.error["message"],
+    message,
     data: parsed.error["data"],
   });
 }

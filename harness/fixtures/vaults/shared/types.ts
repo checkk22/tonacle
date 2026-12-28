@@ -5,14 +5,18 @@ export type VaultMutations = {
   skipPersistIngest?: boolean;
   /** Always return zeroed aggregate regardless of stored data. */
   constantZeroAggregate?: boolean;
-  /** Write plaintext JSON files (SQLite-like failure modes broken). */
+  /** Write plaintext (unencrypted) SQLite files. */
   plaintextDb?: boolean;
   /** Use SHA-256 without HMAC key for audit chain links. */
   auditSha256NoHmac?: boolean;
   /** Return distinctive error messages instead of opaque PERMISSION_DENIED. */
   nonOpaqueDenials?: boolean;
-  /** Echo CANARY_SECRET into MCP tool results. */
+  /** Put CANARY_SECRET into the allowed `bucket` aggregate field. */
   leakCanaryInMcp?: boolean;
+  /** Skip ingest domain binding (source check still applies). */
+  skipDomainCheck?: boolean;
+  /** Encrypt every domain DB with health's derived key. */
+  sharedDomainKey?: boolean;
 };
 
 export type StoredEvent = IngestEvent & { id: string };

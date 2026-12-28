@@ -1,0 +1,35 @@
+import Database from "better-sqlite3-multiple-ciphers";
+import { CRYPTO } from "./contract.js";
+
+export type SqlDb = Database.Database;
+
+export function sqlcipherKeyPragma(key: Buffer): string {
+  return `key="x'${key.toString("hex")}'"`;
+}
+
+export function openSqlCipher(
+  filePath: string,
+  key: Buffer,
+  opts: { readonly?: boolean } = {},
+): SqlDb {
+  const db = new Database(filePath, {
+    readonly: opts.readonly ?? false,
+    fileMustExist: Boolean(opts.readonly),
+  });
+  db.pragma(`cipher='${CRYPTO.cipher}'`);
+  db.pragma(sqlcipherKeyPragma(key));
+  return db;
+}
+
+export function tryOpenSqlCipher(
+  filePath: string,
+  key: Buffer,
+): { ok: true; db: SqlDb } | { ok: false; error: string } {
+  try {
+    const db = openSqlCipher(filePath, key, { readonly: true });
+    db.prepare("SELECT 1 AS ok").get();
+    return { ok: true, db };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}

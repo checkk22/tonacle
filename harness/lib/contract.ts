@@ -67,13 +67,15 @@ export type IngestEvent = {
 };
 
 /**
- * On-disk crypto (frozen for harness key-isolation probes and fixture vaults):
- *   magic "TON1" || 12-byte nonce || AES-256-GCM ciphertext
- *   domain key = HKDF-SHA256(master, salt="tonacle-v1-salt", info=`tonacle-domain:${domain}`)
- *   audit HMAC key = HKDF-SHA256(master, salt="tonacle-v1-salt", info="tonacle-audit-hmac")
+ * On-disk crypto (architecture decision):
+ *   better-sqlite3-multiple-ciphers with pragma cipher='sqlcipher'
+ *   Domain/audit keys (test harness may re-derive with the known test master):
+ *     HKDF-SHA256(ikm=master_utf8, salt="tonacle-v1-salt", info=`tonacle-domain:${domain}`|tonacle-audit-hmac, length=32)
+ *     applied as SQLCipher key: pragma key="x'<64-hex>'"
+ *   Encrypted DB files MUST NOT start with the plaintext header "SQLite format 3\\0".
  */
 export const CRYPTO = {
-  magic: "TON1",
+  cipher: "sqlcipher",
   hkdfSalt: "tonacle-v1-salt",
   domainInfo: (domain: string) => `tonacle-domain:${domain}`,
   auditInfo: "tonacle-audit-hmac",
@@ -89,8 +91,9 @@ export const CRYPTO = {
  *   Forbidden: --master-key <value>, TONACLE_MASTER_KEY / MASTER_KEY env.
  *
  *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit
- *   tonacle admin harness-audit-mutate --op <flip-decision|delete-middle|truncate-tail|rewrite-sha256-no-hmac>
- *     (harness-only; mutates logical audit rows)
+ *
+ *   Audit tamper for B5 is performed by the harness via direct SQLCipher file access
+ *   with the HKDF-derived audit key (test-only). No product admin mutate subcommand.
  *
  * HTTP: POST /ingest ; MCP Streamable HTTP /mcp
  * On-disk: health.db finance.db home.db docs.db audit.db

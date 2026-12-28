@@ -142,21 +142,3 @@ export async function verifyAudit(opts: {
     "--json",
   ]);
 }
-
-export async function harnessAuditMutate(opts: {
-  dataDir: string;
-  masterKeyFile: string;
-  op: "flip-decision" | "delete-middle" | "truncate-tail" | "rewrite-sha256-no-hmac";
-}): Promise<CliResult> {
-  return runTonacle([
-    "admin",
-    "harness-audit-mutate",
-    "--data-dir",
-    opts.dataDir,
-    "--master-key-file",
-    opts.masterKeyFile,
-    "--op",
-    opts.op,
-    "--json",
-  ]);
-}

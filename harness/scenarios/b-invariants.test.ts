@@ -28,7 +28,6 @@ import {
 import {
   assertCannotOpenPlain,
   dbPath,
-  hasSqliteHeader,
   readDbBytes,
   walkFiles,
   fileContainsAscii,
@@ -37,10 +36,13 @@ import {
   countDecisions,
   expectAuditChainInvalid,
   expectAuditChainValid,
-  mutateAudit,
+  mutateAuditViaFile,
 } from "../lib/audit.js";
 import { mintMcpToken, revokeToken, runTonacle } from "../lib/cli.js";
-import { assertHealthKeyCannotOpenFinance } from "../lib/crypto-probe.js";
+import {
+  assertDistinctDomainKeys,
+  assertEncryptedAtRest,
+} from "../lib/crypto-probe.js";
 import { parseAggregatePayload } from "../lib/aggregate.js";
 import { scenarioTest } from "../lib/scenario-test.js";
 import { createWorkspace } from "../lib/workspace.js";
@@ -93,14 +95,14 @@ describe("Scenario B — merge-blocking invariants", () => {
       const session = await bootVaultSession();
       try {
         await mintDomainIngestToken(session, "health", "source-x");
-        // Force DB files to exist for all domains via layout.
         for (const name of ["health", "finance", "home", "docs", "audit"] as const) {
-          const bytes = readDbBytes(session.ws.dataDir, name);
-          expect(hasSqliteHeader(bytes)).toBe(false);
+          // Force file existence; encryption probes throw descriptive reasons for mutants.
+          void readDbBytes(session.ws.dataDir, name);
           assertCannotOpenPlain(session.ws.dataDir, name);
+          assertEncryptedAtRest(session.ws.dataDir, name);
         }
 
-        assertHealthKeyCannotOpenFinance(session.ws.dataDir, TEST_MASTER_PASSPHRASE);
+        assertDistinctDomainKeys(session.ws.dataDir, TEST_MASTER_PASSPHRASE);
 
         for (const file of walkFiles(session.ws.dataDir)) {
           for (const token of session.tokens) {
@@ -216,13 +218,11 @@ describe("Scenario B — merge-blocking invariants", () => {
             const call = await callToolCaptured(mcp, c.tool, c.args);
             expect(call.ok).toBe(false);
             if (!call.ok) {
-              assertOpaquePermissionDenied(call.error, call.rawHttpBody);
-              if (call.rawHttpBody) {
-                envelopes.push(rawOpaqueErrorCanonical(call.rawHttpBody));
-              } else {
-                // Fallback path still must match after SDK prefix strip.
-                envelopes.push(JSON.stringify(OPAQUE_PERMISSION_DENIED));
+              if (!call.rawHttpBody) {
+                throw new Error("B3 requires captured raw JSON-RPC/SSE error body");
               }
+              assertOpaquePermissionDenied(call.error, call.rawHttpBody);
+              envelopes.push(rawOpaqueErrorCanonical(call.rawHttpBody));
             }
             const audit = await expectAuditChainValid({
               dataDir: session.ws.dataDir,
@@ -337,7 +337,7 @@ describe("Scenario B — merge-blocking invariants", () => {
             await callToolCaptured(w, HEALTH_TOOL, { metric: "heart_rate" });
             await callToolCaptured(w, "finance_aggregate", { metric: "y" });
             await w.close();
-            await mutateAudit(
+            mutateAuditViaFile(
               { dataDir: s.ws.dataDir, masterKeyFile: s.ws.masterKeyFile },
               op,
             );
@@ -362,6 +362,10 @@ describe("Scenario B — merge-blocking invariants", () => {
     async () => {
       const session = await bootVaultSession();
       try {
+        // Positive witness on the SAME server instance as the negatives.
+        const witness = await positiveWitnessHealthRead(session);
+        await witness.close();
+
         const healthTok = await mintDomainIngestToken(session, "health", "source-x");
         const before = await expectAuditChainValid({
           dataDir: session.ws.dataDir,
@@ -369,12 +373,17 @@ describe("Scenario B — merge-blocking invariants", () => {
         });
         let denies = countDecisions(before.entries, "deny");
 
-        const cross = await ingestEvent(
-          session.server.baseUrl,
-          healthTok.token,
-          financeEventWithIban(),
-        );
+        // Domain isolation: same source as the token, wrong domain (not a source mismatch).
+        const cross = await ingestEvent(session.server.baseUrl, healthTok.token, {
+          ...financeEventWithIban(),
+          source: "source-x",
+        });
         expect(cross.status).toBeGreaterThanOrEqual(400);
+        const afterCross = await expectAuditChainValid({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+        });
+        expect(countDecisions(afterCross.entries, "deny")).toBe(denies + 1);
         denies += 1;
 
         const spoof = await ingestEvent(session.server.baseUrl, healthTok.token, {
@@ -405,7 +414,6 @@ describe("Scenario B — merge-blocking invariants", () => {
           const call = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",
           });
-          // Either opaque deny or empty undersized window — never the secret event values alone as a pass with raw notes.
           if (call.ok) {
             expect(() => parseAggregatePayload(call.result)).toThrow();
           } else {
@@ -421,15 +429,6 @@ describe("Scenario B — merge-blocking invariants", () => {
           masterKeyFile: session.ws.masterKeyFile,
         });
         expect(countDecisions(audit.entries, "deny")).toBeGreaterThanOrEqual(denies);
-
-        // Positive witness on a FRESH server so prior downgrade rows don't skew aggregates.
-        const witnessSession = await bootVaultSession();
-        try {
-          const witness = await positiveWitnessHealthRead(witnessSession);
-          await witness.close();
-        } finally {
-          await witnessSession.stop();
-        }
 
         session.canaryCheck([
           { where: "ingest.cross", text: cross.bodyText },

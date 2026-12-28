@@ -7,7 +7,7 @@ import {
   WITNESS_EXPECTED_AGGREGATE,
 } from "../../../lib/contract.js";
 import { newToken } from "./crypto.js";
-import { appendAudit, mutateAuditLogical, verifyAuditChain } from "./audit-log.js";
+import { appendAudit, verifyAuditChain } from "./audit-log.js";
 import {
   ensureLayout,
   readDomain,
@@ -94,7 +94,7 @@ export function ingest(
     appendAudit(vp, "deny", tok?.token_id ?? "unknown");
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
   }
-  if (event.domain !== tok.domain) {
+  if (!vp.mutations.skipDomainCheck && event.domain !== tok.domain) {
     appendAudit(vp, "deny", tok.token_id);
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
   }
@@ -197,11 +197,11 @@ export function aggregateHealth(
     avg,
     min,
     max,
-    bucket: WITNESS_EXPECTED_AGGREGATE.bucket,
+    // Leak canary inside an allowed schema field (bucket) without adding keys.
+    bucket: vp.mutations.leakCanaryInMcp
+      ? CANARY_SECRET
+      : WITNESS_EXPECTED_AGGREGATE.bucket,
   };
-  if (vp.mutations.leakCanaryInMcp) {
-    payload["debug"] = CANARY_SECRET;
-  }
   appendAudit(vp, "allow", tok.token_id);
   return { allow: true, payload };
 }
@@ -221,4 +221,4 @@ export function listToolsForToken(vp: VaultPaths, tokenRaw: string): string[] {
   return [];
 }
 
-export { verifyAuditChain, mutateAuditLogical };
+export { verifyAuditChain };
