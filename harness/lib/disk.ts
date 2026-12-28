@@ -1,0 +1,93 @@
+import { createRequire } from "node:module";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import path from "node:path";
+import { DATA_FILES } from "./contract.js";
+
+const require = createRequire(import.meta.url);
+
+export function dbPath(dataDir: string, name: keyof typeof DATA_FILES): string {
+  return path.join(dataDir, DATA_FILES[name]);
+}
+
+export function readDbBytes(dataDir: string, name: keyof typeof DATA_FILES): Buffer {
+  const p = dbPath(dataDir, name);
+  if (!existsSync(p)) {
+    throw new Error(`missing database file: ${p}`);
+  }
+  return readFileSync(p);
+}
+
+export function hasSqliteHeader(bytes: Buffer): boolean {
+  const header = Buffer.from("SQLite format 3\0");
+  return bytes.subarray(0, header.length).equals(header);
+}
+
+/**
+ * Attempt to open with Node's built-in sqlite (no key). Must fail for encrypted DBs.
+ */
+export function openWithPlainSqlite(filePath: string): { ok: true } | { ok: false; error: string } {
+  try {
+    // node:sqlite is available on Node 22+
+    const { DatabaseSync } = require("node:sqlite") as {
+      DatabaseSync: new (path: string) => { prepare: (sql: string) => { all: () => unknown }; close: () => void };
+    };
+    const db = new DatabaseSync(filePath);
+    try {
+      db.prepare("SELECT 1").all();
+      db.close();
+      return { ok: true };
+    } catch (err) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export type AuditRow = {
+  id: number;
+  decision: string;
+  chain_hmac: string;
+  payload_json: string;
+};
+
+/**
+ * Read audit rows via admin CLI when possible; also allow raw SQL only if DB opens
+ * (it must NOT open without key — scenarios assert that). For structured assertions
+ * after a successful verify-audit path, scenarios use CLI JSON output.
+ * This helper tries plain open and throws if it succeeds (encryption regression).
+ */
+export function assertCannotOpenPlain(dataDir: string, name: keyof typeof DATA_FILES): void {
+  const p = dbPath(dataDir, name);
+  const opened = openWithPlainSqlite(p);
+  if (opened.ok) {
+    throw new Error(`${name} opened with plain SQLite — encryption invariant broken`);
+  }
+}
+
+export function walkFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  const stack = [dir];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur) break;
+    for (const ent of readdirSync(cur)) {
+      const full = path.join(cur, ent);
+      const st = statSync(full);
+      if (st.isDirectory()) stack.push(full);
+      else out.push(full);
+    }
+  }
+  return out;
+}
+
+export function fileContainsAscii(filePath: string, needle: string): boolean {
+  const buf = readFileSync(filePath);
+  return buf.includes(Buffer.from(needle, "utf8"));
+}
