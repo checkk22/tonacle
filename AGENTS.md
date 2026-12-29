@@ -4,6 +4,10 @@
 
 Do not declare a vault slice done without the full output of `npm run verify`. See `.cursor/skills/verify/SKILL.md`.
 
+## No backward compatibility (until real data)
+
+Nobody uses tonacle with real data yet. **Do not preserve backward compatibility** and **do not write data migrations** for older on-disk layouts or contracts. Break contracts and edit existing SQL schemas in place (`001_*.sql`, etc.) instead of stacking additive migrations or compatibility shims. This rule holds until the first release that stores real personal data.
+
 ## Tranche 1 — product vault
 
 Product binary: `dist/src/cli.js` (`tonacle serve` / `tonacle admin`). Implements the ports in `src/contracts/` under `src/vault/` and `src/storage/domains.ts`.
