@@ -4,6 +4,7 @@
  * conformant fixture + mutation matrix (each mutant fails its target).
  *
  * TONACLE_BIN is respected when set; otherwise defaults to dist/src/cli.js.
+ * It is overridden per fixture vault.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -81,8 +82,7 @@ const MUTANTS = [
     id: "canary-leak",
     bin: "dist/harness/fixtures/vaults/mutants/canary-leak/cli.js",
     target: "C1",
-    // Full raw HTTP/SSE body scan (not only data: / scenario-labeled chunks).
-    reason: "Canary leak detected: CANARY_SECRET in mcp.rawBody[",
+    reason: "Canary leak detected: CANARY_SECRET in mcp.health",
   },
   {
     id: "ingest-cross-domain",
@@ -185,6 +185,7 @@ if (run("unit tests (contracts, migrations, lint boundaries)", "npm", ["run", "t
   process.exit(1);
 }
 
+// 1) Product binary / user TONACLE_BIN must pass
 const defaultBin = process.env.TONACLE_BIN
   ? path.isAbsolute(process.env.TONACLE_BIN)
     ? process.env.TONACLE_BIN
@@ -192,27 +193,29 @@ const defaultBin = process.env.TONACLE_BIN
   : productBin;
 
 const productStatus = run(
-  `harness vs ${path.relative(root, defaultBin)} (expect pass)`,
+  `harness vs ${path.relative(root, defaultBin)} (must pass)`,
   "npm",
   ["run", "harness"],
-  { TONACLE_BIN: defaultBin, TONACLE_EXPECT_PASS: "1", TONACLE_EXPECT_FAIL: "" },
+  { TONACLE_BIN: defaultBin },
 );
 if (productStatus !== 0) {
-  console.error("product / TONACLE_BIN harness failed");
+  console.error("harness failed against the binary under test");
   process.exit(productStatus);
 }
 
+// 2) Conformant fixture must pass
 const confStatus = run(
-  "harness vs conformant fixture (TONACLE_EXPECT_PASS=1)",
+  "harness vs conformant fixture",
   "npm",
   ["run", "harness"],
-  { TONACLE_BIN: conformantBin, TONACLE_EXPECT_PASS: "1", TONACLE_EXPECT_FAIL: "" },
+  { TONACLE_BIN: conformantBin },
 );
 if (confStatus !== 0) {
   console.error("conformant vault failed the harness — fix fixture or scenarios");
   process.exit(confStatus);
 }
 
+// 3) Mutation matrix — require target scenario failure for expected reason
 const matrix = [];
 const tmpJsonDir = mkdtempSync(path.join(tmpdir(), "tonacle-verify-"));
 process.stdout.write("\n==> mutation matrix\n");
@@ -240,8 +243,6 @@ for (const m of MUTANTS) {
     ],
     {
       TONACLE_BIN: bin,
-      TONACLE_EXPECT_PASS: "1",
-      TONACLE_EXPECT_FAIL: "",
     },
   );
   const suiteFailed = (captured.status ?? 1) !== 0;

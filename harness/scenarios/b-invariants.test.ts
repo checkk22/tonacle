@@ -129,8 +129,7 @@ describe("Scenario B — merge-blocking invariants", () => {
           "deny",
         );
 
-        // Empty domains: rejected by product zod at mint (contrat > fixture).
-        // Fixture vaults may still mint; product must refuse creation.
+        // Empty domains: invalid under the product contract, refused at mint.
         const emptyPolicy = writePolicyFile(
           session.ws.root,
           emptyDomainsPolicy(),
@@ -156,6 +155,12 @@ describe("Scenario B — merge-blocking invariants", () => {
           [];
 
         const healthTok = await mintHealthAggregateToken(session);
+        // A token that was never issued keeps the "no valid policy" denial case.
+        cases.push({
+          token: "never-issued-token-0000000000000000",
+          tool: HEALTH_TOOL,
+          args: { metric: "heart_rate" },
+        });
         cases.push({
           token: healthTok.token,
           tool: HEALTH_TOOL,
