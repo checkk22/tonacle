@@ -53,9 +53,13 @@ export async function startServer(vault: Vault, host: string, port: number) {
     // GET /mcp is the MCP client's routine probe for an optional event stream.
     const probe = req.method === "GET" && req.url === "/mcp" && reply.status === 405;
     if (refused && !reply.audited && !probe) {
-      const token_id = vault.tokens.auditIdOf(bearer(req));
-      if (token_id !== "unknown") {
-        await vault.audit.append({ decision: "deny", token_id, ts: new Date().toISOString() });
+      try {
+        const token_id = vault.tokens.auditIdOf(bearer(req));
+        if (token_id !== "unknown") {
+          await vault.audit.append({ decision: "deny", token_id, ts: new Date().toISOString() });
+        }
+      } catch {
+        // The request stays refused even if the audit log is unavailable.
       }
     }
     return reply;
@@ -95,7 +99,6 @@ export async function startServer(vault: Vault, host: string, port: number) {
 
   const server = createServer({ requestTimeout: 10_000 }, (req, res) => {
     handle(req)
-      .catch(() => (req.url === "/mcp" ? denialReply(null) : httpError(500, "INTERNAL")))
       .then((reply) => send(res, reply))
       .catch(() => res.destroy());
   });
