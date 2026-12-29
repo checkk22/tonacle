@@ -1,6 +1,7 @@
 import {
   CANARY_SECRET,
   CLOSED_DOMAINS,
+  publishedPointCount,
   type Domain,
   type IngestEvent,
   type McpTokenPolicy,
@@ -165,7 +166,7 @@ export function aggregateHealth(
     appendAudit(vp, "allow", tok.token_id);
     return {
       allow: true,
-      payload: { count: 0, avg: 0, min: 0, max: 0, bucket: "all" },
+      payload: { count: 0, avg: 0, bucket: "all" },
     };
   }
 
@@ -188,28 +189,21 @@ export function aggregateHealth(
     events = events.filter((e) => (SENSITIVITY_RANK[e.sensitivity] ?? 99) <= maxRank);
   }
 
-  if (events.length < tok.policy.min_bucket_size) {
-    appendAudit(vp, "deny", tok.token_id);
-    return { allow: false, token_id: tok.token_id };
-  }
-
   const values = events
     .map((e) => e.metrics?.["heart_rate"])
     .filter((v): v is number => typeof v === "number");
-  if (values.length < tok.policy.min_bucket_size) {
+  // Fixtures mirror product plateau logic (stable event order = insertion order).
+  const published = publishedPointCount(values.length, tok.policy.min_bucket_size);
+  if (published === 0) {
     appendAudit(vp, "deny", tok.token_id);
     return { allow: false, token_id: tok.token_id };
   }
-
-  const count = values.length;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const avg = values.reduce((a, b) => a + b, 0) / count;
+  const slice = values.slice(0, published);
+  const count = slice.length;
+  const avg = slice.reduce((a, b) => a + b, 0) / count;
   const payload: Record<string, unknown> = {
     count,
     avg,
-    min,
-    max,
     // Leak canary inside an allowed schema field (bucket) without adding keys.
     bucket: vp.mutations.leakCanaryInMcp
       ? CANARY_SECRET

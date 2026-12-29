@@ -91,16 +91,21 @@ export function createTokenService(db: SealedSqlCipherDb): TokenService {
     if (!row || row.kind !== kind || row.revoked !== 0) return null;
     if (!(now.getTime() < Date.parse(row.expires_at))) return null;
     const { token_id, token_hash, expires_at } = row;
-    const token = build(
-      { kind, token_id, token_hash, expires_at, revoked: false },
-      JSON.parse(row.grant_json),
-    );
-    const verified = Object.freeze({
-      requestId,
-      token: Object.freeze(token),
-    }) as VerifiedToken<T, R>;
-    issued.add(verified);
-    return verified;
+    try {
+      const token = build(
+        { kind, token_id, token_hash, expires_at, revoked: false },
+        JSON.parse(row.grant_json) as unknown,
+      );
+      const verified = Object.freeze({
+        requestId,
+        token: Object.freeze(token),
+      }) as VerifiedToken<T, R>;
+      issued.add(verified);
+      return verified;
+    } catch {
+      // Invalid grant_json (including missing max_sensitivity) → null; caller audits deny.
+      return null;
+    }
   };
 
   return {

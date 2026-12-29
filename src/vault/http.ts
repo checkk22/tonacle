@@ -42,6 +42,7 @@ export async function startServer(vault: Vault, host: string, port: number) {
   let authorities: string[] = [];
 
   async function route(req: IncomingMessage): Promise<GatewayReply> {
+    vault.lockDown();
     const { host: authority, origin, authorization } = req.headers;
     if (!authority || !authorities.includes(authority.toLowerCase())) {
       return httpError(403, "FORBIDDEN");

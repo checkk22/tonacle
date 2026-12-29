@@ -31,6 +31,7 @@ export function healthAggregatePolicy(
     allowed_fields: ["value"],
     mode: "aggregate_only",
     min_bucket_size: DEFAULT_MIN_BUCKET_SIZE,
+    max_sensitivity: "top_secret",
     expires_at: expires,
     ...overrides,
   };

@@ -66,7 +66,7 @@ export function runWithCleanupSync(body: () => void, cleanup: () => void): void 
 
 /**
  * Positive witness: ingest known heart_rate series, then read aggregate and
- * require exact count/avg/min/max. A constant-zero fake vault must fail.
+ * require exact count/avg/bucket. A constant-zero fake vault must fail.
  */
 export async function positiveWitnessHealthRead(session: VaultSession): Promise<McpSession> {
   const { mcp, result } = await openWitnessRead(session);

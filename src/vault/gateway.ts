@@ -28,13 +28,29 @@ async function dispatch(
   const now = new Date();
   const requestId = freshRequestId();
   const verified = await vault.tokens.verifyMcpToken(rawToken, now, requestId);
-  const policy = verified?.token.policy;
+  const token_id = verified?.token.token_id ?? vault.tokens.auditIdOf(rawToken);
+  const log = (decision: AuditDecision) =>
+    vault.audit.append({ decision, token_id, ts: now.toISOString() });
+  const deny = async (): Promise<never> => {
+    await log("deny");
+    throw new Error("denied");
+  };
 
   if (request.method === "tools/list") {
+    if (!verified) {
+      if (token_id !== "unknown") await log("deny");
+      return { tools: [] };
+    }
+    const policy = verified.token.policy;
     const domains = CLOSED_DOMAINS.filter(
       (domain) =>
-        policy &&
-        policyEvaluator.evaluate({ policy, domain, kind: "metric", fieldPaths: ["value"], now }).allow,
+        policyEvaluator.evaluate({
+          policy,
+          domain,
+          kind: "metric",
+          fieldPaths: ["value"],
+          now,
+        }).allow,
     );
     return {
       tools: domains.map((domain) => ({
@@ -49,14 +65,7 @@ async function dispatch(
       })),
     };
   }
-  if (request.method !== "tools/call") throw new Error("denied");
-
-  const log = (decision: AuditDecision) =>
-    vault.audit.append({
-      decision,
-      token_id: verified?.token.token_id ?? vault.tokens.auditIdOf(rawToken),
-      ts: now.toISOString(),
-    });
+  if (request.method !== "tools/call") return deny();
 
   let payload = null;
   try {
@@ -77,10 +86,7 @@ async function dispatch(
   } catch {
     payload = null;
   }
-  if (!payload) {
-    await log("deny");
-    throw new Error("denied");
-  }
+  if (!payload) return deny();
   // Data leaves only after the allow decision is durably recorded.
   await log("allow");
   return {

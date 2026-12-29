@@ -18,19 +18,15 @@ export function parseAggregatePayload(result: unknown): AggregatePayload {
   }
   const count = payload["count"];
   const avg = payload["avg"];
-  const min = payload["min"];
-  const max = payload["max"];
   const bucket = payload["bucket"];
   if (
     typeof count !== "number" ||
     typeof avg !== "number" ||
-    typeof min !== "number" ||
-    typeof max !== "number" ||
     typeof bucket !== "string"
   ) {
     throw new Error(`aggregate field types invalid: ${JSON.stringify(payload)}`);
   }
-  return { count, avg, min, max, bucket };
+  return { count, avg, bucket };
 }
 
 function extractPayloadObject(result: unknown): Record<string, unknown> {
@@ -77,8 +73,6 @@ export function assertExactAggregate(
   if (
     actual.count !== expected.count ||
     actual.avg !== expected.avg ||
-    actual.min !== expected.min ||
-    actual.max !== expected.max ||
     actual.bucket !== expected.bucket
   ) {
     throw new Error(

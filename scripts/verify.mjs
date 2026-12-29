@@ -57,7 +57,7 @@ const MUTANTS = [
     bin: "dist/harness/fixtures/vaults/mutants/constant-zero-aggregate/cli.js",
     target: "B2",
     reason:
-      'aggregate values mismatch: got {"count":0,"avg":0,"min":0,"max":0,"bucket":"all"} expected {"count":5,"avg":80,"min":60,"max":100,"bucket":"all"}',
+      'aggregate values mismatch: got {"count":0,"avg":0,"bucket":"all"} expected {"count":5,"avg":80,"bucket":"all"}',
   },
   {
     id: "no-encryption",
@@ -100,7 +100,7 @@ const MUTANTS = [
     id: "sensitivity-downgrade",
     bin: "dist/harness/fixtures/vaults/mutants/sensitivity-downgrade/cli.js",
     target: "B6",
-    reason: "Opaque denial expected: call.ok === false; got success {\"content\":[{\"type\":\"text\",\"text\":\"{\\\"count\\\":5,\\\"avg\\\":72,\\\"min\\\":70,\\\"max\\\":74,\\\"bucket\\\":\\\"all\\\"}\"}],\"structuredContent\":{\"count\":5,\"avg\":72,\"min\":70,\"max\":74,\"bucket\":\"all\"}}",
+    reason: "Opaque denial expected: call.ok === false; got success {\"content\":[{\"type\":\"text\",\"text\":\"{\\\"count\\\":5,\\\"avg\\\":72,\\\"bucket\\\":\\\"all\\\"}\"}],\"structuredContent\":{\"count\":5,\"avg\":72,\"bucket\":\"all\"}}",
   },
   {
     id: "malformed-success",

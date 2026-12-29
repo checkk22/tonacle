@@ -17,6 +17,7 @@ const policy = {
   allowed_fields: ["value"],
   mode: "aggregate_only",
   min_bucket_size: 5,
+  max_sensitivity: "top_secret" as const,
   expires_at: "2099-01-01T00:00:00Z",
 };
 const DENIED = { code: -32000, message: "PERMISSION_DENIED", data: { code: "PERMISSION_DENIED" } };

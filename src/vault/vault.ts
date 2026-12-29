@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { DEFAULT_MIN_BUCKET_SIZE } from "../contracts/aggregate.js";
+import {
+  DEFAULT_MIN_BUCKET_SIZE,
+  publishedPointCount,
+} from "../contracts/aggregate.js";
 import type { AuditDecision } from "../contracts/audit.js";
 import { DATA_FILES } from "../contracts/domain.js";
 import { CONTROL_DB_FILE } from "../contracts/keys.js";
@@ -24,7 +26,11 @@ import {
 import { newRequestId } from "../contracts/tokens.js";
 import { openDomainStore } from "../storage/domains.js";
 import { applyAuditMigration, applyControlMigration } from "../storage/migrate.js";
-import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
+import {
+  deriveControlKey,
+  lockDownDataDir,
+  openSqlCipher,
+} from "../storage/sqlcipher.js";
 import { openAuditLog } from "./audit.js";
 import { keyProvider } from "./keys.js";
 import { createTokenService, isBoundToRequest } from "./tokens.js";
@@ -49,7 +55,7 @@ export const freshRequestId = () => Object.freeze(newRequestId<string>(randomUUI
 export type Vault = ReturnType<typeof openVault>;
 
 export function openVault(dataDir: string, master: Uint8Array) {
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  lockDownDataDir(dataDir);
   const keys = keyProvider.deriveKeys(master, "health");
   const store = openDomainStore(
     dataDir,
@@ -62,6 +68,7 @@ export function openVault(dataDir: string, master: Uint8Array) {
     deriveControlKey(master),
   );
   applyControlMigration(controlDb);
+  lockDownDataDir(dataDir);
 
   const audit = openAuditLog(auditDb, keys.auditChainHmacKey);
   const tokens = createTokenService(controlDb);
@@ -107,16 +114,19 @@ export function openVault(dataDir: string, master: Uint8Array) {
         now: new Date(),
       });
       if (!decision.allow) return null;
-      const cap = SENSITIVITY_RANK[policy.max_sensitivity ?? "top_secret"];
-      const stats = store.metricStats(
-        db,
-        metric,
-        SENSITIVITY_LEVELS.filter((s) => SENSITIVITY_RANK[s] <= cap),
-      );
+      const cap = SENSITIVITY_RANK[policy.max_sensitivity];
+      const allowed = SENSITIVITY_LEVELS.filter((s) => SENSITIVITY_RANK[s] <= cap);
+      const visible = store.metricStats(db, metric, allowed).count;
       const floor = Math.max(DEFAULT_MIN_BUCKET_SIZE, policy.min_bucket_size, min_bucket_size);
-      if (!(stats.count >= floor)) return null;
-      // Rejects non-finite results (overflow) instead of emitting nulls.
-      const payload = AggregatePayloadSchema.safeParse({ ...stats, bucket: "all" });
+      // Publish only full strides of the common grid (anti-differentiation).
+      const published = publishedPointCount(visible, floor);
+      if (published === 0) return null;
+      const stats = store.metricStats(db, metric, allowed, published);
+      const payload = AggregatePayloadSchema.safeParse({
+        count: stats.count,
+        avg: stats.avg,
+        bucket: "all",
+      });
       return payload.success ? payload.data : null;
     },
   };
@@ -180,6 +190,7 @@ export function openVault(dataDir: string, master: Uint8Array) {
     ingest,
     aggregate,
     ingestEvent,
+    lockDown: () => lockDownDataDir(dataDir),
     close() {
       store.close();
       auditDb.close();

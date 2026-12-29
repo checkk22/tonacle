@@ -45,6 +45,7 @@ describe("harness fixtures ≡ product zod schemas", () => {
         allowed_fields: ["raw_notes"],
         mode,
         min_bucket_size: 5,
+        max_sensitivity: "top_secret",
         expires_at: "2099-01-01T00:00:00Z",
       });
       expect(parsed.success, mode).toBe(false);
