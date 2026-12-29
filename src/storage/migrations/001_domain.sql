@@ -25,6 +25,11 @@ CREATE TABLE IF NOT EXISTS metric_points (
 CREATE INDEX IF NOT EXISTS metric_points_agg_idx
   ON metric_points(record_id, metric, value, ts);
 
+-- Live metric identity: re-import / re-ingest of the same point is idempotent.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_live_metric_identity
+ON records(source, json_extract(payload_json, '$.metric'), occurred_at)
+WHERE tombstoned_at IS NULL AND kind = 'metric';
+
 CREATE TABLE IF NOT EXISTS tombstones (
   record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id),
   tombstoned_at TEXT NOT NULL,

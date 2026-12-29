@@ -32,6 +32,15 @@ export type VaultMutations = {
 
 export type StoredEvent = IngestEvent & { id: string };
 
+/** Live metric identity used by CSV import and ingest uniqueness. */
+export function metricIdentityKey(
+  source: string,
+  metric: string,
+  occurredAt: string,
+): string {
+  return `${source}\0${metric}\0${occurredAt}`;
+}
+
 export type DomainStore = {
   events: StoredEvent[];
 };

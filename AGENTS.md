@@ -12,7 +12,8 @@ Nobody uses tonacle with real data yet. **Do not preserve backward compatibility
 
 Product binary: `dist/src/cli.js` (`tonacle serve` / `tonacle admin`). Implements the ports in `src/contracts/` under `src/vault/` and `src/storage/domains.ts`.
 
-- Scope: kind `metric`, policy mode `aggregate_only` only (`filtered` refused at mint). `aggregate_only` requires `"value"` in `allowed_fields` and a required `max_sensitivity` (zod). Aggregate tool args are only `{ metric }` (strict). Published aggregates use `count`/`avg`/`bucket` only (no `min`/`max`), on strides of at least `min_bucket_size` aligned to the server grid (`DEFAULT_MIN_BUCKET_SIZE`).
+- Scope: kind `metric`, policy mode `aggregate_only` only (`filtered` refused at mint). `aggregate_only` requires `"value"` in `allowed_fields`, required `max_sensitivity`, and required `granularity` (`all` | `week`) (zod). Aggregate tool args are only `{ metric }` (strict). Published aggregates use `count`/`avg`/`bucket` only (no `min`/`max`), on strides of at least `min_bucket_size` aligned to the server grid (`DEFAULT_MIN_BUCKET_SIZE`). Week mode publishes closed ISO UTC weeks only (current week omitted); per-week sensitivity filter then stride.
+- Admin `import-csv`: strict `occurred_at,metric,value`; domain/source/sensitivity from flags; all-or-nothing; live uniqueness `(source, metric, occurred_at)` shared with `/ingest` (same value → skip, different → fail).
 - Tokens: CSPRNG raw secrets, **hashed only** in SQLCipher `control.db` (HKDF info `tonacle-control`, 7th key). Expiration + revocation checked on every request (no cache); cross-process revoke is visible.
 - HTTP: loopback bind only (`127.0.0.1`, `::1`); body capped at 64 KiB; Host/Origin checks; stateless MCP Streamable HTTP (official SDK) with JSON responses, one `<domain>_aggregate` tool per domain. Wire denial is exactly the opaque envelope (no `MCP error` prefix). Internal MCP errors → opaque denial. Audit is written before any data return; audit failure yields no data.
 - Sensitivity floor enforced in storage `insertRecord` **and** SQLite (`002_domain_floor.sql`: immutable `sensitivity_floor`, fail-closed INSERT/UPDATE triggers).
@@ -79,7 +80,13 @@ Not covered:
 
 Fixture vaults under `harness/fixtures/vaults/` are test doubles only — never ship them as the product vault.
 
+## Deferred before real users
+
+- Allowlisted metrics and a policy-fixed time window (callers still pass only `{ metric }`, but the metric name is free-form today).
+- Freeze aggregate groups at insert time before exposing tombstone/delete surfaces (tombstones currently shift insertion-order prefixes).
+
 ## Out of scope (later tranches)
 
-- Documents, blobs, FTS, MQTT, imports, OS keyring, Argon2id, kill switch.
+- Documents, blobs, FTS, MQTT, OS keyring, Argon2id, kill switch.
+- Brand-specific CSV mappings, JSON imports, column remapping.
 - Policy mode `filtered` (refused at mint in T1).

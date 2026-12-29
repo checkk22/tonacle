@@ -22,6 +22,30 @@ export type DomainStore = DomainStoragePort<Domain> & {
     allowed: readonly Sensitivity[],
     limit?: number,
   ): MetricStats;
+  findLiveMetricValue(
+    db: AnyDomainDb,
+    source: string,
+    metric: string,
+    occurredAt: string,
+  ): number | undefined;
+  listLiveMetricPoints(
+    db: AnyDomainDb,
+    metric: string,
+    allowed: readonly Sensitivity[],
+  ): { value: number; ts: string }[];
+  importMetricBatch(
+    db: AnyDomainDb,
+    source: string,
+    sensitivity: Sensitivity,
+    rows: readonly {
+      id: string;
+      occurred_at: string;
+      metric: string;
+      value: number;
+      created_at: string;
+      line: number;
+    }[],
+  ): { imported: number; skipped: number };
   close(): void;
 };
 
@@ -77,6 +101,19 @@ export function openDomainStore(
     },
     metricStats(db, metric, allowed, limit) {
       return connection(db).metricStats(metric, allowed, limit);
+    },
+    findLiveMetricValue(db, source, metric, occurredAt) {
+      return connection(db).findLiveMetricValue(source, metric, occurredAt);
+    },
+    listLiveMetricPoints(db, metric, allowed) {
+      return connection(db).listLiveMetricPoints(metric, allowed);
+    },
+    importMetricBatch(db, source, sensitivity, rows) {
+      return connection(db).importMetricBatch(
+        source,
+        applySensitivityFloor(db.domain, "metric", sensitivity).value,
+        rows,
+      );
     },
     close() {
       for (const conn of connections.values()) conn.close();

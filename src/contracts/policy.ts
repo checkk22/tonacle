@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  AGGREGATE_GRANULARITIES,
+  type AggregateGranularity,
   type AggregatePayload,
   DEFAULT_MIN_BUCKET_SIZE,
 } from "./aggregate.js";
@@ -42,6 +44,11 @@ export type McpPolicyGrammar<
   readonly expires_at: string;
   /** Required observation cap (B6 public-token proofs use `"public"`). */
   readonly max_sensitivity: Sensitivity;
+  /**
+   * Aggregate time grain fixed at mint. `all` → one global bucket;
+   * `week` → closed ISO UTC weeks only. Never both on the same token.
+   */
+  readonly granularity: AggregateGranularity;
 };
 
 export type AggregateOnlyResult = AggregatePayload;
@@ -66,6 +73,7 @@ export const McpPolicySchema = z
       }),
     expires_at: iso8601ExpiresAt,
     max_sensitivity: z.enum(SENSITIVITY_LEVELS),
+    granularity: z.enum(AGGREGATE_GRANULARITIES),
   })
   .strict()
   .superRefine((policy, ctx) => {

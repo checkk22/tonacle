@@ -101,6 +101,33 @@ export type SealedSqlCipherDb = {
     sensitivities: readonly string[],
     limit?: number,
   ): MetricStats;
+  /** Live value for (source, metric, occurred_at), if any. */
+  findLiveMetricValue(
+    source: string,
+    metric: string,
+    occurredAt: string,
+  ): number | undefined;
+  /** Visible live points in insertion order (rowid). */
+  listLiveMetricPoints(
+    metric: string,
+    sensitivities: readonly string[],
+  ): { value: number; ts: string }[];
+  /**
+   * Atomically apply a CSV import batch. Same value → skip; different → throw;
+   * missing → insert. Throws before any write on conflict.
+   */
+  importMetricBatch(
+    source: string,
+    sensitivity: string,
+    rows: readonly {
+      id: string;
+      occurred_at: string;
+      metric: string;
+      value: number;
+      created_at: string;
+      line: number;
+    }[],
+  ): { imported: number; skipped: number };
   insertToken(row: TokenRow): void;
   findTokenByHash(tokenHash: string): TokenRow | undefined;
   revokeToken(tokenId: string): boolean;
@@ -126,6 +153,8 @@ function openRaw(
   db.pragma(sqlcipherKeyPragma(key));
   db.pragma("trusted_schema=OFF");
   db.pragma("recursive_triggers=ON");
+  // Admin import while serve holds the same files open.
+  db.pragma("busy_timeout = 5000");
   return db;
 }
 
@@ -324,6 +353,65 @@ function seal(raw: RawDb): SealedSqlCipherDb {
            )`,
         )
         .get(metric, JSON.stringify(sensitivities), limit) as MetricStats;
+    },
+    findLiveMetricValue(source, metric, occurredAt): number | undefined {
+      const row = raw
+        .prepare(
+          `SELECT m.value AS value
+           FROM metric_points m JOIN records r ON r.id = m.record_id
+           WHERE r.source = ? AND m.metric = ? AND r.occurred_at = ?
+             AND r.kind = 'metric' AND r.tombstoned_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)`,
+        )
+        .get(source, metric, occurredAt) as { value: number } | undefined;
+      return row?.value;
+    },
+    listLiveMetricPoints(metric, sensitivities): { value: number; ts: string }[] {
+      return raw
+        .prepare(
+          `SELECT m.value AS value, m.ts AS ts
+           FROM metric_points m JOIN records r ON r.id = m.record_id
+           WHERE m.metric = ? AND r.kind = 'metric' AND r.tombstoned_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
+             AND r.sensitivity IN (SELECT value FROM json_each(?))
+           ORDER BY m.rowid ASC`,
+        )
+        .all(metric, JSON.stringify(sensitivities)) as { value: number; ts: string }[];
+    },
+    importMetricBatch(source, sensitivity, rows): { imported: number; skipped: number } {
+      return raw.transaction(() => {
+        let imported = 0;
+        let skipped = 0;
+        for (const row of rows) {
+          const existing = sealed.findLiveMetricValue(source, row.metric, row.occurred_at);
+          if (existing !== undefined) {
+            if (existing !== row.value) {
+              throw new Error(`line ${row.line}: conflicting value`);
+            }
+            skipped += 1;
+            continue;
+          }
+          sealed.insertMetricRecord(
+            {
+              id: row.id,
+              kind: "metric",
+              sensitivity,
+              source,
+              occurred_at: row.occurred_at,
+              payload_json: JSON.stringify({
+                metric: row.metric,
+                value: row.value,
+                ts: row.occurred_at,
+              }),
+              created_at: row.created_at,
+              tombstoned_at: null,
+            },
+            { metric: row.metric, value: row.value, ts: row.occurred_at },
+          );
+          imported += 1;
+        }
+        return { imported, skipped };
+      })();
     },
     insertToken(row): void {
       raw

@@ -76,8 +76,11 @@ export type AggregateQuery<R extends RequestId = RequestId> = {
   readonly min_bucket_size: number;
 };
 
+/** `all` → one payload; `week` → closed ISO weeks (same field set per bucket). */
+export type AggregateResult = AggregatePayload | readonly AggregatePayload[];
+
 export interface AggregatePort {
   aggregate<R extends RequestId>(
     query: AggregateQuery<R>,
-  ): Promise<AggregatePayload | null>;
+  ): Promise<AggregateResult | null>;
 }

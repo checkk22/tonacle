@@ -1,0 +1,11 @@
+occurred_at,metric,value
+2024-11-04T08:00:00Z,heart_rate,62
+2024-11-04T12:00:00Z,heart_rate,68
+2024-11-05T08:00:00Z,heart_rate,70
+2024-11-06T08:00:00Z,heart_rate,72
+2024-11-07T08:00:00Z,heart_rate,74
+2024-11-11T08:00:00Z,heart_rate,80
+2024-11-11T14:00:00Z,heart_rate,82
+2024-11-12T08:00:00Z,heart_rate,84
+2024-11-13T08:00:00Z,heart_rate,86
+2024-11-14T08:00:00Z,heart_rate,88

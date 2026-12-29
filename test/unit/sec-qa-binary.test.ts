@@ -26,9 +26,11 @@ const ARGS = { metric: "heart_rate" };
 let session: VaultSession;
 let ingestToken: string;
 const clients: McpSession[] = [];
+let seedTick = 0;
 
 beforeEach(async () => {
   process.env["TONACLE_BIN"] = "dist/src/cli.js";
+  seedTick = 0;
   session = await bootVaultSession();
   ingestToken = (await mintDomainIngestToken(session, "health", "source-x")).token;
 });
@@ -38,12 +40,14 @@ afterEach(async () => {
 });
 
 async function seed(n: number, sensitivity: IngestEvent["sensitivity"] = "secret", base = 60, day = "2026-01-01") {
+  const dayMs = Date.parse(`${day}T00:00:00Z`);
   for (let i = 0; i < n; i++) {
+    seedTick += 1;
     const res = await ingestEvent(session.server.baseUrl, ingestToken, {
       domain: "health",
       source: "source-x",
       sensitivity,
-      occurred_at: `${day}T00:00:00Z`,
+      occurred_at: new Date(dayMs + seedTick * 1000).toISOString(),
       metrics: { heart_rate: base + i },
     });
     expect(res.status).toBeLessThan(300);
@@ -128,7 +132,14 @@ describe("security guarantees on the product binary", () => {
     expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(["metric"]);
     expect(tool?.inputSchema["additionalProperties"]).toBe(false);
     await expectCount(mcp, 5);
-    for (const extra of [{ since: "2020-01-01T00:00:00Z" }, { until: "2030-01-01T00:00:00Z" }, { window: "1h" }, { min_bucket_size: 1 }]) {
+    for (const extra of [
+      { since: "2020-01-01T00:00:00Z" },
+      { until: "2030-01-01T00:00:00Z" },
+      { window: "1h" },
+      { period: "week" },
+      { granularity: "week" },
+      { min_bucket_size: 1 },
+    ]) {
       await expectDenied(mcp, { ...ARGS, ...extra });
     }
   });

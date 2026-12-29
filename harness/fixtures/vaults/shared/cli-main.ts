@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync, readSync } from "node:fs";
 import path from "node:path";
 import type { VaultMutations } from "./types.js";
 import {
+  importCsv,
   ingest,
   loadVault,
   mintIngest,
@@ -203,6 +204,18 @@ function cmdAdmin(argv: string[], mutations: VaultMutations): void {
     }
     process.stdout.write(`${JSON.stringify({ ok: false, reason: "chain_broken" })}\n`);
     process.exit(1);
+  }
+  if (sub === "import-csv") {
+    const domain = flag(rest, "--domain");
+    const source = flag(rest, "--source");
+    const sensitivity = flag(rest, "--sensitivity");
+    const file = flag(rest, "--file");
+    if (!domain || !source || !sensitivity || !file) {
+      throw new Error("--domain, --source, --sensitivity and --file required");
+    }
+    const result = importCsv(vp, { domain, source, sensitivity, file });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return;
   }
   throw new Error(`unknown admin subcommand ${sub}`);
 }

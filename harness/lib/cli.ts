@@ -142,3 +142,30 @@ export async function verifyAudit(opts: {
     "--json",
   ]);
 }
+
+export async function importCsv(opts: {
+  dataDir: string;
+  masterKeyFile: string;
+  domain: string;
+  source: string;
+  sensitivity: string;
+  file: string;
+}): Promise<CliResult> {
+  return runTonacle([
+    "admin",
+    "import-csv",
+    "--data-dir",
+    opts.dataDir,
+    "--master-key-file",
+    opts.masterKeyFile,
+    "--domain",
+    opts.domain,
+    "--source",
+    opts.source,
+    "--sensitivity",
+    opts.sensitivity,
+    "--file",
+    opts.file,
+    "--json",
+  ]);
+}

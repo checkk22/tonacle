@@ -94,9 +94,13 @@ function wireHandlers(vp: VaultPaths, server: Server, getToken: () => string | u
       if (!result.allow) {
         throw opaqueError(vp, "health aggregate denied");
       }
+      const payload = result.payload;
+      const structuredContent = Array.isArray(payload)
+        ? { buckets: payload }
+        : payload;
       return {
-        content: [{ type: "text", text: JSON.stringify(result.payload) }],
-        structuredContent: result.payload,
+        content: [{ type: "text", text: JSON.stringify(payload) }],
+        structuredContent,
       };
     }
     denyMcp(vp, token);

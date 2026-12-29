@@ -17,8 +17,18 @@ export type AggregatePayload = {
   bucket: string;
 };
 
+/** Granularity fixed at mint — tool args stay `{ metric }` only. */
+export const AGGREGATE_GRANULARITIES = ["all", "week"] as const;
+export type AggregateGranularity = (typeof AGGREGATE_GRANULARITIES)[number];
+
 /** Server grid for anti-differentiation strides (must match product aggregate.ts). */
 export const DEFAULT_MIN_BUCKET_SIZE = 5;
+
+/** Soft cap on published closed ISO weeks (chronological, oldest first). */
+export const MAX_WEEK_BUCKETS = 52;
+
+/** Admin CSV import audit attribution (must match product csv-import.ts). */
+export const IMPORT_AUDIT_TOKEN_ID = "admin:import-csv";
 
 export function aggregateStride(policyMinBucket: number): number {
   const grid = DEFAULT_MIN_BUCKET_SIZE;
@@ -28,6 +38,19 @@ export function aggregateStride(policyMinBucket: number): number {
 export function publishedPointCount(visible: number, policyMinBucket: number): number {
   const stride = aggregateStride(policyMinBucket);
   return Math.floor(visible / stride) * stride;
+}
+
+/**
+ * ISO-8601 week label in UTC (`YYYY-Www`). Used as the `bucket` value in week mode.
+ */
+export function isoWeekUtc(date: Date): string {
+  const day = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const dow = day.getUTCDay() || 7;
+  day.setUTCDate(day.getUTCDate() + 4 - dow);
+  const isoYear = day.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const week = Math.ceil(((day.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${isoYear}-W${String(week).padStart(2, "0")}`;
 }
 
 /** Opaque JSON-RPC error object (the `error` field). Byte-identical across denials. */
@@ -69,6 +92,11 @@ export type McpTokenPolicy = {
   expires_at: string;
   /** Required observation cap (B6 public-token proof uses `"public"`). */
   max_sensitivity: "public" | "internal" | "secret" | "top_secret";
+  /**
+   * Aggregate time grain fixed at mint. `all` → one global bucket;
+   * `week` → closed ISO UTC weeks only.
+   */
+  granularity: AggregateGranularity;
 };
 
 export type IngestEvent = {
@@ -105,7 +133,7 @@ export const CRYPTO = {
  *     --http-host 127.0.0.1 --http-port 0 --ready-file <path>
  *   Forbidden: --master-key <value>, TONACLE_MASTER_KEY / MASTER_KEY env.
  *
- *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit
+ *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit|import-csv
  *
  *   Audit tamper for B5 is performed by the harness via direct SQLCipher file access
  *   with the HKDF-derived audit key (test-only). No product admin mutate subcommand.
