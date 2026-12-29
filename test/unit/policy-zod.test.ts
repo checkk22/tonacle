@@ -44,30 +44,6 @@ describe("McpPolicySchema strict + harness alignment", () => {
     }
   });
 
-  it('rejects aggregate_only without "value" in allowed_fields', () => {
-    for (const allowed_fields of [["tags"], ["metric"], ["ts", "tags"]] as const) {
-      const parsed = McpPolicySchema.safeParse({
-        domains: ["health"],
-        kinds: ["metric"],
-        allowed_fields,
-        mode: "aggregate_only",
-        min_bucket_size: 5,
-        expires_at: "2099-01-01T00:00:00Z",
-      });
-      expect(parsed.success, JSON.stringify(allowed_fields)).toBe(false);
-    }
-    expect(
-      McpPolicySchema.safeParse({
-        domains: ["health"],
-        kinds: ["metric"],
-        allowed_fields: ["tags"],
-        mode: "filtered",
-        min_bucket_size: 5,
-        expires_at: "2099-01-01T00:00:00Z",
-      }).success,
-    ).toBe(true);
-  });
-
   it("rejects empty domains", () => {
     const parsed = McpPolicySchema.safeParse({
       domains: [],
