@@ -1,6 +1,7 @@
 import {
   CANARY_SECRET,
   CLOSED_DOMAINS,
+  normalizeInstant,
   publishedPointCount,
   type Domain,
   type IngestEvent,
@@ -106,6 +107,11 @@ export function ingest(
     appendAudit(vp, "deny", tok.token_id);
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
   }
+  const occurred_at = normalizeInstant(event.occurred_at);
+  if (occurred_at === undefined) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+  }
 
   // Server-imposed minimum sensitivity for raw_notes / secret fields.
   let sensitivity = event.sensitivity;
@@ -121,6 +127,7 @@ export function ingest(
     const store = readDomain(vp, event.domain);
     const stored: StoredEvent = {
       ...event,
+      occurred_at,
       sensitivity,
       id: `${Date.now()}-${store.events.length}`,
     };

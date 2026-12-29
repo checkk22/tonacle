@@ -86,7 +86,8 @@ function weekSeries(
     if (!(count > 0)) continue;
     const avg = values.slice(0, count).reduce((a, b) => a + b, 0) / count;
     const parsed = AggregatePayloadSchema.safeParse({ count, avg, bucket });
-    if (!parsed.success) return null;
+    // Non-finite avg (overflow) omits only this week; empty series → opaque deny.
+    if (!parsed.success) continue;
     series.push(parsed.data);
   }
   return series.length > 0 ? series.slice(-MAX_WEEK_BUCKETS) : null;

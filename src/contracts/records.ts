@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CLOSED_DOMAINS } from "./domain.js";
 import { SensitivitySchema, type Sensitivity } from "./sensitivity.js";
+import { normalizeInstant } from "./time.js";
 
 /** T0/T1 deliver only `metric`; union is open for future kinds without breaking metric. */
 export const RECORD_KINDS = ["metric"] as const;
@@ -105,13 +106,26 @@ export const METRIC_FIELD_PATHS = METRIC_EXPOSABLE_FIELD_PATHS;
 /** @deprecated Prefer MetricExposableFieldPath for policies. */
 export type MetricFieldPath = MetricExposableFieldPath;
 
+/** Same instant rules as CSV import → canonical UTC. */
+const IngestOccurredAtSchema = z.string().transform((value, ctx) => {
+  const utc = normalizeInstant(value);
+  if (utc === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      message: "occurred_at must be ISO-8601 with timezone",
+    });
+    return z.NEVER;
+  }
+  return utc;
+});
+
 /** HTTP ingest wire schema (harness IngestEvent) — product boundary, .strict(). */
 export const IngestEventSchema = z
   .object({
     domain: z.enum(CLOSED_DOMAINS),
     source: z.string().min(1),
     sensitivity: SensitivitySchema,
-    occurred_at: z.string().min(1),
+    occurred_at: IngestOccurredAtSchema,
     metrics: z.record(z.string(), z.number()).optional(),
     raw_notes: z.string().optional(),
     payload: z.record(z.string(), z.unknown()).optional(),

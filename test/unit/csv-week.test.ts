@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isoWeekUtc, MAX_WEEK_BUCKETS } from "../../src/contracts/aggregate.js";
+import { IngestEventSchema } from "../../src/contracts/records.js";
 import { normalizeInstant } from "../../src/contracts/time.js";
 import { MAX_CSV_BYTES, MAX_CSV_ROWS, parseMetricCsv } from "../../src/vault/csv-import.js";
 import { freshRequestId, openVault, type Vault } from "../../src/vault/vault.js";
@@ -59,6 +60,57 @@ describe("CSV import", () => {
     expect(() => load("2024-01-01T00:00:00Z,m,1\n")).toThrow();
     expect(stored()).toBe(0);
   });
+
+  it("treats an effective-sensitivity mismatch as a conflict", () => {
+    const row = "2024-01-01T00:00:00Z,m,1\n";
+    const file = path.join(dir, "sens.csv");
+    writeFileSync(file, HEADER + row);
+    expect(
+      vault.importCsv({ domain: "health", source: "s", sensitivity: "secret", file }),
+    ).toEqual({ imported: 1, skipped: 0 });
+    expect(() =>
+      vault.importCsv({ domain: "health", source: "s", sensitivity: "top_secret", file }),
+    ).toThrow(/^line 2: conflicting/);
+    expect(stored()).toBe(1);
+    expect(
+      vault.store.metricStats(vault.store.handle("health"), "m", ["secret"]).count,
+    ).toBe(1);
+    expect(
+      vault.store.metricStats(vault.store.handle("health"), "m", ["top_secret"]).count,
+    ).toBe(0);
+  });
+});
+
+describe("ingest occurred_at", () => {
+  it("rejects non-strict instants and stores UTC", async () => {
+    const { token } = vault.tokens.mintIngest("health", "s", "2099-01-01T00:00:00Z");
+    const base = {
+      domain: "health",
+      source: "s",
+      sensitivity: "secret",
+      metrics: { m: 1 },
+    };
+    for (const occurred_at of [
+      "not a date",
+      "2024-02-30T00:00:00Z",
+      "2024-01-01T00:00:00",
+    ]) {
+      expect(IngestEventSchema.safeParse({ ...base, occurred_at }).success).toBe(false);
+      expect(
+        await vault.ingestEvent(token, JSON.stringify({ ...base, occurred_at })),
+      ).toBe(false);
+    }
+    expect(
+      await vault.ingestEvent(
+        token,
+        JSON.stringify({ ...base, occurred_at: "2024-03-01T00:30:00+01:00" }),
+      ),
+    ).toBe(true);
+    const points = vault.store.listMetricPoints(vault.store.handle("health"), "m", [
+      "secret",
+    ]);
+    expect(points).toEqual([{ value: 1, ts: "2024-02-29T23:30:00.000Z" }]);
+  });
 });
 
 describe("week aggregates", () => {
@@ -84,5 +136,59 @@ describe("week aggregates", () => {
     const out = await vault.aggregate.aggregate({ requestId, verified, db: vault.store.handle("health"), metric: "m", min_bucket_size: 5 });
     expect(out).toHaveLength(MAX_WEEK_BUCKETS);
     expect(Array.isArray(out) && out[0]?.bucket).toBe("2020-W10");
+  });
+
+  it("omits only a week whose average is non-finite", async () => {
+    const overflow = Array.from(
+      { length: 5 },
+      (_, i) => `2024-01-01T0${i}:00:00Z,m,${Number.MAX_VALUE}\n`,
+    ).join("");
+    const ok = Array.from(
+      { length: 5 },
+      (_, i) => `2024-01-08T0${i}:00:00Z,m,10\n`,
+    ).join("");
+    load(overflow + ok);
+    const { token } = vault.tokens.mintMcp({
+      domains: ["health"], kinds: ["metric"], allowed_fields: ["value"], mode: "aggregate_only",
+      min_bucket_size: 5, max_sensitivity: "secret", granularity: "week", expires_at: "2099-01-01T00:00:00Z",
+    });
+    const requestId = freshRequestId();
+    const verified = await vault.tokens.verifyMcpToken(token, new Date(), requestId);
+    if (!verified) throw new Error("expected token");
+    const out = await vault.aggregate.aggregate({
+      requestId,
+      verified,
+      db: vault.store.handle("health"),
+      metric: "m",
+      min_bucket_size: 5,
+    });
+    expect(out).toEqual([{ count: 5, avg: 10, bucket: "2024-W02" }]);
+
+    const onlyOverflow = path.join(dir, "overflow-only.csv");
+    writeFileSync(onlyOverflow, HEADER + overflow);
+    const alone = openVault(path.join(dir, "overflow-vault"), Buffer.from("unit-test-master"));
+    alone.importCsv({
+      domain: "health",
+      source: "s",
+      sensitivity: "secret",
+      file: onlyOverflow,
+    });
+    const { token: t2 } = alone.tokens.mintMcp({
+      domains: ["health"], kinds: ["metric"], allowed_fields: ["value"], mode: "aggregate_only",
+      min_bucket_size: 5, max_sensitivity: "secret", granularity: "week", expires_at: "2099-01-01T00:00:00Z",
+    });
+    const rid2 = freshRequestId();
+    const v2 = await alone.tokens.verifyMcpToken(t2, new Date(), rid2);
+    if (!v2) throw new Error("expected token");
+    expect(
+      await alone.aggregate.aggregate({
+        requestId: rid2,
+        verified: v2,
+        db: alone.store.handle("health"),
+        metric: "m",
+        min_bucket_size: 5,
+      }),
+    ).toBeNull();
+    alone.close();
   });
 });

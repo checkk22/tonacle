@@ -37,6 +37,24 @@ export const MAX_WEEK_BUCKETS = 52;
 /** Audit `token_id` recorded for `admin import-csv`. */
 export const IMPORT_AUDIT_TOKEN_ID = "admin:import-csv";
 
+/**
+ * Strict ISO-8601 instant with timezone → canonical UTC (`…sssZ`), or undefined.
+ * Must match product `normalizeInstant` in `src/contracts/time.ts`.
+ */
+export function normalizeInstant(value: string): string | undefined {
+  const m =
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,3})?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(
+      value,
+    );
+  if (!m) return undefined;
+  const local = Date.parse(`${m[1]}Z`);
+  if (Number.isNaN(local) || new Date(local).toISOString().slice(0, 19) !== m[1]) {
+    return undefined;
+  }
+  const utc = new Date(Date.parse(value)).toISOString();
+  return /^\d{4}-/.test(utc) ? utc : undefined;
+}
+
 /** Opaque JSON-RPC error object (the `error` field). Byte-identical across denials. */
 export const OPAQUE_PERMISSION_DENIED = {
   code: -32000,

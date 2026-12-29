@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   IMPORT_AUDIT_TOKEN_ID,
   MAX_WEEK_BUCKETS,
+  normalizeInstant,
   publishedPointCount,
   type AggregatePayload,
   type Domain,
@@ -35,17 +36,20 @@ export function weekSeries(events: StoredEvent[], metric: string, floor: number)
   for (const e of events) {
     const value = e.metrics?.[metric];
     if (value === undefined) continue;
-    const week = isoWeek(Date.parse(e.occurred_at));
+    const instant = normalizeInstant(e.occurred_at);
+    if (instant === undefined) continue;
+    const week = isoWeek(Date.parse(instant));
     if (week < current) weeks.set(week, [...(weeks.get(week) ?? []), value]);
   }
   return [...weeks.keys()]
     .sort()
-    .map((bucket) => {
+    .flatMap((bucket) => {
       const values = weeks.get(bucket) ?? [];
       const count = publishedPointCount(values.length, floor);
-      return { count, avg: values.slice(0, count).reduce((a, b) => a + b, 0) / count, bucket };
+      if (!(count > 0)) return [];
+      const avg = values.slice(0, count).reduce((a, b) => a + b, 0) / count;
+      return Number.isFinite(avg) ? [{ count, avg, bucket }] : [];
     })
-    .filter((b) => b.count > 0)
     .slice(-MAX_WEEK_BUCKETS);
 }
 
@@ -63,16 +67,16 @@ export function importCsv(vp: VaultPaths, domain: Domain, source: string, reques
     const cols = raw.split(",");
     if (cols.length !== 3) reject(line, "expected 3 columns");
     const [ts = "", metric = "", num = ""] = cols;
-    if (!/(Z|[+-]\d{2}:\d{2})$/.test(ts) || Number.isNaN(Date.parse(ts))) {
-      reject(line, "occurred_at must be ISO-8601 with timezone");
-    }
+    const occurred_at =
+      normalizeInstant(ts) ?? reject(line, "occurred_at must be ISO-8601 with timezone");
     const value = Number(num);
     if (!Number.isFinite(value)) reject(line, "value must be a finite number");
-    const occurred_at = new Date(ts).toISOString();
     const id = `csv:${JSON.stringify([source, metric, occurred_at])}`;
     const known = store.events.find((e) => e.id === id);
     if (known) {
-      if (known.metrics?.[metric] !== value) reject(line, "conflicting value for an existing point");
+      if (known.metrics?.[metric] !== value || known.sensitivity !== sensitivity) {
+        reject(line, "conflicting value for an existing point");
+      }
       counts.skipped += 1;
       return;
     }

@@ -84,11 +84,13 @@ kill "$PID"
 
 Le fichier commence par l'en-tête exact `occurred_at,metric,value`, sans guillemets. L'horodatage est au format ISO-8601 avec fuseau, précis au plus à la milliseconde. Le nom de métrique compte au plus 64 caractères parmi `A-Z a-z 0-9 _ . : -`. Un fichier est limité à 1 Mio et 10 000 lignes. Le domaine, la source et la sensibilité viennent des options, et le plancher de sensibilité s'applique.
 
-Une seule ligne invalide annule tout l'import. Un point déjà importé avec la même clé `(source, metric, occurred_at)` et la même valeur est ignoré ; une valeur différente fait échouer l'import. Cette unicité ne concerne que les points importés : `/ingest` reste en ajout seul, donc une mesure reçue par les deux voies compte deux fois. Chaque tentative est inscrite dans l'audit sous l'identifiant `admin:import-csv`.
+Une seule ligne invalide annule tout l'import. Un point déjà importé avec la même clé `(source, metric, occurred_at)`, la même valeur et la même sensibilité effective est ignoré ; tout autre écart (valeur ou sensibilité) fait échouer l'import, sans modifier le point en place. Cette unicité ne concerne que les points importés : `/ingest` reste en ajout seul, donc une mesure reçue par les deux voies compte deux fois. Chaque tentative est inscrite dans l'audit sous l'identifiant `admin:import-csv`.
+
+`/ingest` applique la même validation d'horodatage que l'import et stocke la forme UTC.
 
 ## Limites des agrégats
 
-L'agrégat porte sur les premiers points visibles, dans leur ordre d'insertion. Le palier vaut `min_bucket_size` arrondi au multiple de 5 supérieur, et la réponse ne change qu'à chaque palier complet. La granularité est fixée dans la politique à l'émission du jeton. En mode `week`, ces règles s'appliquent à chaque semaine ISO en UTC. La réponse liste, dans l'ordre chronologique, au plus les 52 dernières semaines publiables ; la semaine en cours et les semaines sous le palier sont omises, et l'absence de toute semaine donne un refus opaque. Les points `/ingest` dont l'horodatage n'est pas un ISO-8601 strict avec fuseau sont exclus des semaines.
+L'agrégat porte sur les premiers points visibles, dans leur ordre d'insertion. Le palier vaut `min_bucket_size` arrondi au multiple de 5 supérieur, et la réponse ne change qu'à chaque palier complet. La granularité est fixée dans la politique à l'émission du jeton. En mode `week`, ces règles s'appliquent à chaque semaine ISO en UTC. La réponse liste, dans l'ordre chronologique, au plus les 52 dernières semaines publiables ; la semaine en cours, les semaines sous le palier et celles dont la moyenne n'est pas finie sont omises, et l'absence de toute semaine donne un refus opaque.
 
 Ces protections laissent plusieurs fuites possibles :
 

@@ -102,8 +102,9 @@ export type SealedSqlCipherDb = {
     point: { metric: string; value: number; ts: string },
   ): void;
   /**
-   * All-or-nothing import. Known key with the same value is skipped; another
-   * value throws `onConflict(index)`. `beforeCommit` runs inside the transaction.
+   * All-or-nothing import. Known key with the same value and sensitivity is
+   * skipped; any other difference throws `onConflict(index)`. `beforeCommit`
+   * runs inside the transaction.
    */
   importMetricRecords(
     entries: readonly ImportEntry[],
@@ -313,8 +314,9 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     },
     importMetricRecords(entries, onConflict, beforeCommit): ImportCounts {
       const find = raw.prepare(
-        `SELECT m.value AS value FROM import_keys k
+        `SELECT m.value AS value, r.sensitivity AS sensitivity FROM import_keys k
          JOIN metric_points m ON m.record_id = k.record_id
+         JOIN records r ON r.id = k.record_id
          WHERE k.source = ? AND k.metric = ? AND k.occurred_at = ?`,
       );
       const claim = raw.prepare(
@@ -325,9 +327,13 @@ function seal(raw: RawDb): SealedSqlCipherDb {
           const counts = { imported: 0, skipped: 0 };
           entries.forEach(({ row, point }, index) => {
             const key = [row.source, point.metric, row.occurred_at];
-            const known = find.get(...key) as { value: number } | undefined;
+            const known = find.get(...key) as
+              | { value: number; sensitivity: string }
+              | undefined;
             if (known) {
-              if (known.value !== point.value) throw onConflict(index);
+              if (known.value !== point.value || known.sensitivity !== row.sensitivity) {
+                throw onConflict(index);
+              }
               counts.skipped += 1;
               return;
             }
