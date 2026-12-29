@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
+  type AggregatePayload,
   DEFAULT_MIN_BUCKET_SIZE,
+  isoWeekUtc,
+  MAX_WEEK_BUCKETS,
   publishedPointCount,
 } from "../contracts/aggregate.js";
 import type { AuditDecision } from "../contracts/audit.js";
-import { DATA_FILES } from "../contracts/domain.js";
+import { CLOSED_DOMAINS, DATA_FILES } from "../contracts/domain.js";
 import { CONTROL_DB_FILE } from "../contracts/keys.js";
 import { AggregatePayloadSchema } from "../contracts/policy.js";
 import type {
@@ -23,12 +26,20 @@ import {
   applySensitivityFloor,
   SENSITIVITY_LEVELS,
   SENSITIVITY_RANK,
+  SensitivitySchema,
 } from "../contracts/sensitivity.js";
+import { normalizeInstant } from "../contracts/time.js";
 import { newRequestId } from "../contracts/tokens.js";
 import { openDomainStore } from "../storage/domains.js";
 import { applyAuditMigration, applyControlMigration } from "../storage/migrate.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { openAuditLog } from "./audit.js";
+import {
+  CsvImportError,
+  IMPORT_AUDIT_TOKEN_ID,
+  parseMetricCsv,
+  readCsvFile,
+} from "./csv-import.js";
 import { keyProvider } from "./keys.js";
 import { createTokenService, isBoundToRequest } from "./tokens.js";
 
@@ -50,6 +61,37 @@ export const policyEvaluator: PolicyEvaluatorPort = {
 export const freshRequestId = () => Object.freeze(newRequestId<string>(randomUUID()));
 
 export type Vault = ReturnType<typeof openVault>;
+
+/** One stride-limited aggregate per closed ISO week; points arrive filtered, in insertion order. */
+function weekSeries(
+  points: readonly { value: number; ts: string }[],
+  floor: number,
+  now: Date,
+): AggregatePayload[] | null {
+  const current = isoWeekUtc(now);
+  const weeks = new Map<string, number[]>();
+  for (const { value, ts } of points) {
+    const instant = normalizeInstant(ts);
+    if (instant === undefined) continue;
+    const week = isoWeekUtc(new Date(instant));
+    if (week >= current) continue;
+    const values = weeks.get(week);
+    if (values) values.push(value);
+    else weeks.set(week, [value]);
+  }
+  const series: AggregatePayload[] = [];
+  for (const bucket of [...weeks.keys()].sort()) {
+    const values = weeks.get(bucket) ?? [];
+    const count = publishedPointCount(values.length, floor);
+    if (!(count > 0)) continue;
+    const avg = values.slice(0, count).reduce((a, b) => a + b, 0) / count;
+    const parsed = AggregatePayloadSchema.safeParse({ count, avg, bucket });
+    // Non-finite avg (overflow) omits only this week; empty series → opaque deny.
+    if (!parsed.success) continue;
+    series.push(parsed.data);
+  }
+  return series.length > 0 ? series.slice(-MAX_WEEK_BUCKETS) : null;
+}
 
 export function openVault(dataDir: string, master: Uint8Array) {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -113,8 +155,12 @@ export function openVault(dataDir: string, master: Uint8Array) {
       if (!decision.allow) return null;
       const cap = SENSITIVITY_RANK[policy.max_sensitivity];
       const allowed = SENSITIVITY_LEVELS.filter((s) => SENSITIVITY_RANK[s] <= cap);
-      const visible = store.metricStats(db, metric, allowed).count;
       const floor = Math.max(DEFAULT_MIN_BUCKET_SIZE, policy.min_bucket_size, min_bucket_size);
+      if (policy.granularity === "week") {
+        return weekSeries(store.listMetricPoints(db, metric, allowed), floor, new Date());
+      }
+      if (policy.granularity !== "all") return null;
+      const visible = store.metricStats(db, metric, allowed).count;
       // Publish only full strides of the common grid (anti-differentiation).
       const published = publishedPointCount(visible, floor);
       if (!(published > 0)) return null;
@@ -180,6 +226,37 @@ export function openVault(dataDir: string, master: Uint8Array) {
     return true;
   }
 
+  /** Local admin import. The audit row is durable before the batch commits. */
+  function importCsv(opts: { domain: string; source: string; sensitivity: string; file: string }) {
+    const log = (decision: AuditDecision) => {
+      audit.appendNow({ decision, token_id: IMPORT_AUDIT_TOKEN_ID, ts: new Date().toISOString() });
+    };
+    try {
+      const domain = CLOSED_DOMAINS.find((d) => d === opts.domain);
+      if (!domain) throw new CsvImportError("invalid --domain");
+      const requested = SensitivitySchema.safeParse(opts.sensitivity);
+      if (!requested.success) throw new CsvImportError("invalid --sensitivity");
+      const sensitivity = applySensitivityFloor(domain, "metric", requested.data).value;
+      const rows = parseMetricCsv(readCsvFile(opts.file));
+      return store.importRecords(
+        store.handle(domain),
+        rows.map(({ occurred_at, metric, value }) => ({
+          kind: "metric",
+          id: randomUUID(),
+          sensitivity,
+          source: opts.source,
+          occurred_at,
+          fields: { metric, value, ts: occurred_at },
+        })),
+        (i) => new CsvImportError(`line ${rows[i]?.line}: conflicting value for an existing point`),
+        () => log("allow"),
+      );
+    } catch (err) {
+      log("deny");
+      throw err instanceof CsvImportError ? err : new CsvImportError("import failed");
+    }
+  }
+
   return {
     store,
     audit,
@@ -187,6 +264,7 @@ export function openVault(dataDir: string, master: Uint8Array) {
     ingest,
     aggregate,
     ingestEvent,
+    importCsv,
     close() {
       store.close();
       auditDb.close();

@@ -10,6 +10,7 @@ const ok: McpPolicyGrammar<"metric"> = {
   mode: "aggregate_only",
   min_bucket_size: 5,
   max_sensitivity: "secret",
+  granularity: "all",
   expires_at: "2099-01-01T00:00:00Z",
 };
 void ok;
@@ -21,6 +22,7 @@ const filtered: McpPolicyGrammar<"metric", "filtered"> = {
   mode: "filtered",
   min_bucket_size: 5,
   max_sensitivity: "secret",
+  granularity: "all",
   expires_at: "2099-01-01T00:00:00Z",
 };
 void filtered;
@@ -33,6 +35,7 @@ const badKinds: McpPolicyGrammar = {
   mode: "filtered",
   min_bucket_size: 5,
   max_sensitivity: "secret",
+  granularity: "all",
   expires_at: "2099-01-01T00:00:00Z",
 };
 void badKinds;
@@ -45,6 +48,7 @@ const badMode: McpPolicyGrammar = {
   mode: "raw",
   min_bucket_size: 5,
   max_sensitivity: "secret",
+  granularity: "all",
   expires_at: "2099-01-01T00:00:00Z",
 };
 void badMode;

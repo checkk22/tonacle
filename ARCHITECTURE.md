@@ -1,6 +1,6 @@
 # Architecture (Tranche 1)
 
-Tonacle is a sovereign personal-data vault with an MCP gateway. Tranche 1 ships the real `tonacle` binary: HTTP ingest, MCP aggregate_only reads, hashed tokens in `control.db`, HMAC audit chain, revocation.
+Tonacle is a sovereign personal-data vault with an MCP gateway. Tranche 1 ships the real `tonacle` binary: HTTP ingest, CSV admin import, MCP aggregate_only reads (`all` | `week`), hashed tokens in `control.db`, HMAC audit chain, revocation.
 
 ## Module map
 
@@ -37,6 +37,7 @@ flowchart TB
   Serve --> server
   Admin --> Tokens
   Admin --> Audit
+  Admin --> DomainDbs
   IngestHTTP --> Ingest
   McpHTTP --> Aggregate
   McpHTTP --> Tokens
@@ -59,7 +60,7 @@ flowchart TB
 
 ## On-disk layout
 
-- `health.db` / `finance.db` / `home.db` / `docs.db` — SQLCipher, HKDF per domain, `records` + `metric_points` + `tombstones` + `sensitivity_floor`
+- `health.db` / `finance.db` / `home.db` / `docs.db` — SQLCipher, HKDF per domain, `records` + `metric_points` + `tombstones` + `sensitivity_floor`; `import_keys` enforces `UNIQUE (source, metric, occurred_at)` for imported points
 - `audit.db` — append-only HMAC-SHA256 chain (key info `tonacle-audit-chain-hmac`)
 - `control.db` — hashed capability tokens only (HKDF info `tonacle-control`)
 - Storage returns only `SealedSqlCipherDb` (raw better-sqlite3 handle never escapes `src/storage`)
@@ -67,10 +68,11 @@ flowchart TB
 ## Request flow
 
 - `POST /ingest`: the bearer token is verified, then each entry of `metrics` becomes one `metric` record. The optional `payload` is stored with `raw_notes`, which is never exposed.
-- `POST /mcp`: stateless. Each request gets its own SDK server and a fresh token verification. `<domain>_aggregate` accepts only `{ "metric": string }`. The `allow` audit row is written before the result is returned; any failure becomes the opaque denial.
+- `tonacle admin import-csv`: local CSV (`occurred_at,metric,value`); domain/source/sensitivity come from flags. Works while `serve` holds the DBs open. All-or-nothing; audited as `admin:import-csv` before commit.
+- `POST /mcp`: stateless. Each request gets its own SDK server and a fresh token verification. `<domain>_aggregate` accepts only `{ "metric": string }`. Granularity (`all` | `week`) is fixed on the MCP policy at mint. `week` returns a list of closed ISO UTC weeks in `content` (wrapped as `{ buckets }` in `structuredContent`). The `allow` audit row is written before the result is returned; any failure becomes the opaque denial.
 - Ingest tokens expire after 30 days unless `--expires-at` is given. A key file must have mode `0600`.
 
 ## Scope (T1)
 
-- Kind `metric`, mode `aggregate_only` only
-- Out of scope: documents, blobs, FTS, MQTT, imports, OS keyring, Argon2id, kill switch, `filtered` policies
+- Kind `metric`, mode `aggregate_only` only; policy requires `max_sensitivity` and `granularity`
+- Out of scope: documents, blobs, FTS, MQTT, OS keyring, Argon2id, kill switch, `filtered` policies, brand-specific CSV mappings

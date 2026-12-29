@@ -7,7 +7,7 @@ import { keyProvider } from "./vault/keys.js";
 import { openVault, type Vault } from "./vault/vault.js";
 
 const USAGE =
-  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit>";
+  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit|import-csv>";
 
 const str = { type: "string" } as const;
 const bool = { type: "boolean" } as const;
@@ -34,6 +34,8 @@ function parse(argv: string[]) {
         "policy-file": str,
         domain: str,
         source: str,
+        sensitivity: str,
+        file: str,
         "expires-at": str,
         "token-id": str,
         json: bool,
@@ -81,7 +83,7 @@ function readPolicy(file: string): unknown {
   }
 }
 
-const admin: Record<string, (vault: Vault, flags: Flags) => unknown> = {
+const admin: Record<string, (vault: Vault, flags: Flags) => unknown | Promise<unknown>> = {
   "mint-mcp-token": (v, f) => v.tokens.mintMcp(readPolicy(need(f, "policy-file"))),
   "mint-ingest-token": (v, f) =>
     v.tokens.mintIngest(need(f, "domain"), need(f, "source"), f["expires-at"]),
@@ -94,6 +96,13 @@ const admin: Record<string, (vault: Vault, flags: Flags) => unknown> = {
     if (!result.ok) process.exitCode = 1;
     return result;
   },
+  "import-csv": (v, f) =>
+    v.importCsv({
+      domain: need(f, "domain"),
+      source: need(f, "source"),
+      sensitivity: need(f, "sensitivity"),
+      file: need(f, "file"),
+    }),
 };
 
 async function main(argv: string[]): Promise<void> {
@@ -112,7 +121,7 @@ async function main(argv: string[]): Promise<void> {
   const vault = openVault(dataDir, await keyProvider.resolveMasterKey(source));
   if (!serving && run) {
     try {
-      process.stdout.write(`${JSON.stringify(run(vault, flags))}\n`);
+      process.stdout.write(`${JSON.stringify(await run(vault, flags))}\n`);
     } finally {
       vault.close();
     }

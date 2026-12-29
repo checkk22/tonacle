@@ -93,7 +93,8 @@ async function dispatch(
   await log("allow");
   return {
     content: [{ type: "text", text: JSON.stringify(payload) }],
-    structuredContent: payload,
+    // MCP requires an object here, so a week series is wrapped.
+    structuredContent: Array.isArray(payload) ? { buckets: payload } : payload,
   };
 }
 

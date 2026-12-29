@@ -96,7 +96,7 @@ function wireHandlers(vp: VaultPaths, server: Server, getToken: () => string | u
       }
       return {
         content: [{ type: "text", text: JSON.stringify(result.payload) }],
-        structuredContent: result.payload,
+        structuredContent: Array.isArray(result.payload) ? { buckets: result.payload } : result.payload,
       };
     }
     denyMcp(vp, token);

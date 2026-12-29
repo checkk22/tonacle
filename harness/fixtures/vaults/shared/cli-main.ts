@@ -10,8 +10,9 @@ import {
   revoke,
   verifyAuditChain,
 } from "./ops.js";
+import { importCsv } from "./csv-week.js";
 import { handleMcpHttp } from "./mcp-http.js";
-import type { McpTokenPolicy } from "../../../lib/contract.js";
+import type { Domain, McpTokenPolicy } from "../../../lib/contract.js";
 import { TEST_MASTER_PASSPHRASE } from "../../../lib/contract.js";
 
 function flag(argv: string[], name: string): string | undefined {
@@ -203,6 +204,12 @@ function cmdAdmin(argv: string[], mutations: VaultMutations): void {
     }
     process.stdout.write(`${JSON.stringify({ ok: false, reason: "chain_broken" })}\n`);
     process.exit(1);
+  }
+  if (sub === "import-csv") {
+    const arg = (name: string) => flag(rest, name) ?? "";
+    const result = importCsv(vp, arg("--domain") as Domain, arg("--source"), arg("--sensitivity"), arg("--file"));
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return;
   }
   throw new Error(`unknown admin subcommand ${sub}`);
 }

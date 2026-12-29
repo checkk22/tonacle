@@ -25,6 +25,15 @@ CREATE TABLE IF NOT EXISTS metric_points (
 CREATE INDEX IF NOT EXISTS metric_points_agg_idx
   ON metric_points(record_id, metric, value, ts);
 
+-- Identity of CSV-imported points. /ingest stays append-only and adds no row here.
+CREATE TABLE IF NOT EXISTS import_keys (
+  source TEXT NOT NULL,
+  metric TEXT NOT NULL,
+  occurred_at TEXT NOT NULL,
+  record_id TEXT NOT NULL REFERENCES records(id),
+  UNIQUE (source, metric, occurred_at)
+);
+
 CREATE TABLE IF NOT EXISTS tombstones (
   record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id),
   tombstoned_at TEXT NOT NULL,

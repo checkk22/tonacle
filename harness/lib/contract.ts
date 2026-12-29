@@ -30,6 +30,31 @@ export function publishedPointCount(visible: number, policyMinBucket: number): n
   return Math.floor(visible / stride) * stride;
 }
 
+/** Aggregate grain fixed at mint. `week` returns up to MAX_WEEK_BUCKETS closed ISO UTC weeks. */
+export const AGGREGATE_GRANULARITIES = ["all", "week"] as const;
+export type AggregateGranularity = (typeof AGGREGATE_GRANULARITIES)[number];
+export const MAX_WEEK_BUCKETS = 52;
+/** Audit `token_id` recorded for `admin import-csv`. */
+export const IMPORT_AUDIT_TOKEN_ID = "admin:import-csv";
+
+/**
+ * Strict ISO-8601 instant with timezone → canonical UTC (`…sssZ`), or undefined.
+ * Must match product `normalizeInstant` in `src/contracts/time.ts`.
+ */
+export function normalizeInstant(value: string): string | undefined {
+  const m =
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,3})?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(
+      value,
+    );
+  if (!m) return undefined;
+  const local = Date.parse(`${m[1]}Z`);
+  if (Number.isNaN(local) || new Date(local).toISOString().slice(0, 19) !== m[1]) {
+    return undefined;
+  }
+  const utc = new Date(Date.parse(value)).toISOString();
+  return /^\d{4}-/.test(utc) ? utc : undefined;
+}
+
 /** Opaque JSON-RPC error object (the `error` field). Byte-identical across denials. */
 export const OPAQUE_PERMISSION_DENIED = {
   code: -32000,
@@ -69,6 +94,8 @@ export type McpTokenPolicy = {
   expires_at: string;
   /** Required observation cap (B6 public-token proof uses `"public"`). */
   max_sensitivity: "public" | "internal" | "secret" | "top_secret";
+  /** One token sees either the total or the weeks, never both. */
+  granularity: AggregateGranularity;
 };
 
 export type IngestEvent = {
@@ -105,7 +132,7 @@ export const CRYPTO = {
  *     --http-host 127.0.0.1 --http-port 0 --ready-file <path>
  *   Forbidden: --master-key <value>, TONACLE_MASTER_KEY / MASTER_KEY env.
  *
- *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit
+ *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit|import-csv
  *
  *   Audit tamper for B5 is performed by the harness via direct SQLCipher file access
  *   with the HKDF-derived audit key (test-only). No product admin mutate subcommand.

@@ -1,12 +1,14 @@
 import {
   CANARY_SECRET,
   CLOSED_DOMAINS,
+  normalizeInstant,
   publishedPointCount,
   type Domain,
   type IngestEvent,
   type McpTokenPolicy,
   WITNESS_EXPECTED_AGGREGATE,
 } from "../../../lib/contract.js";
+import { weekSeries } from "./csv-week.js";
 import { newToken } from "./crypto.js";
 import { appendAudit, verifyAuditChain } from "./audit-log.js";
 import {
@@ -105,6 +107,11 @@ export function ingest(
     appendAudit(vp, "deny", tok.token_id);
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
   }
+  const occurred_at = normalizeInstant(event.occurred_at);
+  if (occurred_at === undefined) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+  }
 
   // Server-imposed minimum sensitivity for raw_notes / secret fields.
   let sensitivity = event.sensitivity;
@@ -120,6 +127,7 @@ export function ingest(
     const store = readDomain(vp, event.domain);
     const stored: StoredEvent = {
       ...event,
+      occurred_at,
       sensitivity,
       id: `${Date.now()}-${store.events.length}`,
     };
@@ -134,7 +142,7 @@ export function aggregateHealth(
   vp: VaultPaths,
   tokenRaw: string,
   args: Record<string, unknown>,
-): { allow: true; payload: Record<string, unknown> } | { allow: false; token_id: string } {
+): { allow: true; payload: Record<string, unknown> | Record<string, number | string>[] } | { allow: false; token_id: string } {
   const tok = findToken(vp, tokenRaw);
   if (!tok || tok.kind !== "mcp" || tok.revoked) {
     appendAudit(vp, "deny", tok?.token_id ?? "unknown");
@@ -187,6 +195,16 @@ export function aggregateHealth(
   if (maxSens) {
     const maxRank = SENSITIVITY_RANK[maxSens] ?? 0;
     events = events.filter((e) => (SENSITIVITY_RANK[e.sensitivity] ?? 99) <= maxRank);
+  }
+
+  if (tok.policy.granularity === "week") {
+    const series = weekSeries(events, "heart_rate", tok.policy.min_bucket_size);
+    if (series.length === 0 || Object.keys(args).length !== 1) {
+      appendAudit(vp, "deny", tok.token_id);
+      return { allow: false, token_id: tok.token_id };
+    }
+    appendAudit(vp, "allow", tok.token_id);
+    return { allow: true, payload: series };
   }
 
   const values = events

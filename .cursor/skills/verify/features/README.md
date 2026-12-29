@@ -7,3 +7,4 @@ Index of user-visible surfaces covered by the harness. Expand as vault slices la
 | End-to-end MCP gate | [e2e-mcp-gate.md](./e2e-mcp-gate.md) | passing (product binary) |
 | Merge-blocking invariants | [invariants.md](./invariants.md) | passing (product binary) |
 | Output canaries | [canaries.md](./canaries.md) | passing (product binary) |
+| CSV import and week aggregates | [csv-week.md](./csv-week.md) | passing (product binary) |

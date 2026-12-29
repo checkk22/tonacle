@@ -23,6 +23,18 @@ export { expectAuditChainInvalid, expectAuditChainValid } from "./audit.js";
 export { assertCannotOpenPlain, assertNoRawTokensOnDisk } from "./disk.js";
 export { assertDistinctDomainKeys, assertEncryptedAtRest } from "./crypto-probe.js";
 
+// CSV import and week aggregates
+export {
+  assertExactWeekSeries,
+  assertImportCounts,
+  assertImportRejected,
+  assertNoCsvLeak,
+  csvLines,
+  currentWeekCsvLines,
+  importHealthCsv,
+  mintWeekToken,
+} from "./csv-week.js";
+
 // Lifecycle
 export {
   positiveWitnessHealthRead,
@@ -61,6 +73,7 @@ export {
   DEFAULT_MIN_BUCKET_SIZE,
   FINANCE_TOOL,
   HEALTH_TOOL,
+  IMPORT_AUDIT_TOKEN_ID,
   OPAQUE_PERMISSION_DENIED,
   TEST_MASTER_PASSPHRASE,
   WITNESS_EXPECTED_AGGREGATE,

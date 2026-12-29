@@ -14,6 +14,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
       mode: "aggregate_only",
       min_bucket_size: 5,
       max_sensitivity: "top_secret",
+      granularity: "all",
       expires_at: "2099-01-01T00:00:00Z",
     });
     expect(parsed.success).toBe(false);
@@ -27,6 +28,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
       mode: "filtered",
       min_bucket_size: 5,
       max_sensitivity: "top_secret",
+      granularity: "all",
       expires_at: "2099-01-01T00:00:00Z",
     });
     expect(parsed.success).toBe(false);
@@ -41,6 +43,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
         mode,
         min_bucket_size: 5,
         max_sensitivity: "top_secret",
+        granularity: "all",
         expires_at: "2099-01-01T00:00:00Z",
       });
       expect(parsed.success, mode).toBe(false);
@@ -56,6 +59,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
         mode: "aggregate_only",
         min_bucket_size: 5,
         max_sensitivity: "top_secret",
+        granularity: "all",
         expires_at: "2099-01-01T00:00:00Z",
       });
       expect(parsed.success, JSON.stringify(allowed_fields)).toBe(false);
@@ -68,6 +72,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
         mode: "filtered",
         min_bucket_size: 5,
         max_sensitivity: "top_secret",
+        granularity: "all",
         expires_at: "2099-01-01T00:00:00Z",
       }).success,
     ).toBe(true);
@@ -81,6 +86,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
       mode: "aggregate_only",
       min_bucket_size: 5,
       max_sensitivity: "top_secret",
+      granularity: "all",
       expires_at: "2099-01-01T00:00:00Z",
     });
     expect(parsed.success).toBe(false);
@@ -95,6 +101,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
         mode: "aggregate_only",
         min_bucket_size: 5,
         max_sensitivity: "top_secret",
+        granularity: "all",
         expires_at: "2099-01-01T00:00:00Z",
         ...extra,
       });
@@ -142,10 +149,25 @@ describe("McpPolicySchema strict + harness alignment", () => {
       allowed_fields: ["metric", "value"],
       mode: "aggregate_only" as const,
       min_bucket_size: 5,
+      granularity: "all" as const,
       expires_at: "2099-01-01T00:00:00Z",
     };
     expect(McpPolicySchema.safeParse(base).success).toBe(false);
     expect(McpPolicySchema.safeParse({ ...base, max_sensitivity: "public" }).success).toBe(true);
+  });
+
+  it("requires granularity", () => {
+    const base = {
+      domains: ["health"],
+      kinds: ["metric"],
+      allowed_fields: ["metric", "value"],
+      mode: "aggregate_only" as const,
+      min_bucket_size: 5,
+      max_sensitivity: "public" as const,
+      expires_at: "2099-01-01T00:00:00Z",
+    };
+    expect(McpPolicySchema.safeParse(base).success).toBe(false);
+    expect(McpPolicySchema.safeParse({ ...base, granularity: "week" }).success).toBe(true);
   });
 
   it("rejects min_bucket_size below server floor", () => {
@@ -156,6 +178,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
       mode: "filtered",
       min_bucket_size: 1,
       max_sensitivity: "top_secret",
+      granularity: "all",
       expires_at: "2099-01-01T00:00:00Z",
     });
     expect(parsed.success).toBe(false);
@@ -170,6 +193,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
         mode: "filtered",
         min_bucket_size: 5,
         max_sensitivity: "top_secret",
+        granularity: "all",
         expires_at,
       });
       expect(parsed.success, expires_at).toBe(false);

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   AGGREGATE_FIELDS as ProductAgg,
+  AGGREGATE_GRANULARITIES as ProductGran,
+  MAX_WEEK_BUCKETS as ProductMaxWeeks,
   CLOSED_DOMAINS as ProductDomains,
   HKDF,
   OPAQUE_PERMISSION_DENIED as ProductDeny,
@@ -10,11 +12,16 @@ import {
 } from "../../src/contracts/index.js";
 import {
   AGGREGATE_FIELDS as HarnessAgg,
+  AGGREGATE_GRANULARITIES as HarnessGran,
+  IMPORT_AUDIT_TOKEN_ID as HarnessImportId,
+  MAX_WEEK_BUCKETS as HarnessMaxWeeks,
   CLOSED_DOMAINS as HarnessDomains,
   CRYPTO,
   OPAQUE_PERMISSION_DENIED as HarnessDeny,
   type McpTokenPolicy,
 } from "../../harness/lib/contract.js";
+
+import { IMPORT_AUDIT_TOKEN_ID as ProductImportId } from "../../src/vault/csv-import.js";
 
 describe("product contracts ≡ harness frozen contract", () => {
   it("Domain / CLOSED_DOMAINS", () => {
@@ -23,6 +30,12 @@ describe("product contracts ≡ harness frozen contract", () => {
 
   it("AGGREGATE_FIELDS", () => {
     expect([...ProductAgg]).toEqual([...HarnessAgg]);
+  });
+
+  it("granularities, week cap and import audit id", () => {
+    expect([...ProductGran]).toEqual([...HarnessGran]);
+    expect(ProductMaxWeeks).toBe(HarnessMaxWeeks);
+    expect(ProductImportId).toBe(HarnessImportId);
   });
 
   it("OPAQUE_PERMISSION_DENIED wire shape", () => {

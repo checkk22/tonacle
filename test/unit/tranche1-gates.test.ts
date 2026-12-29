@@ -18,6 +18,7 @@ const policy = {
   mode: "aggregate_only",
   min_bucket_size: 5,
   max_sensitivity: "top_secret" as const,
+  granularity: "all" as const,
   expires_at: "2099-01-01T00:00:00Z",
 };
 const DENIED = { code: -32000, message: "PERMISSION_DENIED", data: { code: "PERMISSION_DENIED" } };
@@ -132,7 +133,7 @@ describe("aggregate binding", () => {
     const verified = await vault.tokens.verifyMcpToken(token, new Date(), requestId);
     if (!verified) throw new Error("expected token");
     const q: AggregateQuery = { requestId, verified, db: vault.store.handle("health"), metric: "steps", min_bucket_size: 5 };
-    expect((await vault.aggregate.aggregate(q))?.count).toBe(5);
+    expect(await vault.aggregate.aggregate(q)).toMatchObject({ count: 5 });
     expect(await vault.aggregate.aggregate({ ...q, requestId: freshRequestId() })).toBeNull();
     expect(await vault.aggregate.aggregate({ ...q, verified: { ...verified } })).toBeNull();
   });

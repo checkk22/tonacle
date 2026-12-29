@@ -48,6 +48,12 @@ export type MetricStats = {
   avg: number | null;
 };
 
+export type ImportCounts = { imported: number; skipped: number };
+export type ImportEntry = {
+  row: RecordRow;
+  point: { metric: string; value: number; ts: string };
+};
+
 /** Owner-only DB file. SQLite gives new journal/WAL/shm files the same mode. */
 function restrictDbFiles(filePath: string): void {
   for (const suffix of ["", "-wal", "-shm", "-journal"]) {
@@ -95,6 +101,18 @@ export type SealedSqlCipherDb = {
     row: RecordRow,
     point: { metric: string; value: number; ts: string },
   ): void;
+  /**
+   * All-or-nothing import. Known key with the same value and sensitivity is
+   * skipped; any other difference throws `onConflict(index)`. `beforeCommit`
+   * runs inside the transaction.
+   */
+  importMetricRecords(
+    entries: readonly ImportEntry[],
+    onConflict: (index: number) => Error,
+    beforeCommit: () => void,
+  ): ImportCounts;
+  /** Visible live points in insertion order. */
+  listMetricPoints(metric: string, sensitivities: readonly string[]): { value: number; ts: string }[];
   tombstoneRecord(marker: Tombstone): void;
   metricStats(
     metric: string,
@@ -293,6 +311,53 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         sealed.insertRecord(row);
         sealed.insertMetricPoint({ record_id: row.id, ...point });
       })();
+    },
+    importMetricRecords(entries, onConflict, beforeCommit): ImportCounts {
+      const find = raw.prepare(
+        `SELECT m.value AS value, r.sensitivity AS sensitivity FROM import_keys k
+         JOIN metric_points m ON m.record_id = k.record_id
+         JOIN records r ON r.id = k.record_id
+         WHERE k.source = ? AND k.metric = ? AND k.occurred_at = ?`,
+      );
+      const claim = raw.prepare(
+        `INSERT INTO import_keys (source, metric, occurred_at, record_id) VALUES (?, ?, ?, ?)`,
+      );
+      return raw
+        .transaction(() => {
+          const counts = { imported: 0, skipped: 0 };
+          entries.forEach(({ row, point }, index) => {
+            const key = [row.source, point.metric, row.occurred_at];
+            const known = find.get(...key) as
+              | { value: number; sensitivity: string }
+              | undefined;
+            if (known) {
+              if (known.value !== point.value || known.sensitivity !== row.sensitivity) {
+                throw onConflict(index);
+              }
+              counts.skipped += 1;
+              return;
+            }
+            sealed.insertRecord(row);
+            sealed.insertMetricPoint({ record_id: row.id, ...point });
+            claim.run(...key, row.id);
+            counts.imported += 1;
+          });
+          beforeCommit();
+          return counts;
+        })
+        .immediate();
+    },
+    listMetricPoints(metric, sensitivities) {
+      return raw
+        .prepare(
+          `SELECT m.value AS value, m.ts AS ts
+           FROM metric_points m JOIN records r ON r.id = m.record_id
+           WHERE m.metric = ? AND r.kind = 'metric' AND r.tombstoned_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
+             AND r.sensitivity IN (SELECT value FROM json_each(?))
+           ORDER BY m.rowid ASC`,
+        )
+        .all(metric, JSON.stringify(sensitivities)) as { value: number; ts: string }[];
     },
     tombstoneRecord(marker): void {
       raw.transaction(() => {
