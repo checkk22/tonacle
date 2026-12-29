@@ -3,7 +3,11 @@ import Database from "better-sqlite3-multiple-ciphers";
 import type { Domain } from "../contracts/domain.js";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
 import { HKDF, SQLCIPHER } from "../contracts/keys.js";
-import { trustedMigrationSqlSet } from "./migrations/load.js";
+import type { Tombstone } from "../contracts/records.js";
+import {
+  domainFloorMigrationSql,
+  trustedMigrationSqlSet,
+} from "./migrations/load.js";
 
 type RawDb = Database.Database;
 
@@ -29,6 +33,22 @@ export type RecordRow = {
   tombstoned_at: string | null;
 };
 
+export type TokenRow = {
+  token_id: string;
+  token_hash: string;
+  kind: "mcp" | "ingest";
+  grant_json: string;
+  expires_at: string;
+  revoked: number;
+};
+
+export type MetricStats = {
+  count: number;
+  avg: number | null;
+  min: number | null;
+  max: number | null;
+};
+
 /**
  * Closed handle — never exposes better-sqlite3 Database.
  *
@@ -37,31 +57,11 @@ export type RecordRow = {
  * Defense: raw handle stays module-private; public API has no arbitrary SQL,
  * so ATTACH / VACUUM INTO / load_extension are unreachable.
  */
-export type TokenRow = {
-  token_id: string;
-  token_hash: string;
-  kind: "mcp" | "ingest";
-  policy_json: string | null;
-  domain: string | null;
-  source: string | null;
-  allowed_kinds_json: string | null;
-  expires_at: string;
-  revoked: number;
-  created_at: string;
-};
-
-export type MetricValueRow = {
-  value: number;
-  sensitivity: string;
-};
-
 export type SealedSqlCipherDb = {
   readonly [sealedBrand]: true;
   applyTrustedMigration(sql: string): void;
   insertAuditEntry(row: AuditEntryRow): void;
   selectAuditEntries(): AuditEntryRow[];
-  getAuditTip(): string | undefined;
-  setAuditTip(tip: string): void;
   tryInsertOrReplaceAudit(row: AuditEntryRow): void;
   tryReplaceIntoAudit(row: AuditEntryRow): void;
   tryUpsertAuditOnConflict(row: AuditEntryRow): void;
@@ -71,7 +71,6 @@ export type SealedSqlCipherDb = {
   tryInsertOrReplaceRecord(row: RecordRow): void;
   tryDeleteRecord(id: string): void;
   tryUpdateRecordSensitivity(id: string, sensitivity: string): void;
-  setSensitivityFloor(kind: string, floor: string): void;
   insertMetricPoint(row: {
     record_id: string;
     metric: string;
@@ -79,11 +78,22 @@ export type SealedSqlCipherDb = {
     ts: string;
   }): void;
   getMetricValue(recordId: string): number | undefined;
-  selectMetricValues(metric: string): MetricValueRow[];
+  /** Atomically append the row built from the current head and advance the tip. */
+  appendAuditEntry(
+    build: (head: AuditEntryRow | undefined, tip: string | undefined) => AuditEntryRow,
+  ): void;
+  readAuditSnapshot(): { rows: AuditEntryRow[]; tip: string | undefined };
+  initAuditTip(genesis: string): void;
+  installSensitivityFloor(floors: Readonly<Record<string, string>>): void;
+  insertMetricRecord(
+    row: RecordRow,
+    point: { metric: string; value: number; ts: string },
+  ): void;
+  tombstoneRecord(marker: Tombstone): void;
+  metricStats(metric: string, sensitivities: readonly string[]): MetricStats;
   insertToken(row: TokenRow): void;
-  getTokenByHash(tokenHash: string): TokenRow | undefined;
-  getTokenById(tokenId: string): TokenRow | undefined;
-  setTokenRevoked(tokenId: string): void;
+  findTokenByHash(tokenHash: string): TokenRow | undefined;
+  revokeToken(tokenId: string): boolean;
   tableInfo(table: string): { name: string }[];
   close(): void;
 };
@@ -111,6 +121,12 @@ function openRaw(
 
 function seal(raw: RawDb): SealedSqlCipherDb {
   const trusted = trustedMigrationSqlSet();
+  const readTip = (): string | undefined =>
+    (
+      raw.prepare(`SELECT v FROM audit_meta WHERE k = 'tip'`).get() as
+        | { v: string }
+        | undefined
+    )?.v;
 
   const sealed: SealedSqlCipherDb = {
     [sealedBrand]: true,
@@ -136,20 +152,6 @@ function seal(raw: RawDb): SealedSqlCipherDb {
            FROM audit_entries ORDER BY id ASC`,
         )
         .all() as AuditEntryRow[];
-    },
-    getAuditTip(): string | undefined {
-      const tip = raw.prepare("SELECT v FROM audit_meta WHERE k = 'tip'").get() as
-        | { v: string }
-        | undefined;
-      return tip?.v;
-    },
-    setAuditTip(tip): void {
-      raw
-        .prepare(
-          `INSERT INTO audit_meta(k, v) VALUES ('tip', @tip)
-           ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
-        )
-        .run({ tip });
     },
     tryInsertOrReplaceAudit(row): void {
       raw
@@ -210,14 +212,6 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         .prepare(`UPDATE records SET sensitivity = ? WHERE id = ?`)
         .run(sensitivity, id);
     },
-    setSensitivityFloor(kind, floor): void {
-      raw
-        .prepare(
-          `INSERT INTO sensitivity_floor(kind, floor) VALUES (@kind, @floor)
-           ON CONFLICT(kind) DO UPDATE SET floor = excluded.floor`,
-        )
-        .run({ kind, floor });
-    },
     insertMetricPoint(row): void {
       raw
         .prepare(
@@ -231,55 +225,110 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         .get(recordId) as { value: number } | undefined;
       return row?.value;
     },
-    selectMetricValues(metric): MetricValueRow[] {
+    appendAuditEntry(build): void {
+      raw
+        .transaction(() => {
+          const head = raw
+            .prepare(
+              `SELECT id, decision, token_id, ts, prev_hmac, hmac
+               FROM audit_entries ORDER BY id DESC LIMIT 1`,
+            )
+            .get() as AuditEntryRow | undefined;
+          const row = build(head, readTip());
+          sealed.insertAuditEntry(row);
+          raw
+            .prepare(`UPDATE audit_meta SET v = ? WHERE k = 'tip'`)
+            .run(row.hmac);
+        })
+        .immediate();
+    },
+    readAuditSnapshot() {
+      return raw.transaction(() => ({
+        rows: sealed.selectAuditEntries(),
+        tip: readTip(),
+      }))();
+    },
+    initAuditTip(genesis): void {
+      // Only seed a pristine log, so a deleted tip stays detectable.
+      raw
+        .prepare(
+          `INSERT OR IGNORE INTO audit_meta (k, v)
+           SELECT 'tip', ? WHERE NOT EXISTS (SELECT 1 FROM audit_entries)`,
+        )
+        .run(genesis);
+    },
+    installSensitivityFloor(floors): void {
+      raw
+        .transaction(() => {
+          sealed.applyTrustedMigration(domainFloorMigrationSql());
+          const insert = raw.prepare(
+            `INSERT INTO sensitivity_floor (kind, floor) SELECT ?, ?
+             WHERE NOT EXISTS (SELECT 1 FROM sensitivity_floor WHERE kind = ?)`,
+          );
+          const read = raw.prepare(
+            `SELECT floor FROM sensitivity_floor WHERE kind = ?`,
+          );
+          for (const [kind, floor] of Object.entries(floors)) {
+            insert.run(kind, floor, kind);
+            const stored = read.get(kind) as { floor: string } | undefined;
+            if (stored?.floor !== floor) {
+              throw new Error("stored sensitivity floor mismatch");
+            }
+          }
+        })
+        .immediate();
+    },
+    insertMetricRecord(row, point): void {
+      raw.transaction(() => {
+        sealed.insertRecord(row);
+        sealed.insertMetricPoint({ record_id: row.id, ...point });
+      })();
+    },
+    tombstoneRecord(marker): void {
+      raw.transaction(() => {
+        raw
+          .prepare(
+            `INSERT INTO tombstones (record_id, tombstoned_at, reason) VALUES (?, ?, ?)`,
+          )
+          .run(marker.record_id, marker.tombstoned_at, marker.reason ?? null);
+        raw
+          .prepare(`UPDATE records SET tombstoned_at = ? WHERE id = ?`)
+          .run(marker.tombstoned_at, marker.record_id);
+      })();
+    },
+    metricStats(metric, sensitivities): MetricStats {
       return raw
         .prepare(
-          `SELECT mp.value AS value, r.sensitivity AS sensitivity
-           FROM metric_points mp
-           JOIN records r ON r.id = mp.record_id
-           WHERE mp.metric = ?
-             AND r.tombstoned_at IS NULL`,
+          `SELECT COUNT(*) AS count, AVG(m.value) AS avg,
+                  MIN(m.value) AS min, MAX(m.value) AS max
+           FROM metric_points m JOIN records r ON r.id = m.record_id
+           WHERE m.metric = ? AND r.kind = 'metric' AND r.tombstoned_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
+             AND r.sensitivity IN (SELECT value FROM json_each(?))`,
         )
-        .all(metric) as MetricValueRow[];
+        .get(metric, JSON.stringify(sensitivities)) as MetricStats;
     },
     insertToken(row): void {
       raw
         .prepare(
-          `INSERT INTO tokens (
-             token_id, token_hash, kind, policy_json, domain, source,
-             allowed_kinds_json, expires_at, revoked, created_at
-           ) VALUES (
-             @token_id, @token_hash, @kind, @policy_json, @domain, @source,
-             @allowed_kinds_json, @expires_at, @revoked, @created_at
-           )`,
+          `INSERT INTO tokens (token_id, token_hash, kind, grant_json, expires_at, revoked)
+           VALUES (@token_id, @token_hash, @kind, @grant_json, @expires_at, @revoked)`,
         )
         .run(row);
     },
-    getTokenByHash(tokenHash): TokenRow | undefined {
+    findTokenByHash(tokenHash): TokenRow | undefined {
       return raw
         .prepare(
-          `SELECT token_id, token_hash, kind, policy_json, domain, source,
-                  allowed_kinds_json, expires_at, revoked, created_at
+          `SELECT token_id, token_hash, kind, grant_json, expires_at, revoked
            FROM tokens WHERE token_hash = ?`,
         )
         .get(tokenHash) as TokenRow | undefined;
     },
-    getTokenById(tokenId): TokenRow | undefined {
-      return raw
-        .prepare(
-          `SELECT token_id, token_hash, kind, policy_json, domain, source,
-                  allowed_kinds_json, expires_at, revoked, created_at
-           FROM tokens WHERE token_id = ?`,
-        )
-        .get(tokenId) as TokenRow | undefined;
-    },
-    setTokenRevoked(tokenId): void {
-      const result = raw
-        .prepare(`UPDATE tokens SET revoked = 1 WHERE token_id = ?`)
-        .run(tokenId);
-      if (result.changes === 0) {
-        throw new Error("unknown token");
-      }
+    revokeToken(tokenId): boolean {
+      return (
+        raw.prepare(`UPDATE tokens SET revoked = 1 WHERE token_id = ?`).run(tokenId)
+          .changes === 1
+      );
     },
     tableInfo(table): { name: string }[] {
       if (!/^[a-z_][a-z0-9_]*$/i.test(table)) {
@@ -358,16 +407,8 @@ export function deriveAuditChainHmacKey(master: string | Uint8Array): Buffer {
 
 /** SQLCipher key for control.db — info `tonacle-control`. */
 export function deriveControlKey(master: string | Uint8Array): Buffer {
-  const ikm =
-    typeof master === "string" ? Buffer.from(master, "utf8") : Buffer.from(master);
   return Buffer.from(
-    hkdfSync(
-      "sha256",
-      ikm,
-      Buffer.from(HKDF.salt, "utf8"),
-      Buffer.from(HKDF.controlInfo, "utf8"),
-      HKDF.length,
-    ),
+    hkdfSync("sha256", master, HKDF.salt, HKDF.controlInfo, HKDF.length),
   );
 }
 

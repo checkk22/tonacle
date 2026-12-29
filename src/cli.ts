@@ -1,119 +1,141 @@
 #!/usr/bin/env node
-import { parseMasterKeySource, resolveMasterKey } from "./keys/master.js";
-import { startHttpServer } from "./server/http.js";
-import { assertLoopbackHost } from "./server/loopback.js";
-import { openVault } from "./vault.js";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import type { MasterKeySource } from "./contracts/keys.js";
+import { assertLoopback, startServer } from "./vault/http.js";
+import { keyProvider } from "./vault/keys.js";
+import { openVault, type Vault } from "./vault/vault.js";
 
-function usage(): never {
-  process.stderr.write("usage: tonacle <serve|admin> ...\n");
-  process.exit(2);
-}
+const USAGE =
+  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit>";
 
-function flag(argv: string[], name: string): string | undefined {
-  const i = argv.indexOf(name);
-  if (i === -1) return undefined;
-  return argv[i + 1];
-}
+const str = { type: "string" } as const;
+const bool = { type: "boolean" } as const;
 
-function hasJson(argv: string[]): boolean {
-  return argv.includes("--json");
-}
-
-async function cmdServe(argv: string[]): Promise<void> {
-  const dataDir = flag(argv, "--data-dir");
-  const host = flag(argv, "--http-host") ?? "127.0.0.1";
-  const port = Number(flag(argv, "--http-port") ?? "0");
-  const readyFile = flag(argv, "--ready-file");
-  if (!dataDir || !readyFile) {
-    throw new Error("serve requires --data-dir and --ready-file");
+function parse(argv: string[]) {
+  if (argv.some((a) => a === "--master-key" || a.startsWith("--master-key="))) {
+    throw new Error("--master-key is forbidden; use a file, fd or stdin");
   }
-  assertLoopbackHost(host);
-  const master = resolveMasterKey(parseMasterKeySource(argv));
-  const vault = openVault(dataDir, master);
-  const http = await startHttpServer({ vault, host, port, readyFile });
-
-  const shutdown = () => {
-    void http.close().then(() => {
-      vault.close();
-      process.exit(0);
-    });
-  };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
-}
-
-function cmdAdmin(argv: string[]): void {
-  const sub = argv[0];
-  if (!sub) usage();
-  const rest = argv.slice(1);
-  const dataDir = flag(rest, "--data-dir");
-  if (!dataDir) throw new Error("--data-dir required");
-  const master = resolveMasterKey(parseMasterKeySource(rest));
-  const vault = openVault(dataDir, master);
+  if (process.env["TONACLE_MASTER_KEY"] !== undefined || process.env["MASTER_KEY"] !== undefined) {
+    throw new Error("master key in the environment is forbidden");
+  }
   try {
-    if (sub === "mint-mcp-token") {
-      const policyFile = flag(rest, "--policy-file");
-      if (!policyFile) throw new Error("--policy-file required");
-      const rec = vault.mintMcp(policyFile);
-      process.stdout.write(
-        `${JSON.stringify({ token: rec.token, token_id: rec.token_id })}\n`,
-      );
-      return;
-    }
-    if (sub === "mint-ingest-token") {
-      const domain = flag(rest, "--domain");
-      const source = flag(rest, "--source");
-      if (!domain || !source) throw new Error("--domain and --source required");
-      const rec = vault.mintIngest(domain, source);
-      process.stdout.write(
-        `${JSON.stringify({ token: rec.token, token_id: rec.token_id })}\n`,
-      );
-      return;
-    }
-    if (sub === "revoke-token") {
-      const tokenId = flag(rest, "--token-id");
-      if (!tokenId) throw new Error("--token-id required");
-      vault.revoke(tokenId);
-      process.stdout.write(`${JSON.stringify({ ok: true })}\n`);
-      return;
-    }
-    if (sub === "verify-audit") {
-      const result = vault.verifyAudit();
-      if (result.ok) {
-        process.stdout.write(
-          `${JSON.stringify({ ok: true, entries: result.entries })}\n`,
-        );
-        return;
-      }
-      process.stdout.write(
-        `${JSON.stringify({ ok: false, reason: "chain_broken" })}\n`,
-      );
-      process.exitCode = 1;
-      return;
-    }
-    usage();
-  } finally {
-    vault.close();
+    return parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        "data-dir": str,
+        "master-key-file": str,
+        "master-key-fd": str,
+        "master-key-stdin": bool,
+        "http-host": str,
+        "http-port": str,
+        "ready-file": str,
+        "policy-file": str,
+        domain: str,
+        source: str,
+        "expires-at": str,
+        "token-id": str,
+        json: bool,
+      },
+    });
+  } catch {
+    // parseArgs may echo user input, which could be a misplaced secret.
+    throw new Error(`invalid arguments\n${USAGE}`);
   }
-  void hasJson;
 }
 
-async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
-  const cmd = argv[0];
-  if (cmd === "serve") {
-    await cmdServe(argv.slice(1));
-    return;
-  }
-  if (cmd === "admin") {
-    cmdAdmin(argv.slice(1));
-    return;
-  }
-  usage();
+type Flags = ReturnType<typeof parse>["values"];
+
+function need(flags: Flags, name: keyof Flags): string {
+  const value = flags[name];
+  if (typeof value !== "string" || value === "") throw new Error(`--${name} is required`);
+  return value;
 }
 
-main().catch((err: unknown) => {
-  const msg = err instanceof Error ? err.message : String(err);
-  process.stderr.write(`${msg}\n`);
+function integer(value: string, name: string, max: number): number {
+  if (!/^\d+$/.test(value) || Number(value) > max) throw new Error(`invalid --${name}`);
+  return Number(value);
+}
+
+function keySource(flags: Flags): MasterKeySource {
+  const sources: MasterKeySource[] = [];
+  const file = flags["master-key-file"];
+  const fd = flags["master-key-fd"];
+  if (file !== undefined) sources.push({ via: "file", path: file, mode: 0o600 });
+  if (fd !== undefined) sources.push({ via: "fd", fd: integer(fd, "master-key-fd", 65535) });
+  if (flags["master-key-stdin"]) sources.push({ via: "stdin" });
+  const [only] = sources;
+  if (!only || sources.length > 1) {
+    throw new Error("provide exactly one of --master-key-file, --master-key-fd, --master-key-stdin");
+  }
+  return only;
+}
+
+function readPolicy(file: string): unknown {
+  const text = readFileSync(file, "utf8");
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("policy file is not valid JSON");
+  }
+}
+
+const admin: Record<string, (vault: Vault, flags: Flags) => unknown> = {
+  "mint-mcp-token": (v, f) => v.tokens.mintMcp(readPolicy(need(f, "policy-file"))),
+  "mint-ingest-token": (v, f) =>
+    v.tokens.mintIngest(need(f, "domain"), need(f, "source"), f["expires-at"]),
+  "revoke-token": (v, f) => {
+    v.tokens.revoke(need(f, "token-id"));
+    return { ok: true };
+  },
+  "verify-audit": (v) => {
+    const result = v.audit.verify();
+    if (!result.ok) process.exitCode = 1;
+    return result;
+  },
+};
+
+async function main(argv: string[]): Promise<void> {
+  const { values: flags, positionals } = parse(argv);
+  const [command, sub, ...extra] = positionals;
+  const run = sub !== undefined && Object.hasOwn(admin, sub) ? admin[sub] : undefined;
+  const serving = command === "serve" && sub === undefined;
+  if (!serving && !(command === "admin" && run && extra.length === 0)) throw new Error(USAGE);
+
+  const dataDir = need(flags, "data-dir");
+  const source = keySource(flags);
+  const host = flags["http-host"] ?? "127.0.0.1";
+  assertLoopback(host);
+  const port = integer(flags["http-port"] ?? "0", "http-port", 65535);
+
+  const vault = openVault(dataDir, await keyProvider.resolveMasterKey(source));
+  if (!serving && run) {
+    try {
+      process.stdout.write(`${JSON.stringify(run(vault, flags))}\n`);
+    } finally {
+      vault.close();
+    }
+    return;
+  }
+
+  const server = await startServer(vault, host, port);
+  const ready = `${JSON.stringify({ port: server.port, baseUrl: server.baseUrl })}\n`;
+  const readyFile = flags["ready-file"];
+  if (readyFile) {
+    writeFileSync(`${readyFile}.tmp`, ready, { mode: 0o600 });
+    renameSync(`${readyFile}.tmp`, readyFile);
+  } else {
+    process.stdout.write(ready);
+  }
+  const stop = () => {
+    void server.close().then(() => vault.close());
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+}
+
+main(process.argv.slice(2)).catch((err: unknown) => {
+  process.stderr.write(`${err instanceof Error ? err.message : "error"}\n`);
   process.exit(1);
 });

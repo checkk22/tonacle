@@ -67,34 +67,3 @@ WHEN
 BEGIN
   SELECT RAISE(ABORT, 'sensitivity cannot be lowered');
 END;
-
--- Per-kind floor (populated when the domain DB is opened). INSERT below floor is rejected.
-CREATE TABLE IF NOT EXISTS sensitivity_floor (
-  kind TEXT PRIMARY KEY NOT NULL,
-  floor TEXT NOT NULL CHECK (floor IN ('public', 'internal', 'secret', 'top_secret'))
-);
-
-CREATE TRIGGER IF NOT EXISTS records_reject_below_floor
-BEFORE INSERT ON records
-WHEN EXISTS (
-  SELECT 1 FROM sensitivity_floor sf
-  WHERE sf.kind = NEW.kind
-    AND CASE NEW.sensitivity
-      WHEN 'public' THEN 0
-      WHEN 'internal' THEN 1
-      WHEN 'secret' THEN 2
-      WHEN 'top_secret' THEN 3
-      ELSE -1
-    END
-    <
-    CASE sf.floor
-      WHEN 'public' THEN 0
-      WHEN 'internal' THEN 1
-      WHEN 'secret' THEN 2
-      WHEN 'top_secret' THEN 3
-      ELSE -1
-    END
-)
-BEGIN
-  SELECT RAISE(ABORT, 'sensitivity below domain floor');
-END;
