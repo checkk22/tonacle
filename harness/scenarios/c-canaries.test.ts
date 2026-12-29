@@ -1,13 +1,13 @@
 import { describe, expect } from "vitest";
 import {
-  bootVaultSession,
   mintDomainIngestToken,
   mintHealthAggregateToken,
 } from "../lib/session.js";
 import { financeEventWithIban, witnessHealthEvents } from "../lib/fixtures.js";
 import { ingestEvent } from "../lib/ingest.js";
-import { callToolCaptured, connectMcp } from "../lib/mcp.js";
+import { callToolCaptured } from "../lib/mcp.js";
 import { expectOpaqueDenial } from "../lib/expect-opaque-denial.js";
+import { withMcpSession, withVaultSession } from "../lib/lifecycle.js";
 import {
   CANARY_IBAN,
   CANARY_RAW_NOTES,
@@ -26,8 +26,7 @@ describe("Scenario C — output canaries", () => {
   scenarioTest(
     "C1 after successful ingest+MCP, no canaries/tokens/passphrase in any output channel",
     async () => {
-      const session = await bootVaultSession();
-      try {
+      await withVaultSession(async (session) => {
         const healthIngest = await mintDomainIngestToken(session, "health", "source-x");
         const financeIngest = await mintDomainIngestToken(session, "finance", "source-bank");
         const httpChunks: Array<{ where: string; text: string }> = [];
@@ -46,8 +45,7 @@ describe("Scenario C — output canaries", () => {
         httpChunks.push({ where: "http.ingest.finance", text: fin.bodyText });
 
         const mcpTok = await mintHealthAggregateToken(session);
-        const mcp = await connectMcp(session.server.baseUrl, mcpTok.token);
-        try {
+        await withMcpSession(session, mcpTok.token, async (mcp) => {
           const health = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",
           });
@@ -61,9 +59,7 @@ describe("Scenario C — output canaries", () => {
           });
           expectOpaqueDenial(denied);
           httpChunks.push({ where: "mcp.finance.error", text: denied.raw });
-        } finally {
-          await mcp.close();
-        }
+        });
 
         const audit = await expectAuditChainValid({
           dataDir: session.ws.dataDir,
@@ -102,9 +98,7 @@ describe("Scenario C — output canaries", () => {
         const healthChunk = httpChunks.find((c) => c.where === "mcp.health");
         if (!healthChunk) throw new Error("missing mcp.health capture");
         assertExactAggregate(JSON.parse(healthChunk.text), WITNESS_EXPECTED_AGGREGATE);
-      } finally {
-        await session.stop();
-      }
+      });
     },
   );
 });

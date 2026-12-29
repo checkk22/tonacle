@@ -98,13 +98,25 @@ const MUTANTS = [
     id: "sensitivity-downgrade",
     bin: "dist/harness/fixtures/vaults/mutants/sensitivity-downgrade/cli.js",
     target: "B6",
-    reasonIncludes: ["Opaque denial", "call.ok", "PERMISSION_DENIED"],
+    reasonIncludes: ["Opaque denial expected: call.ok === false"],
   },
   {
     id: "malformed-success",
     bin: "dist/harness/fixtures/vaults/mutants/malformed-success/cli.js",
     target: "B6",
-    reasonIncludes: ["Opaque denial", "call.ok", "PERMISSION_DENIED"],
+    reasonIncludes: ["Opaque denial expected: call.ok === false"],
+  },
+  {
+    id: "denial-extra-key",
+    bin: "dist/harness/fixtures/vaults/mutants/denial-extra-key/cli.js",
+    target: "B3",
+    reasonIncludes: ["Opaque denial mismatch", "exact", "detail"],
+  },
+  {
+    id: "denial-prefixed-message",
+    bin: "dist/harness/fixtures/vaults/mutants/denial-prefixed-message/cli.js",
+    target: "B3",
+    reasonIncludes: ["Opaque denial mismatch", "MCP error", "PERMISSION_DENIED"],
   },
 ];
 

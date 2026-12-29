@@ -24,6 +24,10 @@ export type VaultMutations = {
    * success instead of an opaque denial (targets B6).
    */
   malformedPublicSuccess?: boolean;
+  /** Add sibling `detail: CANARY_SECRET` on the wire JSON-RPC error (targets B3). */
+  denialExtraKey?: boolean;
+  /** Put `MCP error -32000: …` on the wire message via McpError (targets B3). */
+  denialPrefixedMessage?: boolean;
 };
 
 export type StoredEvent = IngestEvent & { id: string };

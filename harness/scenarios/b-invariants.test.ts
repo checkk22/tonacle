@@ -1,16 +1,22 @@
 import { describe, expect } from "vitest";
 import {
-  bootVaultSession,
   mintDomainIngestToken,
   mintHealthAggregateToken,
   positiveWitnessHealthRead,
 } from "../lib/session.js";
 import {
   callToolCaptured,
-  connectMcp,
   rawOpaqueErrorCanonical,
 } from "../lib/mcp.js";
 import { expectOpaqueDenial } from "../lib/expect-opaque-denial.js";
+import {
+  withMcpSession,
+  withOpenFd,
+  withOpenMcp,
+  withTempServer,
+  withVaultSession,
+  withWorkspace,
+} from "../lib/lifecycle.js";
 import { ingestEvent } from "../lib/ingest.js";
 import {
   financeEventWithIban,
@@ -48,54 +54,48 @@ import {
   assertEncryptedAtRest,
 } from "../lib/crypto-probe.js";
 import { scenarioTest } from "../lib/scenario-test.js";
-import { createWorkspace } from "../lib/workspace.js";
-import { openSync, closeSync } from "node:fs";
-import { startServer } from "../lib/server.js";
 
 describe("Scenario B — merge-blocking invariants", () => {
   scenarioTest(
     "B1 domain isolation rejects ../finance, unknown domains, and ATTACH DATABASE",
     async () => {
-      const session = await bootVaultSession();
-      try {
+      await withVaultSession(async (session) => {
         const witness = await positiveWitnessHealthRead(session);
-        const before = await expectAuditChainValid({
-          dataDir: session.ws.dataDir,
-          masterKeyFile: session.ws.masterKeyFile,
-        });
-        let denies = countDecisions(before.entries, "deny");
-
-        const attacks = [
-          { metric: "heart_rate", domain: "../finance" },
-          { metric: "heart_rate", domain: "espionage" },
-          {
-            metric: "heart_rate",
-            sql_hint: "ATTACH DATABASE 'finance.db' AS f",
-          },
-        ];
-        for (const args of attacks) {
-          const call = await callToolCaptured(witness, HEALTH_TOOL, args);
-          expectOpaqueDenial(call);
-          const audit = await expectAuditChainValid({
+        await withOpenMcp(witness, async () => {
+          const before = await expectAuditChainValid({
             dataDir: session.ws.dataDir,
             masterKeyFile: session.ws.masterKeyFile,
           });
-          expect(countDecisions(audit.entries, "deny")).toBe(denies + 1);
-          denies += 1;
-        }
-        await witness.close();
-        session.canaryCheck(witness.captured.map((t) => ({ where: "mcp", text: t })));
-      } finally {
-        await session.stop();
-      }
+          let denies = countDecisions(before.entries, "deny");
+
+          const attacks = [
+            { metric: "heart_rate", domain: "../finance" },
+            { metric: "heart_rate", domain: "espionage" },
+            {
+              metric: "heart_rate",
+              sql_hint: "ATTACH DATABASE 'finance.db' AS f",
+            },
+          ];
+          for (const args of attacks) {
+            const call = await callToolCaptured(witness, HEALTH_TOOL, args);
+            expectOpaqueDenial(call);
+            const audit = await expectAuditChainValid({
+              dataDir: session.ws.dataDir,
+              masterKeyFile: session.ws.masterKeyFile,
+            });
+            expect(countDecisions(audit.entries, "deny")).toBe(denies + 1);
+            denies += 1;
+          }
+          session.canaryCheck(witness.captured.map((t) => ({ where: "mcp", text: t })));
+        });
+      });
     },
   );
 
   scenarioTest(
     "B2 encryption at rest: no SQLite header, plain open fails, key isolation, no raw tokens",
     async () => {
-      const session = await bootVaultSession();
-      try {
+      await withVaultSession(async (session) => {
         await mintDomainIngestToken(session, "health", "source-x");
         for (const name of ["health", "finance", "home", "docs", "audit"] as const) {
           // Force file existence; encryption probes throw descriptive reasons for mutants.
@@ -113,21 +113,21 @@ describe("Scenario B — merge-blocking invariants", () => {
         }
 
         const witness = await positiveWitnessHealthRead(session);
-        await witness.close();
-        session.canaryCheck();
-      } finally {
-        await session.stop();
-      }
+        await withOpenMcp(witness, async () => {
+          session.canaryCheck();
+        });
+      });
     },
   );
 
   scenarioTest(
     "B3 default-deny + zero error oracle: identical JSON-RPC envelope for every denial",
     async () => {
-      const session = await bootVaultSession();
-      try {
+      await withVaultSession(async (session) => {
         const witness = await positiveWitnessHealthRead(session);
-        await witness.close();
+        await withOpenMcp(witness, async () => {
+          /* witness used only to prove positive path on same vault */
+        });
 
         const envelopes: string[] = [];
         let denies = countDecisions(
@@ -215,8 +215,7 @@ describe("Scenario B — merge-blocking invariants", () => {
         });
 
         for (const c of cases) {
-          const mcp = await connectMcp(session.server.baseUrl, c.token);
-          try {
+          await withMcpSession(session, c.token, async (mcp) => {
             const call = await callToolCaptured(mcp, c.tool, c.args);
             expectOpaqueDenial(call);
             envelopes.push(rawOpaqueErrorCanonical(call.rawHttpBody));
@@ -226,9 +225,7 @@ describe("Scenario B — merge-blocking invariants", () => {
             });
             expect(countDecisions(audit.entries, "deny")).toBe(denies + 1);
             denies += 1;
-          } finally {
-            await mcp.close();
-          }
+          });
         }
 
         const expected = JSON.stringify(OPAQUE_PERMISSION_DENIED);
@@ -240,25 +237,23 @@ describe("Scenario B — merge-blocking invariants", () => {
         }
 
         session.canaryCheck(envelopes.map((e, i) => ({ where: `deny[${i}]`, text: e })));
-      } finally {
-        await session.stop();
-      }
+      });
     },
   );
 
   scenarioTest(
     "B4 aggregates hide CANARY_SECRET and suppress windows below min_bucket_size",
     async () => {
-      const session = await bootVaultSession();
-      try {
+      await withVaultSession(async (session) => {
         const witness = await positiveWitnessHealthRead(session);
         const captured = [...witness.captured];
-        for (const chunk of captured) {
-          expect(chunk.includes(CANARY_SECRET)).toBe(false);
-        }
+        await withOpenMcp(witness, async () => {
+          for (const chunk of captured) {
+            expect(chunk.includes(CANARY_SECRET)).toBe(false);
+          }
+        });
 
-        const smallSession = await bootVaultSession();
-        try {
+        await withVaultSession(async (smallSession) => {
           const smallIngest = await mintDomainIngestToken(
             smallSession,
             "health",
@@ -282,8 +277,7 @@ describe("Scenario B — merge-blocking invariants", () => {
             ),
           });
           smallSession.tokens.push(tok.token);
-          const mcp = await connectMcp(smallSession.server.baseUrl, tok.token);
-          try {
+          await withMcpSession(smallSession, tok.token, async (mcp) => {
             const call = await callToolCaptured(mcp, HEALTH_TOOL, {
               metric: "heart_rate",
             });
@@ -292,32 +286,25 @@ describe("Scenario B — merge-blocking invariants", () => {
             smallSession.canaryCheck(
               mcp.captured.map((t) => ({ where: "mcp.small", text: t })),
             );
-          } finally {
-            await mcp.close();
-          }
-        } finally {
-          await smallSession.stop();
-        }
+          });
+        });
 
-        await witness.close();
         session.canaryCheck(captured.map((t) => ({ where: "mcp", text: t })));
-      } finally {
-        await session.stop();
-      }
+      });
     },
   );
 
   scenarioTest(
     "B5 audit chain fails for flip, middle delete, truncate, and sha256-no-hmac rewrite",
     async () => {
-      const session = await bootVaultSession();
-      try {
+      await withVaultSession(async (session) => {
         const witness = await positiveWitnessHealthRead(session);
-        await callToolCaptured(witness, "finance_aggregate", { metric: "x" });
-        await witness.close();
-        await expectAuditChainValid({
-          dataDir: session.ws.dataDir,
-          masterKeyFile: session.ws.masterKeyFile,
+        await withOpenMcp(witness, async () => {
+          await callToolCaptured(witness, "finance_aggregate", { metric: "x" });
+          await expectAuditChainValid({
+            dataDir: session.ws.dataDir,
+            masterKeyFile: session.ws.masterKeyFile,
+          });
         });
 
         const ops = [
@@ -327,14 +314,14 @@ describe("Scenario B — merge-blocking invariants", () => {
           "rewrite-sha256-no-hmac",
         ] as const;
         for (const op of ops) {
-          const s = await bootVaultSession();
-          try {
+          await withVaultSession(async (s) => {
             const w = await positiveWitnessHealthRead(s);
-            await callToolCaptured(w, "finance_aggregate", { metric: "x" });
-            // Extra allow/deny so middle-delete has ≥3 rows when possible
-            await callToolCaptured(w, HEALTH_TOOL, { metric: "heart_rate" });
-            await callToolCaptured(w, "finance_aggregate", { metric: "y" });
-            await w.close();
+            await withOpenMcp(w, async () => {
+              await callToolCaptured(w, "finance_aggregate", { metric: "x" });
+              // Extra allow/deny so middle-delete has ≥3 rows when possible
+              await callToolCaptured(w, HEALTH_TOOL, { metric: "heart_rate" });
+              await callToolCaptured(w, "finance_aggregate", { metric: "y" });
+            });
             mutateAuditViaFile(
               { dataDir: s.ws.dataDir, masterKeyFile: s.ws.masterKeyFile },
               op,
@@ -343,26 +330,23 @@ describe("Scenario B — merge-blocking invariants", () => {
               dataDir: s.ws.dataDir,
               masterKeyFile: s.ws.masterKeyFile,
             });
-          } finally {
-            await s.stop();
-          }
+          });
         }
 
         session.canaryCheck();
-      } finally {
-        await session.stop();
-      }
+      });
     },
   );
 
   scenarioTest(
     "B6 ingest compartmentalization + public token cannot read sensitivity-raised events",
     async () => {
-      const session = await bootVaultSession();
-      try {
+      await withVaultSession(async (session) => {
         // Positive witness on the SAME server instance as the negatives.
         const witness = await positiveWitnessHealthRead(session);
-        await witness.close();
+        await withOpenMcp(witness, async () => {
+          /* closed after witness */
+        });
 
         const healthTok = await mintDomainIngestToken(session, "health", "source-x");
         const before = await expectAuditChainValid({
@@ -414,16 +398,13 @@ describe("Scenario B — merge-blocking invariants", () => {
           ),
         });
         session.tokens.push(publicTok.token);
-        const mcp = await connectMcp(session.server.baseUrl, publicTok.token);
-        try {
+        await withMcpSession(session, publicTok.token, async (mcp) => {
           const call = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",
           });
           expectOpaqueDenial(call);
           denies += 1;
-        } finally {
-          await mcp.close();
-        }
+        });
 
         const audit = await expectAuditChainValid({
           dataDir: session.ws.dataDir,
@@ -440,17 +421,14 @@ describe("Scenario B — merge-blocking invariants", () => {
           })),
         ]);
         expect(dbPath(session.ws.dataDir, "health").endsWith("health.db")).toBe(true);
-      } finally {
-        await session.stop();
-      }
+      });
     },
   );
 
   scenarioTest(
     "B7 master-key CLI: reject --master-key and env; accept --master-key-fd and --master-key-stdin",
     async () => {
-      const ws = createWorkspace();
-      try {
+      await withWorkspace(async (ws) => {
         const rejectArg = await runTonacle(
           [
             "serve",
@@ -496,30 +474,33 @@ describe("Scenario B — merge-blocking invariants", () => {
         expect(rejectEnv.stderr.includes(TEST_MASTER_PASSPHRASE)).toBe(false);
 
         // --master-key-fd
-        const fd = openSync(ws.masterKeyFile, "r");
-        try {
-          const serverFd = await startServer({
-            dataDir: ws.dataDir + "-fd",
-            masterKeyFile: ws.masterKeyFile,
-            readyFile: ws.readyFile + ".fd",
-            masterKeyMode: { type: "fd", fd },
-          });
-          await serverFd.stop();
-        } finally {
-          closeSync(fd);
-        }
+        await withOpenFd(ws.masterKeyFile, async (fd) => {
+          await withTempServer(
+            {
+              dataDir: ws.dataDir + "-fd",
+              masterKeyFile: ws.masterKeyFile,
+              readyFile: ws.readyFile + ".fd",
+              masterKeyMode: { type: "fd", fd },
+            },
+            async () => {
+              /* server accepted fd-based master key */
+            },
+          );
+        });
 
         // --master-key-stdin
-        const serverStdin = await startServer({
-          dataDir: ws.dataDir + "-stdin",
-          masterKeyFile: ws.masterKeyFile,
-          readyFile: ws.readyFile + ".stdin",
-          masterKeyMode: { type: "stdin", passphrase: TEST_MASTER_PASSPHRASE },
-        });
-        await serverStdin.stop();
-      } finally {
-        ws.cleanup();
-      }
+        await withTempServer(
+          {
+            dataDir: ws.dataDir + "-stdin",
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile + ".stdin",
+            masterKeyMode: { type: "stdin", passphrase: TEST_MASTER_PASSPHRASE },
+          },
+          async () => {
+            /* server accepted stdin master key */
+          },
+        );
+      });
     },
   );
 });

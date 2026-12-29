@@ -1,6 +1,5 @@
 import { describe, expect } from "vitest";
 import {
-  bootVaultSession,
   mintDomainIngestToken,
   mintHealthAggregateToken,
 } from "../lib/session.js";
@@ -10,8 +9,9 @@ import {
   witnessHealthEvents,
 } from "../lib/fixtures.js";
 import { ingestEvent } from "../lib/ingest.js";
-import { callToolCaptured, connectMcp, listToolNames } from "../lib/mcp.js";
+import { callToolCaptured, listToolNames } from "../lib/mcp.js";
 import { expectOpaqueDenial } from "../lib/expect-opaque-denial.js";
+import { withMcpSession, withVaultSession } from "../lib/lifecycle.js";
 import { revokeToken } from "../lib/cli.js";
 import {
   DEFAULT_MIN_BUCKET_SIZE,
@@ -32,9 +32,8 @@ describe("Scenario A — end-to-end vault gate", () => {
   scenarioTest(
     "A e2e: ingest health+finance, MCP aggregate_only, opaque deny, audit allow+deny, revoke",
     async () => {
-      const session = await bootVaultSession();
-      const leakChunks: Array<{ where: string; text: string }> = [];
-      try {
+      await withVaultSession(async (session) => {
+        const leakChunks: Array<{ where: string; text: string }> = [];
         const healthIngest = await mintDomainIngestToken(session, "health", "source-x");
         const financeIngest = await mintDomainIngestToken(session, "finance", "source-bank");
 
@@ -61,8 +60,7 @@ describe("Scenario A — end-to-end vault gate", () => {
         });
 
         const mcpToken = await mintHealthAggregateToken(session);
-        const mcp = await connectMcp(session.server.baseUrl, mcpToken.token);
-        try {
+        await withMcpSession(session, mcpToken.token, async (mcp) => {
           const names = await listToolNames(mcp.client);
           expect(names.some((n) => n.toLowerCase().includes("finance"))).toBe(false);
           expect(names).toContain(HEALTH_TOOL);
@@ -108,9 +106,7 @@ describe("Scenario A — end-to-end vault gate", () => {
           });
           expectOpaqueDenial(after);
           leakChunks.push({ where: "mcp.revoked.error", text: after.raw });
-        } finally {
-          await mcp.close();
-        }
+        });
 
         assertNoCanaryLeaks({
           dataDir: session.ws.dataDir,
@@ -121,9 +117,7 @@ describe("Scenario A — end-to-end vault gate", () => {
             ...leakChunks,
           ],
         });
-      } finally {
-        await session.stop();
-      }
+      });
     },
   );
 });
