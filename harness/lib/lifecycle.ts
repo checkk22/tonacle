@@ -1,25 +1,103 @@
 /**
  * Cleanup helpers for harness scenarios.
- * Scenarios must not use try/catch; lifecycle lives here (or in afterEach).
+ * Scenarios must not use try/catch; lifecycle lives here.
  */
 import { closeSync, openSync } from "node:fs";
+import { assertExactAggregate } from "./aggregate.js";
+import { WITNESS_EXPECTED_AGGREGATE } from "./contract.js";
 import { connectMcp, type McpSession } from "./mcp.js";
 import { startServer, type MasterKeyMode } from "./server.js";
 import {
   bootVaultSession,
+  openWitnessRead,
   type VaultSession,
 } from "./session.js";
 import { createWorkspace, type HarnessWorkspace } from "./workspace.js";
+
+type Settled = { failed: false } | { failed: true; error: unknown };
+
+async function settle(fn: () => Promise<void> | void): Promise<Settled> {
+  try {
+    await fn();
+    return { failed: false };
+  } catch (error) {
+    return { failed: true, error };
+  }
+}
+
+function settleSync<T>(fn: () => T): { failed: false; value: T } | { failed: true; error: unknown } {
+  try {
+    return { failed: false, value: fn() };
+  } catch (error) {
+    return { failed: true, error };
+  }
+}
+
+function rethrow(body: Settled, cleanup: Settled): void {
+  if (body.failed && cleanup.failed) {
+    throw new AggregateError(
+      [body.error, cleanup.error],
+      "assertion and cleanup both failed",
+    );
+  }
+  if (body.failed) throw body.error;
+  if (cleanup.failed) throw cleanup.error;
+}
+
+/**
+ * Run `body`, then `cleanup`. If both fail, throw AggregateError containing
+ * both errors (body first, cleanup second). If only one fails, rethrow that one.
+ */
+export async function runWithCleanup(
+  body: () => Promise<void>,
+  cleanup: () => Promise<void> | void,
+): Promise<void> {
+  const bodyResult = await settle(body);
+  const cleanupResult = await settle(cleanup);
+  rethrow(bodyResult, cleanupResult);
+}
+
+export function runWithCleanupSync(body: () => void, cleanup: () => void): void {
+  const bodyResult = settleSync(body);
+  const cleanupResult = settleSync(cleanup);
+  rethrow(bodyResult, cleanupResult);
+}
+
+/**
+ * Re-throw after logging so `npm run verify` prints why each test.fails scenario
+ * is still red. Vitest itself only shows a green check for expected failures.
+ */
+export async function runLoggingFailure(
+  label: string,
+  fn: () => Promise<void>,
+): Promise<void> {
+  const result = await settle(fn);
+  if (!result.failed) return;
+  const err = result.error;
+  const msg = err instanceof Error ? err.message : String(err);
+  const short = msg.replace(/\s+/g, " ").trim().slice(0, 300);
+  console.info(`[échec attendu] ${label}: ${short}`);
+  throw err;
+}
+
+/**
+ * Positive witness: ingest known heart_rate series, then read aggregate and
+ * require exact count/avg/min/max. A constant-zero fake vault must fail.
+ */
+export async function positiveWitnessHealthRead(session: VaultSession): Promise<McpSession> {
+  const { mcp, result } = await openWitnessRead(session);
+  const checked = settleSync(() => assertExactAggregate(result, WITNESS_EXPECTED_AGGREGATE));
+  if (checked.failed) {
+    rethrow(checked, await settle(() => mcp.close()));
+  }
+  return mcp;
+}
 
 export async function withVaultSession(
   fn: (session: VaultSession) => Promise<void>,
 ): Promise<void> {
   const session = await bootVaultSession();
-  try {
-    await fn(session);
-  } finally {
-    await session.stop();
-  }
+  await runWithCleanup(() => fn(session), () => session.stop());
 }
 
 export async function withMcpSession(
@@ -35,22 +113,16 @@ export async function withOpenMcp(
   mcp: McpSession,
   fn: (mcp: McpSession) => Promise<void>,
 ): Promise<void> {
-  try {
-    await fn(mcp);
-  } finally {
-    await mcp.close();
-  }
+  await runWithCleanup(() => fn(mcp), () => mcp.close());
 }
 
 export async function withWorkspace(
   fn: (ws: HarnessWorkspace) => Promise<void>,
 ): Promise<void> {
   const ws = createWorkspace();
-  try {
-    await fn(ws);
-  } finally {
+  await runWithCleanup(() => fn(ws), () => {
     ws.cleanup();
-  }
+  });
 }
 
 export async function withOpenFd(
@@ -58,11 +130,12 @@ export async function withOpenFd(
   fn: (fd: number) => Promise<void>,
 ): Promise<void> {
   const fd = openSync(path, "r");
-  try {
-    await fn(fd);
-  } finally {
-    closeSync(fd);
-  }
+  await runWithCleanup(
+    () => fn(fd),
+    () => {
+      closeSync(fd);
+    },
+  );
 }
 
 export async function withTempServer(
@@ -75,9 +148,5 @@ export async function withTempServer(
   fn: (server: Awaited<ReturnType<typeof startServer>>) => Promise<void>,
 ): Promise<void> {
   const server = await startServer(opts);
-  try {
-    await fn(server);
-  } finally {
-    await server.stop();
-  }
+  await runWithCleanup(() => fn(server), () => server.stop());
 }

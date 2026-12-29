@@ -1,4 +1,5 @@
 import type { IngestEvent } from "./contract.js";
+import { tryParseJson } from "./outcome.js";
 
 export type IngestResponse = {
   status: number;
@@ -21,11 +22,7 @@ export async function ingestEvent(
     body: JSON.stringify(event),
   });
   const bodyText = await res.text();
-  let json: unknown = null;
-  try {
-    json = JSON.parse(bodyText) as unknown;
-  } catch {
-    json = null;
-  }
+  const parsed = tryParseJson(bodyText);
+  const json: unknown = parsed.ok ? parsed.value : null;
   return { status: res.status, bodyText, json };
 }

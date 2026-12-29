@@ -4,17 +4,18 @@ import { verifyAudit } from "./cli.js";
 import type { AuditEntryView, AuditVerifyFail, AuditVerifyOk } from "./contract.js";
 import { deriveAuditKey } from "./crypto-probe.js";
 import { dbPath } from "./disk.js";
+import { runWithCleanupSync } from "./lifecycle.js";
+import { tryParseJson } from "./outcome.js";
 import { openSqlCipher, type SqlDb } from "./sqlcipher.js";
 
 export type AuditVerifyParsed = AuditVerifyOk | AuditVerifyFail;
 
 export function parseAuditVerifyOutput(stdout: string): AuditVerifyParsed {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout.trim());
-  } catch {
+  const decoded = tryParseJson(stdout.trim());
+  if (!decoded.ok) {
     throw new Error(`verify-audit did not return JSON: ${stdout}`);
   }
+  const parsed: unknown = decoded.value;
   if (typeof parsed !== "object" || parsed === null) {
     throw new Error(`verify-audit JSON not an object: ${stdout}`);
   }
@@ -108,7 +109,7 @@ export function mutateAuditViaFile(
   const key = deriveAuditKey(master);
   const file = dbPath(opts.dataDir, "audit");
   const db = openSqlCipher(file, key);
-  try {
+  runWithCleanupSync(() => {
     dropAuditTriggers(db);
 
     const rows = db
@@ -155,9 +156,9 @@ export function mutateAuditViaFile(
       }
       db.prepare("INSERT OR REPLACE INTO audit_meta(k, v) VALUES ('tip', ?)").run(tip);
     }
-  } finally {
+  }, () => {
     db.close();
-  }
+  });
 }
 
 export function countDecisions(

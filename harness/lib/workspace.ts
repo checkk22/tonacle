@@ -26,11 +26,7 @@ export function createWorkspace(): HarnessWorkspace {
     masterKeyFile,
     readyFile,
     cleanup: () => {
-      try {
-        rmSync(root, { recursive: true, force: true });
-      } catch {
-        // best-effort
-      }
+      rmSync(root, { recursive: true, force: true });
     },
   };
 }

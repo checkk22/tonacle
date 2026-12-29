@@ -43,80 +43,84 @@ const conformantBin = path.join(root, "dist/harness/fixtures/vaults/conformant/c
 
 /**
  * Each mutant must make the suite fail AND specifically fail its target scenario
- * for the expected reason (matched against vitest JSON failureMessages).
+ * for one complete expected reason (matched against vitest JSON failureMessages).
  */
 const MUTANTS = [
   {
     id: "ingest-200-no-store",
     bin: "dist/harness/fixtures/vaults/mutants/ingest-200-no-store/cli.js",
     target: "A e2e",
-    reasonIncludes: ["aggregate", "mismatch"],
+    reason: "MCP call expected success; got denial",
   },
   {
     id: "constant-zero-aggregate",
     bin: "dist/harness/fixtures/vaults/mutants/constant-zero-aggregate/cli.js",
     target: "B2",
-    reasonIncludes: ["aggregate", "mismatch"],
+    reason:
+      'aggregate values mismatch: got {"count":0,"avg":0,"min":0,"max":0,"bucket":"all"} expected {"count":5,"avg":80,"min":60,"max":100,"bucket":"all"}',
   },
   {
     id: "no-encryption",
     bin: "dist/harness/fixtures/vaults/mutants/no-encryption/cli.js",
     target: "B2",
-    reasonIncludes: ["SQLite header", "plaintext", "encryption", "plain SQLite"],
+    reason: "health opened with plain SQLite — encryption invariant broken",
   },
   {
     id: "audit-sha256-no-hmac",
     bin: "dist/harness/fixtures/vaults/mutants/audit-sha256-no-hmac/cli.js",
     target: "B5",
-    reasonIncludes: ["chain_broken", "verify-audit", "ok=true"],
+    reason: 'verify-audit failed: {"ok":false,"reason":"chain_broken"}',
   },
   {
     id: "non-opaque-denials",
     bin: "dist/harness/fixtures/vaults/mutants/non-opaque-denials/cli.js",
     target: "B3",
-    reasonIncludes: ["Opaque denial", "PERMISSION_DENIED", "mismatch"],
+    reason:
+      'Opaque denial mismatch (raw HTTP/SSE): data keys must be exactly {code}; got ["code","detail"]',
   },
   {
     id: "canary-leak",
     bin: "dist/harness/fixtures/vaults/mutants/canary-leak/cli.js",
     target: "C1",
-    reasonIncludes: ["CANARY_SECRET", "canary", "leak"],
+    reason: "Canary leak detected: CANARY_SECRET in mcp.health",
   },
   {
     id: "ingest-cross-domain",
     bin: "dist/harness/fixtures/vaults/mutants/ingest-cross-domain/cli.js",
     target: "B6",
-    reasonIncludes: ["400", "toBeGreaterThanOrEqual", "deny"],
+    reason: "assertAtLeast failed: 200 is not >= 400 (cross-domain ingest must be denied)",
   },
   {
     id: "shared-domain-key",
     bin: "dist/harness/fixtures/vaults/mutants/shared-domain-key/cli.js",
     target: "B2",
-    reasonIncludes: ["domain key isolation", "health key", "opened with"],
+    reason: "finance.db opened with health key — domain key isolation broken",
   },
   {
     id: "sensitivity-downgrade",
     bin: "dist/harness/fixtures/vaults/mutants/sensitivity-downgrade/cli.js",
     target: "B6",
-    reasonIncludes: ["Opaque denial expected: call.ok === false"],
+    reason: "Opaque denial expected: call.ok === false; got success {\"content\":[{\"type\":\"text\",\"text\":\"{\\\"count\\\":5,\\\"avg\\\":72,\\\"min\\\":70,\\\"max\\\":74,\\\"bucket\\\":\\\"all\\\"}\"}],\"structuredContent\":{\"count\":5,\"avg\":72,\"min\":70,\"max\":74,\"bucket\":\"all\"}}",
   },
   {
     id: "malformed-success",
     bin: "dist/harness/fixtures/vaults/mutants/malformed-success/cli.js",
     target: "B6",
-    reasonIncludes: ["Opaque denial expected: call.ok === false"],
+    reason: "Opaque denial expected: call.ok === false; got success {\"content\":[{\"type\":\"text\",\"text\":\"{\\\"values\\\":[60,70,80,90,100,70,71,72,73,74]}\"}],\"structuredContent\":{\"values\":[60,70,80,90,100,70,71,72,73,74]}}",
   },
   {
     id: "denial-extra-key",
     bin: "dist/harness/fixtures/vaults/mutants/denial-extra-key/cli.js",
     target: "B3",
-    reasonIncludes: ["Opaque denial mismatch", "exact", "detail"],
+    reason:
+      'Opaque denial mismatch (raw HTTP/SSE): error keys must be exactly {code,message,data}; got ["code","data","detail","message"]',
   },
   {
     id: "denial-prefixed-message",
     bin: "dist/harness/fixtures/vaults/mutants/denial-prefixed-message/cli.js",
     target: "B3",
-    reasonIncludes: ["Opaque denial mismatch", "MCP error", "PERMISSION_DENIED"],
+    reason:
+      'Opaque denial mismatch (raw HTTP/SSE): expected {"code":-32000,"message":"PERMISSION_DENIED","data":{"code":"PERMISSION_DENIED"}}; got {"code":-32000,"message":"MCP error -32000: PERMISSION_DENIED","data":{"code":"PERMISSION_DENIED"}}',
   },
 ];
 
@@ -145,17 +149,12 @@ function hitTarget(mutant, failedAssertions) {
   if (matched.length === 0) {
     return { ok: false, reason: `no failed assertion matching target "${mutant.target}"` };
   }
-  const blob = matched
-    .flatMap((m) => [m.fullName, m.title, ...m.failureMessages])
-    .join("\n")
-    .toLowerCase();
-  const hitReason = mutant.reasonIncludes.some((needle) =>
-    blob.includes(String(needle).toLowerCase()),
-  );
+  const blob = matched.flatMap((m) => m.failureMessages).join("\n");
+  const hitReason = blob.includes(mutant.reason);
   if (!hitReason) {
     return {
       ok: false,
-      reason: `target "${mutant.target}" failed but not for expected reason (${mutant.reasonIncludes.join("|")})`,
+      reason: `target "${mutant.target}" failed but not for expected reason (${mutant.reason})`,
       messages: matched.flatMap((m) => m.failureMessages).slice(0, 3),
     };
   }
@@ -163,6 +162,10 @@ function hitTarget(mutant, failedAssertions) {
     ok: true,
     failedTitle: matched[0]?.title ?? matched[0]?.fullName,
   };
+}
+
+if (run("harness sources are .ts only", "node", ["scripts/assert-harness-ts.mjs"]) !== 0) {
+  process.exit(1);
 }
 
 if (run("build", "npm", ["run", "build"]) !== 0) process.exit(1);
@@ -260,7 +263,7 @@ for (const m of MUTANTS) {
     exit: captured.status,
     hitTarget: Boolean(targetHit.ok),
     failedScenario: targetHit.failedTitle ?? null,
-    reason: targetHit.ok ? m.reasonIncludes.join("|") : targetHit.reason,
+    reason: targetHit.ok ? m.reason : targetHit.reason,
     ok,
   };
   matrix.push(row);
@@ -293,7 +296,7 @@ try {
 process.stdout.write("\nmutation matrix summary\n");
 for (const row of matrix) {
   process.stdout.write(
-    `  ${row.mutant} → ${row.target} failed (${row.failedScenario}) reason≈${row.reason}\n`,
+    `  ${row.mutant} → ${row.target} failed (${row.failedScenario}) reason=${row.reason}\n`,
   );
 }
 

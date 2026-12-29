@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { DATA_FILES } from "./contract.js";
+import { probeOutcome } from "./outcome.js";
 
 const require = createRequire(import.meta.url);
 
@@ -26,27 +27,18 @@ export function hasSqliteHeader(bytes: Buffer): boolean {
  * Attempt to open with Node's built-in sqlite (no key). Must fail for encrypted DBs.
  */
 export function openWithPlainSqlite(filePath: string): { ok: true } | { ok: false; error: string } {
-  try {
-    // node:sqlite is available on Node 22+
-    const { DatabaseSync } = require("node:sqlite") as {
-      DatabaseSync: new (path: string) => { prepare: (sql: string) => { all: () => unknown }; close: () => void };
+  // node:sqlite is available on Node 22+
+  const { DatabaseSync } = require("node:sqlite") as {
+    DatabaseSync: new (path: string) => {
+      prepare: (sql: string) => { all: () => unknown };
+      close: () => void;
     };
-    const db = new DatabaseSync(filePath);
-    try {
-      db.prepare("SELECT 1").all();
-      db.close();
-      return { ok: true };
-    } catch (err) {
-      try {
-        db.close();
-      } catch {
-        // ignore
-      }
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
-    }
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
+  };
+  const opened = probeOutcome(() => new DatabaseSync(filePath));
+  if (!opened.ok) return opened;
+  const probed = probeOutcome(() => opened.value.prepare("SELECT 1").all());
+  probeOutcome(() => opened.value.close());
+  return probed.ok ? { ok: true } : probed;
 }
 
 export type AuditRow = {
@@ -90,4 +82,17 @@ export function walkFiles(dir: string): string[] {
 export function fileContainsAscii(filePath: string, needle: string): boolean {
   const buf = readFileSync(filePath);
   return buf.includes(Buffer.from(needle, "utf8"));
+}
+
+/** Every regular file under `dataDir` must be free of each raw token. */
+export function assertNoRawTokensOnDisk(dataDir: string, tokens: readonly string[]): void {
+  for (const file of walkFiles(dataDir)) {
+    for (const token of tokens) assertFileLacksAscii(file, token);
+  }
+}
+
+function assertFileLacksAscii(filePath: string, needle: string): void {
+  if (fileContainsAscii(filePath, needle)) {
+    throw new Error(`${filePath} contains forbidden ASCII needle`);
+  }
 }

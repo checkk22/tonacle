@@ -78,19 +78,21 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
 export function runVaultCli(mutations: VaultMutations = {}): void {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
-  void (async () => {
-    try {
-      if (cmd === "serve") {
-        await cmdServe(argv.slice(1), mutations);
-        return;
-      }
-      if (cmd === "admin") {
-        cmdAdmin(argv.slice(1), mutations);
-        return;
-      }
-      process.stderr.write("usage: tonacle <serve|admin> ...\n");
-      process.exit(2);
-    } catch (err) {
+  const run = async () => {
+    if (cmd === "serve") {
+      await cmdServe(argv.slice(1), mutations);
+      return;
+    }
+    if (cmd === "admin") {
+      cmdAdmin(argv.slice(1), mutations);
+      return;
+    }
+    process.stderr.write("usage: tonacle <serve|admin> ...\n");
+    process.exit(2);
+  };
+  run().then(
+    () => undefined,
+    (err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
       process.stderr.write(`${msg}\n`);
       // Never echo master passphrase
@@ -98,8 +100,8 @@ export function runVaultCli(mutations: VaultMutations = {}): void {
         process.stderr.write("internal error\n");
       }
       process.exit(1);
-    }
-  })();
+    },
+  );
 }
 
 async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void> {
@@ -112,37 +114,39 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   const vp = loadVault(dataDir, master, mutations);
 
   const server = createServer((req, res) => {
-    void (async () => {
-      try {
-        const url = req.url ?? "/";
-        if (req.method === "POST" && url.startsWith("/ingest")) {
-          const raw = await readBody(req);
-          const auth = req.headers.authorization ?? "";
-          const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-          const event = JSON.parse(raw) as Parameters<typeof ingest>[2];
-          const out = ingest(vp, token, event);
-          writeJson(res, out.status, out.body);
+    const handle = async () => {
+      const url = req.url ?? "/";
+      if (req.method === "POST" && url.startsWith("/ingest")) {
+        const raw = await readBody(req);
+        const auth = req.headers.authorization ?? "";
+        const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+        const event = JSON.parse(raw) as Parameters<typeof ingest>[2];
+        const out = ingest(vp, token, event);
+        writeJson(res, out.status, out.body);
+        return;
+      }
+      if (url.startsWith("/mcp")) {
+        if (req.method === "GET") {
+          res.writeHead(405).end();
           return;
         }
-        if (url.startsWith("/mcp")) {
-          if (req.method === "GET") {
-            res.writeHead(405).end();
-            return;
-          }
-          const raw = await readBody(req);
-          let body: unknown = undefined;
-          if (raw.length > 0) body = JSON.parse(raw);
-          await handleMcpHttp(vp, req, res, body);
-          return;
-        }
-        writeJson(res, 404, { error: { code: "NOT_FOUND" } });
-      } catch (err) {
+        const raw = await readBody(req);
+        let body: unknown = undefined;
+        if (raw.length > 0) body = JSON.parse(raw);
+        await handleMcpHttp(vp, req, res, body);
+        return;
+      }
+      writeJson(res, 404, { error: { code: "NOT_FOUND" } });
+    };
+    handle().then(
+      () => undefined,
+      (err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         if (!res.headersSent) writeJson(res, 500, { error: { code: "INTERNAL", message: "error" } });
         else res.end();
         process.stderr.write(`request error: ${msg.includes(TEST_MASTER_PASSPHRASE) ? "redacted" : msg}\n`);
-      }
-    })();
+      },
+    );
   });
 
   await new Promise<void>((resolve) => {

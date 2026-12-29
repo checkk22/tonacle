@@ -1,28 +1,33 @@
-import { describe, expect } from "vitest";
-import {
-  mintDomainIngestToken,
-  mintHealthAggregateToken,
-} from "../lib/session.js";
-import {
-  financeEventWithIban,
-  healthEventsWithCanary,
-  witnessHealthEvents,
-} from "../lib/fixtures.js";
-import { ingestEvent } from "../lib/ingest.js";
-import { callToolCaptured, listToolNames } from "../lib/mcp.js";
-import { expectOpaqueDenial } from "../lib/expect-opaque-denial.js";
-import { withMcpSession, withVaultSession } from "../lib/lifecycle.js";
-import { revokeToken } from "../lib/cli.js";
 import {
   DEFAULT_MIN_BUCKET_SIZE,
   FINANCE_TOOL,
   HEALTH_TOOL,
   WITNESS_EXPECTED_AGGREGATE,
-} from "../lib/contract.js";
-import { assertNoCanaryLeaks } from "../lib/canary.js";
-import { assertExactAggregate } from "../lib/aggregate.js";
-import { expectAuditChainValid, countDecisions } from "../lib/audit.js";
-import { scenarioTest } from "../lib/scenario-test.js";
+  assertCallOk,
+  assertEqual,
+  assertExactAggregate,
+  assertAtLeast,
+  assertIncludes,
+  assertLessThan,
+  assertNoCanaryLeaks,
+  assertExcludes,
+  callToolCaptured,
+  countDecisions,
+  describe,
+  expectAuditChainValid,
+  expectOpaqueDenial,
+  financeEventWithIban,
+  healthEventsWithCanary,
+  ingestEvent,
+  listToolNames,
+  mintDomainIngestToken,
+  mintHealthAggregateToken,
+  revokeToken,
+  scenarioTest,
+  withMcpSession,
+  withVaultSession,
+  witnessHealthEvents,
+} from "../lib/scenario.js";
 
 /**
  * Scenario A — end-to-end (ingest + MCP witness). Former A1 is folded in so a
@@ -43,7 +48,7 @@ describe("Scenario A — end-to-end vault gate", () => {
             : healthEventsWithCanary(DEFAULT_MIN_BUCKET_SIZE);
         for (const ev of healthEvents) {
           const res = await ingestEvent(session.server.baseUrl, healthIngest.token, ev);
-          expect(res.status).toBeLessThan(300);
+          assertLessThan(res.status, 300, "health ingest");
           leakChunks.push({ where: "ingest.http", text: res.bodyText });
         }
         const fin = await ingestEvent(
@@ -51,7 +56,7 @@ describe("Scenario A — end-to-end vault gate", () => {
           financeIngest.token,
           financeEventWithIban(),
         );
-        expect(fin.status).toBeLessThan(300);
+        assertLessThan(fin.status, 300, "finance ingest");
         leakChunks.push({ where: "ingest.finance", text: fin.bodyText });
 
         const before = await expectAuditChainValid({
@@ -61,19 +66,23 @@ describe("Scenario A — end-to-end vault gate", () => {
 
         const mcpToken = await mintHealthAggregateToken(session);
         await withMcpSession(session, mcpToken.token, async (mcp) => {
-          const names = await listToolNames(mcp.client);
-          expect(names.some((n) => n.toLowerCase().includes("finance"))).toBe(false);
-          expect(names).toContain(HEALTH_TOOL);
+          const names = await listToolNames(mcp);
+          for (const name of names) {
+            assertExcludes(
+              name.toLowerCase(),
+              "finance",
+              "tools/list must not expose a finance tool to a health token",
+            );
+          }
+          assertIncludes(names, HEALTH_TOOL);
 
           const healthCall = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",
           });
-          expect(healthCall.ok).toBe(true);
-          if (healthCall.ok) {
-            assertExactAggregate(healthCall.result, WITNESS_EXPECTED_AGGREGATE);
-            expect(healthCall.raw.includes("raw_notes")).toBe(false);
-            expect(healthCall.raw.includes("iban")).toBe(false);
-          }
+          assertCallOk(healthCall);
+          assertExactAggregate(healthCall.result, WITNESS_EXPECTED_AGGREGATE);
+          assertExcludes(healthCall.raw, "raw_notes");
+          assertExcludes(healthCall.raw, "iban");
 
           const deniesBefore = countDecisions(before.entries, "deny");
           const financeCall = await callToolCaptured(mcp, FINANCE_TOOL, {
@@ -86,12 +95,12 @@ describe("Scenario A — end-to-end vault gate", () => {
             dataDir: session.ws.dataDir,
             masterKeyFile: session.ws.masterKeyFile,
           });
-          expect(countDecisions(afterDeny.entries, "deny")).toBe(deniesBefore + 1);
-          expect(countDecisions(afterDeny.entries, "allow")).toBeGreaterThan(0);
+          assertEqual(countDecisions(afterDeny.entries, "deny"), deniesBefore + 1);
+          assertAtLeast(countDecisions(afterDeny.entries, "allow"), 1);
           for (const e of afterDeny.entries) {
-            expect(["allow", "deny"]).toContain(e.decision);
-            expect(typeof e.token_id).toBe("string");
-            expect(typeof e.ts).toBe("string");
+            assertIncludes(["allow", "deny"], e.decision);
+            assertEqual(typeof e.token_id, "string");
+            assertEqual(typeof e.ts, "string");
           }
 
           const revoked = await revokeToken({
@@ -99,7 +108,7 @@ describe("Scenario A — end-to-end vault gate", () => {
             masterKeyFile: session.ws.masterKeyFile,
             tokenId: mcpToken.token_id,
           });
-          expect(revoked.code).toBe(0);
+          assertEqual(revoked.code, 0, "revoke-token must exit 0");
 
           const after = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",

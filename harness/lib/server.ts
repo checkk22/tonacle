@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync, watchFile, unwatchFile, existsSync } from "node:fs";
 import { tonacleCommand } from "./bin.js";
+import { tryParseJson } from "./outcome.js";
 
 export type RunningServer = {
   baseUrl: string;
@@ -131,15 +132,16 @@ async function waitForReadyFile(
 
     const tryRead = () => {
       if (!existsSync(readyFile)) return;
-      try {
-        const raw = readFileSync(readyFile, "utf8");
-        const parsed = JSON.parse(raw) as { port: number; baseUrl: string };
-        if (typeof parsed.port === "number" && typeof parsed.baseUrl === "string") {
-          cleanup();
-          resolve(parsed);
-        }
-      } catch {
+      const raw = readFileSync(readyFile, "utf8");
+      const decoded = tryParseJson(raw);
+      if (!decoded.ok || typeof decoded.value !== "object" || decoded.value === null) {
         // partial write
+        return;
+      }
+      const parsed = decoded.value as { port?: unknown; baseUrl?: unknown };
+      if (typeof parsed.port === "number" && typeof parsed.baseUrl === "string") {
+        cleanup();
+        resolve({ port: parsed.port, baseUrl: parsed.baseUrl });
       }
     };
 
