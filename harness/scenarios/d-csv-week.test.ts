@@ -1,213 +1,136 @@
 import {
+  CANARY_SECRET,
   HEALTH_TOOL,
   IMPORT_AUDIT_TOKEN_ID,
-  assertAtLeast,
   assertCallOk,
   assertEqual,
+  assertExactAggregate,
   assertExactWeekSeries,
-  assertExcludes,
-  assertNotEqual,
+  assertImportCounts,
+  assertImportRejected,
+  assertNoCsvLeak,
   callToolCaptured,
-  currentWeekHeartRateRows,
+  csvLines,
+  currentWeekCsvLines,
   describe,
   expectAuditChainValid,
   expectOpaqueDenial,
-  importCsv,
+  importHealthCsv,
   mintHealthAggregateToken,
+  mintWeekToken,
   scenarioTest,
   withMcpSession,
   withVaultSession,
-  writeCsvFile,
-  writeMetricCsv,
 } from "../lib/scenario.js";
 
-const CSV_SOURCE = "csv-watch";
-const CSV_CANARY = "CSV_CELL_CANARY_9f3a7c21";
+const ARGS = { metric: "heart_rate" };
+const BAD_VALUE = "value must be a finite number";
+const CONFLICT = "conflicting value for an existing point";
 
-const WEEK_45_ROWS = [
-  { occurred_at: "2024-11-04T08:00:00Z", metric: "heart_rate", value: 62 },
-  { occurred_at: "2024-11-04T12:00:00Z", metric: "heart_rate", value: 68 },
-  { occurred_at: "2024-11-05T08:00:00Z", metric: "heart_rate", value: 70 },
-  { occurred_at: "2024-11-06T08:00:00Z", metric: "heart_rate", value: 72 },
-  { occurred_at: "2024-11-07T08:00:00Z", metric: "heart_rate", value: 74 },
-];
-
-const WEEK_46_ROWS = [
-  { occurred_at: "2024-11-11T08:00:00Z", metric: "heart_rate", value: 80 },
-  { occurred_at: "2024-11-11T14:00:00Z", metric: "heart_rate", value: 82 },
-  { occurred_at: "2024-11-12T08:00:00Z", metric: "heart_rate", value: 84 },
-  { occurred_at: "2024-11-13T08:00:00Z", metric: "heart_rate", value: 86 },
-  { occurred_at: "2024-11-14T08:00:00Z", metric: "heart_rate", value: 88 },
-];
-
-const EXPECTED_WEEKS = [
-  { count: 5, avg: 69.2, bucket: "2024-W45" },
-  { count: 5, avg: 84, bucket: "2024-W46" },
+// 2024-W45 starts Monday 2024-11-04. W46 is listed first to prove ordering.
+const W45 = csvLines("2024-11-04T08:00:00Z", [60, 70, 80, 90, 100]);
+const W46 = csvLines("2024-11-11T08:00:00Z", [100, 100, 110, 120, 120]);
+const W47 = csvLines("2024-11-18T08:00:00Z", [50, 50, 50, 50, 50]);
+const EXPECTED = [
+  { count: 5, avg: 80, bucket: "2024-W45" },
+  { count: 5, avg: 110, bucket: "2024-W46" },
 ];
 
 describe("Scenario D — CSV import and week aggregates", () => {
-  scenarioTest(
-    "D csv import while serving, week series, skip/conflict, current week, opaque extras, audit",
-    async () => {
-      await withVaultSession(async (session) => {
-        const csvPath = writeMetricCsv(
-          session.ws.root,
-          [...WEEK_45_ROWS, ...WEEK_46_ROWS],
-          "heart-rate-weeks.csv",
-        );
+  scenarioTest("D1 import while serving, week series, idempotence, atomic rejection", async () => {
+    await withVaultSession(async (session) => {
+      const week = await mintWeekToken(session);
+      await withMcpSession(session, week.token, async (mcp) => {
+        expectOpaqueDenial(await callToolCaptured(mcp, HEALTH_TOOL, ARGS));
 
-        const imported = await importCsv({
-          dataDir: session.ws.dataDir,
-          masterKeyFile: session.ws.masterKeyFile,
-          domain: "health",
-          source: CSV_SOURCE,
-          sensitivity: "secret",
-          file: csvPath,
-        });
-        assertEqual(imported.code, 0, "import-csv while serve is running");
-        const first = JSON.parse(imported.stdout);
-        assertEqual(first.imported, 10);
-        assertEqual(first.skipped, 0);
+        assertImportCounts(await importHealthCsv(session, [...W46, ...W45]), 10, 0);
+        const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
+        assertCallOk(call);
+        assertExactWeekSeries(call.result, EXPECTED);
 
-        const weekTok = await mintHealthAggregateToken(session, {
-          granularity: "week",
-        });
-        await withMcpSession(session, weekTok.token, async (mcp) => {
-          const call = await callToolCaptured(mcp, HEALTH_TOOL, {
-            metric: "heart_rate",
-          });
-          assertCallOk(call);
-          assertExactWeekSeries(call.result, EXPECTED_WEEKS);
-
-          const extraPeriod = await callToolCaptured(mcp, HEALTH_TOOL, {
-            metric: "heart_rate",
-            period: "week",
-          });
-          expectOpaqueDenial(extraPeriod);
-
-          const extraGranularity = await callToolCaptured(mcp, HEALTH_TOOL, {
-            metric: "heart_rate",
-            granularity: "week",
-          });
-          expectOpaqueDenial(extraGranularity);
-
-          const extraSince = await callToolCaptured(mcp, HEALTH_TOOL, {
-            metric: "heart_rate",
-            since: "2024-01-01T00:00:00Z",
-          });
-          expectOpaqueDenial(extraSince);
-        });
-
-        const again = await importCsv({
-          dataDir: session.ws.dataDir,
-          masterKeyFile: session.ws.masterKeyFile,
-          domain: "health",
-          source: CSV_SOURCE,
-          sensitivity: "secret",
-          file: csvPath,
-        });
-        assertEqual(again.code, 0, "re-import same file");
-        const second = JSON.parse(again.stdout);
-        assertEqual(second.imported, 0);
-        assertEqual(second.skipped, 10);
-
-        const badPath = writeCsvFile(
-          session.ws.root,
-          `occurred_at,metric,value\n2024-11-04T08:00:00Z,heart_rate,${CSV_CANARY}\n`,
-          "bad-canary.csv",
-        );
-        const bad = await importCsv({
-          dataDir: session.ws.dataDir,
-          masterKeyFile: session.ws.masterKeyFile,
-          domain: "health",
-          source: CSV_SOURCE,
-          sensitivity: "secret",
-          file: badPath,
-        });
-        assertNotEqual(bad.code, 0, "invalid CSV must fail");
-        assertExcludes(bad.stdout, CSV_CANARY);
-        assertExcludes(bad.stderr, CSV_CANARY);
-
-        const conflictPath = writeMetricCsv(
-          session.ws.root,
-          [
-            {
-              occurred_at: "2024-11-04T08:00:00Z",
-              metric: "heart_rate",
-              value: 99,
-            },
-          ],
-          "conflict.csv",
-        );
-        const conflict = await importCsv({
-          dataDir: session.ws.dataDir,
-          masterKeyFile: session.ws.masterKeyFile,
-          domain: "health",
-          source: CSV_SOURCE,
-          sensitivity: "secret",
-          file: conflictPath,
-        });
-        assertNotEqual(conflict.code, 0, "conflicting value must fail");
-        assertExcludes(conflict.stdout, "99");
-        assertExcludes(conflict.stderr, "99");
-
-        const currentPath = writeMetricCsv(
-          session.ws.root,
-          currentWeekHeartRateRows(5),
-          "current-week.csv",
-        );
-        const currentImp = await importCsv({
-          dataDir: session.ws.dataDir,
-          masterKeyFile: session.ws.masterKeyFile,
-          domain: "health",
-          source: CSV_SOURCE,
-          sensitivity: "secret",
-          file: currentPath,
-        });
-        assertEqual(currentImp.code, 0, "current-week import");
-
-        const underPath = writeMetricCsv(
-          session.ws.root,
-          [
-            { occurred_at: "2024-11-18T08:00:00Z", metric: "heart_rate", value: 71 },
-            { occurred_at: "2024-11-19T08:00:00Z", metric: "heart_rate", value: 73 },
-            { occurred_at: "2024-11-20T08:00:00Z", metric: "heart_rate", value: 75 },
-          ],
-          "under-threshold.csv",
-        );
-        const underImp = await importCsv({
-          dataDir: session.ws.dataDir,
-          masterKeyFile: session.ws.masterKeyFile,
-          domain: "health",
-          source: CSV_SOURCE,
-          sensitivity: "secret",
-          file: underPath,
-        });
-        assertEqual(underImp.code, 0, "under-threshold week import");
-
-        await withMcpSession(session, weekTok.token, async (mcp) => {
-          const call = await callToolCaptured(mcp, HEALTH_TOOL, {
-            metric: "heart_rate",
-          });
-          assertCallOk(call);
-          assertExactWeekSeries(call.result, EXPECTED_WEEKS);
-        });
-
-        const audit = await expectAuditChainValid({
-          dataDir: session.ws.dataDir,
-          masterKeyFile: session.ws.masterKeyFile,
-        });
-        let importAllows = 0;
-        for (const entry of audit.entries) {
-          if (
-            entry.token_id === IMPORT_AUDIT_TOKEN_ID &&
-            entry.decision === "allow"
-          ) {
-            importAllows += 1;
-          }
+        for (const extra of [
+          { period: "2024-W45" },
+          { since: "2024-11-01T00:00:00Z" },
+          { granularity: "all" },
+        ]) {
+          expectOpaqueDenial(await callToolCaptured(mcp, HEALTH_TOOL, { ...ARGS, ...extra }));
         }
-        assertAtLeast(importAllows, 1, "audit must record admin:import-csv allow");
+
+        assertImportCounts(await importHealthCsv(session, [...W45, ...W46]), 0, 10);
+        // Same instant written with another offset.
+        assertImportCounts(
+          await importHealthCsv(session, ["2024-11-04T09:00:00+01:00,heart_rate,60"]),
+          0,
+          1,
+        );
+
+        // A full new week precedes each bad row: a partial write would show up.
+        const reject = async (bad: string, reason: string) =>
+          assertImportRejected(await importHealthCsv(session, [...W47, bad]), 7, reason);
+        await reject(`2024-11-19T08:00:00Z,heart_rate,${CANARY_SECRET}`, BAD_VALUE);
+        await reject("2024-11-19T08:00:00Z,heart_rate,1e999", BAD_VALUE);
+        await reject("2024-11-19T08:00:00,heart_rate,1", "occurred_at must be ISO-8601 with timezone");
+        await reject("2024-11-19T08:00:00Z,heart_rate,1,public", "expected 3 columns");
+        await reject("2024-11-04T08:00:00Z,heart_rate,98765", CONFLICT);
+
+        const after = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
+        assertCallOk(after);
+        assertExactWeekSeries(after.result, EXPECTED);
+
+        // Overlap: the rejected rows were never stored.
+        assertImportCounts(await importHealthCsv(session, [...W46, ...W47]), 5, 5);
+        const overlap = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
+        assertCallOk(overlap);
+        assertExactWeekSeries(overlap.result, [...EXPECTED, { count: 5, avg: 50, bucket: "2024-W47" }]);
       });
-    },
-  );
+
+      const total = await mintHealthAggregateToken(session);
+      await withMcpSession(session, total.token, async (mcp) => {
+        const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
+        assertCallOk(call);
+        assertExactAggregate(call.result, { count: 15, avg: 80, bucket: "all" });
+      });
+
+      const audit = await expectAuditChainValid({
+        dataDir: session.ws.dataDir,
+        masterKeyFile: session.ws.masterKeyFile,
+      });
+      const decisions = audit.entries
+        .filter((e) => e.token_id === IMPORT_AUDIT_TOKEN_ID)
+        .map((e) => e.decision)
+        .join(",");
+      assertEqual(decisions, "allow,allow,allow,deny,deny,deny,deny,deny,allow", "import audit");
+      assertNoCsvLeak(session, JSON.stringify(audit.entries), [CANARY_SECRET, "98765", "2024-11-04"]);
+    });
+  });
+
+  scenarioTest("D2 open and undersized weeks are omitted; sensitivity then stride per week", async () => {
+    await withVaultSession(async (session) => {
+      const week = await mintWeekToken(session, { max_sensitivity: "secret" });
+      const capped = await mintWeekToken(session, { max_sensitivity: "internal" });
+      const coarse = await mintWeekToken(session, { min_bucket_size: 6 });
+
+      // Current week, a future week, and 4 visible + 1 hidden point in W46.
+      assertImportCounts(await importHealthCsv(session, currentWeekCsvLines([1, 2, 3, 4, 5])), 5, 0);
+      assertImportCounts(await importHealthCsv(session, csvLines("2999-01-04T08:00:00Z", [1, 2, 3, 4, 5])), 5, 0);
+      assertImportCounts(await importHealthCsv(session, W46.slice(0, 4)), 4, 0);
+      assertImportCounts(await importHealthCsv(session, W46.slice(4), "top_secret"), 1, 0);
+
+      await withMcpSession(session, week.token, async (mcp) => {
+        expectOpaqueDenial(await callToolCaptured(mcp, HEALTH_TOOL, ARGS));
+
+        // Imported as public: raised to the health floor. The backdated 6th point waits for a full stride.
+        const six = [...W45, ...csvLines("2024-11-04T07:00:00Z", [500])];
+        assertImportCounts(await importHealthCsv(session, six, "public"), 6, 0);
+        const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
+        assertCallOk(call);
+        assertExactWeekSeries(call.result, EXPECTED.slice(0, 1));
+      });
+      for (const token of [capped.token, coarse.token]) {
+        await withMcpSession(session, token, async (mcp) => {
+          expectOpaqueDenial(await callToolCaptured(mcp, HEALTH_TOOL, ARGS));
+        });
+      }
+    });
+  });
 });

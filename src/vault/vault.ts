@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
+  type AggregatePayload,
   DEFAULT_MIN_BUCKET_SIZE,
   isoWeekUtc,
   MAX_WEEK_BUCKETS,
   publishedPointCount,
-  type AggregatePayload,
 } from "../contracts/aggregate.js";
 import type { AuditDecision } from "../contracts/audit.js";
-import { CLOSED_DOMAINS, DATA_FILES, type Domain } from "../contracts/domain.js";
+import { CLOSED_DOMAINS, DATA_FILES } from "../contracts/domain.js";
 import { CONTROL_DB_FILE } from "../contracts/keys.js";
 import { AggregatePayloadSchema } from "../contracts/policy.js";
 import type {
@@ -27,8 +27,8 @@ import {
   SENSITIVITY_LEVELS,
   SENSITIVITY_RANK,
   SensitivitySchema,
-  type Sensitivity,
 } from "../contracts/sensitivity.js";
+import { normalizeInstant } from "../contracts/time.js";
 import { newRequestId } from "../contracts/tokens.js";
 import { openDomainStore } from "../storage/domains.js";
 import { applyAuditMigration, applyControlMigration } from "../storage/migrate.js";
@@ -38,6 +38,7 @@ import {
   CsvImportError,
   IMPORT_AUDIT_TOKEN_ID,
   parseMetricCsv,
+  readCsvFile,
 } from "./csv-import.js";
 import { keyProvider } from "./keys.js";
 import { createTokenService, isBoundToRequest } from "./tokens.js";
@@ -61,48 +62,34 @@ export const freshRequestId = () => Object.freeze(newRequestId<string>(randomUUI
 
 export type Vault = ReturnType<typeof openVault>;
 
-export type ImportCsvResult = {
-  readonly imported: number;
-  readonly skipped: number;
-};
-
-function avgOf(values: readonly number[]): number {
-  return values.reduce((a, b) => a + b, 0) / values.length;
-}
-
-function weekBuckets(
+/** One stride-limited aggregate per closed ISO week; points arrive filtered, in insertion order. */
+function weekSeries(
   points: readonly { value: number; ts: string }[],
   floor: number,
   now: Date,
 ): AggregatePayload[] | null {
   const current = isoWeekUtc(now);
-  const byWeek = new Map<string, number[]>();
-  for (const point of points) {
-    const ms = Date.parse(point.ts);
-    if (Number.isNaN(ms)) continue;
-    const week = isoWeekUtc(new Date(ms));
-    if (!(week < current)) continue;
-    const list = byWeek.get(week);
-    if (list) list.push(point.value);
-    else byWeek.set(week, [point.value]);
+  const weeks = new Map<string, number[]>();
+  for (const { value, ts } of points) {
+    const instant = normalizeInstant(ts);
+    if (instant === undefined) continue;
+    const week = isoWeekUtc(new Date(instant));
+    if (week >= current) continue;
+    const values = weeks.get(week);
+    if (values) values.push(value);
+    else weeks.set(week, [value]);
   }
-  const labels = [...byWeek.keys()].sort();
-  const published: AggregatePayload[] = [];
-  for (const bucket of labels) {
-    const values = byWeek.get(bucket)!;
-    const n = publishedPointCount(values.length, floor);
-    if (!(n > 0)) continue;
-    const prefix = values.slice(0, n);
-    const payload = AggregatePayloadSchema.safeParse({
-      count: prefix.length,
-      avg: avgOf(prefix),
-      bucket,
-    });
-    if (!payload.success) continue;
-    published.push(payload.data);
+  const series: AggregatePayload[] = [];
+  for (const bucket of [...weeks.keys()].sort()) {
+    const values = weeks.get(bucket) ?? [];
+    const count = publishedPointCount(values.length, floor);
+    if (!(count > 0)) continue;
+    const avg = values.slice(0, count).reduce((a, b) => a + b, 0) / count;
+    const parsed = AggregatePayloadSchema.safeParse({ count, avg, bucket });
+    if (!parsed.success) return null;
+    series.push(parsed.data);
   }
-  if (published.length === 0) return null;
-  return published.slice(-MAX_WEEK_BUCKETS);
+  return series.length > 0 ? series.slice(-MAX_WEEK_BUCKETS) : null;
 }
 
 export function openVault(dataDir: string, master: Uint8Array) {
@@ -143,23 +130,8 @@ export function openVault(dataDir: string, master: Uint8Array) {
         return { ok: false };
       }
       const effective = applySensitivityFloor(domain, rec.kind, input.sensitivity.value);
-      const db = store.handle(domain);
-      const existing = store.findLiveMetricValue(
-        db,
-        source,
-        rec.fields.metric,
-        rec.occurred_at,
-      );
-      if (existing !== undefined) {
-        if (existing !== rec.fields.value) {
-          await record("deny", token.token_id);
-          return { ok: false };
-        }
-        await record("allow", token.token_id);
-        return { ok: true, record_id: rec.id, effective_sensitivity: effective };
-      }
       await record("allow", token.token_id);
-      await store.insertRecord(db, {
+      await store.insertRecord(await store.open(domain), {
         ...rec,
         sensitivity: effective.value,
       });
@@ -183,13 +155,10 @@ export function openVault(dataDir: string, master: Uint8Array) {
       const cap = SENSITIVITY_RANK[policy.max_sensitivity];
       const allowed = SENSITIVITY_LEVELS.filter((s) => SENSITIVITY_RANK[s] <= cap);
       const floor = Math.max(DEFAULT_MIN_BUCKET_SIZE, policy.min_bucket_size, min_bucket_size);
-      const granularity = policy.granularity;
-
-      if (granularity === "week") {
-        const points = store.listLiveMetricPoints(db, metric, allowed);
-        return weekBuckets(points, floor, new Date());
+      if (policy.granularity === "week") {
+        return weekSeries(store.listMetricPoints(db, metric, allowed), floor, new Date());
       }
-
+      if (policy.granularity !== "all") return null;
       const visible = store.metricStats(db, metric, allowed).count;
       // Publish only full strides of the common grid (anti-differentiation).
       const published = publishedPointCount(visible, floor);
@@ -256,51 +225,35 @@ export function openVault(dataDir: string, master: Uint8Array) {
     return true;
   }
 
-  async function importCsv(opts: {
-    domain: string;
-    source: string;
-    sensitivity: string;
-    file: string;
-  }): Promise<ImportCsvResult> {
-    if (!(CLOSED_DOMAINS as readonly string[]).includes(opts.domain)) {
-      throw new CsvImportError("invalid domain");
-    }
-    const domain = opts.domain as Domain;
-    const sens = SensitivitySchema.safeParse(opts.sensitivity);
-    if (!sens.success) throw new CsvImportError("invalid sensitivity");
-    if (opts.source.length === 0) throw new CsvImportError("invalid source");
-
-    let text: string;
+  /** Local admin import. The audit row is durable before the batch commits. */
+  function importCsv(opts: { domain: string; source: string; sensitivity: string; file: string }) {
+    const log = (decision: AuditDecision) => {
+      audit.appendNow({ decision, token_id: IMPORT_AUDIT_TOKEN_ID, ts: new Date().toISOString() });
+    };
     try {
-      text = readFileSync(opts.file, "utf8");
-    } catch {
-      throw new CsvImportError("cannot read file");
-    }
-
-    const rows = parseMetricCsv(text);
-    const sensitivity = applySensitivityFloor(domain, "metric", sens.data as Sensitivity);
-    const created_at = new Date().toISOString();
-    let result: ImportCsvResult;
-    try {
-      result = store.importMetricBatch(
+      const domain = CLOSED_DOMAINS.find((d) => d === opts.domain);
+      if (!domain) throw new CsvImportError("invalid --domain");
+      const requested = SensitivitySchema.safeParse(opts.sensitivity);
+      if (!requested.success) throw new CsvImportError("invalid --sensitivity");
+      const sensitivity = applySensitivityFloor(domain, "metric", requested.data).value;
+      const rows = parseMetricCsv(readCsvFile(opts.file));
+      return store.importRecords(
         store.handle(domain),
-        opts.source,
-        sensitivity.value,
-        rows.map((row) => ({
+        rows.map(({ occurred_at, metric, value }) => ({
+          kind: "metric",
           id: randomUUID(),
-          occurred_at: row.occurred_at,
-          metric: row.metric,
-          value: row.value,
-          created_at,
-          line: row.line,
+          sensitivity,
+          source: opts.source,
+          occurred_at,
+          fields: { metric, value, ts: occurred_at },
         })),
+        (i) => new CsvImportError(`line ${rows[i]?.line}: conflicting value for an existing point`),
+        () => log("allow"),
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "import failed";
-      throw new CsvImportError(msg.startsWith("line ") ? msg : "import failed");
+      log("deny");
+      throw err instanceof CsvImportError ? err : new CsvImportError("import failed");
     }
-    await record("allow", IMPORT_AUDIT_TOKEN_ID);
-    return result;
   }
 
   return {

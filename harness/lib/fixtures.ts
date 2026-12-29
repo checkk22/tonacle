@@ -10,12 +10,6 @@ import {
   type McpTokenPolicy,
 } from "./contract.js";
 
-export type MetricCsvRow = {
-  occurred_at: string;
-  metric: string;
-  value: number;
-};
-
 export function writePolicyFile(
   dir: string,
   policy: McpTokenPolicy,
@@ -146,51 +140,4 @@ export function sensitivityDowngradeEvents(
     metrics: { heart_rate: 70 + i },
     raw_notes: "should stay secret-classified",
   }));
-}
-
-/** Write a raw CSV body under `dir`. Returns the absolute path. */
-export function writeCsvFile(
-  dir: string,
-  contents: string,
-  name = "metrics.csv",
-): string {
-  const p = path.join(dir, name);
-  writeFileSync(p, contents, { mode: 0o600 });
-  return p;
-}
-
-/**
- * Write `occurred_at,metric,value` rows (exact header) under `dir`.
- * Returns the absolute path.
- */
-export function writeMetricCsv(
-  dir: string,
-  rows: readonly MetricCsvRow[],
-  name = "metrics.csv",
-): string {
-  const lines = ["occurred_at,metric,value"];
-  for (const row of rows) {
-    lines.push(`${row.occurred_at},${row.metric},${row.value}`);
-  }
-  return writeCsvFile(dir, `${lines.join("\n")}\n`, name);
-}
-
-/**
- * Heart-rate rows stamped in the current UTC ISO week (open week).
- * Scenarios cannot call `Date`; this helper lives outside the closed surface.
- */
-export function currentWeekHeartRateRows(
-  count: number,
-  base = 90,
-): MetricCsvRow[] {
-  const now = Date.now();
-  const rows: MetricCsvRow[] = [];
-  for (let i = 0; i < count; i += 1) {
-    rows.push({
-      occurred_at: new Date(now - i * 1_000).toISOString(),
-      metric: "heart_rate",
-      value: base + i,
-    });
-  }
-  return rows;
 }

@@ -19,7 +19,6 @@ export function openSqlCipher(
   });
   db.pragma(`cipher='${CRYPTO.cipher}'`);
   db.pragma(sqlcipherKeyPragma(key));
-  db.pragma("busy_timeout = 5000");
   return db;
 }
 

@@ -2,7 +2,7 @@ import path from "node:path";
 import { CLOSED_DOMAINS, DATA_FILES, type Domain } from "../contracts/domain.js";
 import type { DomainDb } from "../contracts/domain-db.js";
 import type { DomainStoragePort } from "../contracts/ports.js";
-import { DomainRecordSchema } from "../contracts/records.js";
+import { DomainRecordSchema, type DomainRecord } from "../contracts/records.js";
 import {
   applySensitivityFloor,
   SENSITIVITY_FLOOR,
@@ -10,7 +10,7 @@ import {
 } from "../contracts/sensitivity.js";
 import { openDomainDb } from "./domain-db.js";
 import { applyDomainMigration } from "./migrate.js";
-import { openSqlCipher, type MetricStats, type SealedSqlCipherDb } from "./sqlcipher.js";
+import { openSqlCipher, type ImportCounts, type ImportEntry, type MetricStats, type SealedSqlCipherDb } from "./sqlcipher.js";
 
 export type AnyDomainDb = { [D in Domain]: DomainDb<D> }[Domain];
 
@@ -22,30 +22,17 @@ export type DomainStore = DomainStoragePort<Domain> & {
     allowed: readonly Sensitivity[],
     limit?: number,
   ): MetricStats;
-  findLiveMetricValue(
-    db: AnyDomainDb,
-    source: string,
-    metric: string,
-    occurredAt: string,
-  ): number | undefined;
-  listLiveMetricPoints(
+  listMetricPoints(
     db: AnyDomainDb,
     metric: string,
     allowed: readonly Sensitivity[],
   ): { value: number; ts: string }[];
-  importMetricBatch(
+  importRecords(
     db: AnyDomainDb,
-    source: string,
-    sensitivity: Sensitivity,
-    rows: readonly {
-      id: string;
-      occurred_at: string;
-      metric: string;
-      value: number;
-      created_at: string;
-      line: number;
-    }[],
-  ): { imported: number; skipped: number };
+    records: readonly DomainRecord[],
+    onConflict: (index: number) => Error,
+    beforeCommit: () => void,
+  ): ImportCounts;
   close(): void;
 };
 
@@ -77,6 +64,20 @@ export function openDomainStore(
     return found;
   };
 
+  const toEntry = (db: { domain: Domain }, input: DomainRecord): ImportEntry => {
+    const { fields, ...record } = DomainRecordSchema.parse(input);
+    return {
+      row: {
+        ...record,
+        sensitivity: applySensitivityFloor(db.domain, record.kind, record.sensitivity).value,
+        payload_json: JSON.stringify(fields),
+        created_at: new Date().toISOString(),
+        tombstoned_at: null,
+      },
+      point: { metric: fields.metric, value: fields.value, ts: fields.ts },
+    };
+  };
+
   return {
     handle,
     async open(domain) {
@@ -84,36 +85,24 @@ export function openDomainStore(
     },
     async insertRecord(db, input) {
       const conn = connection(db);
-      const { fields, ...record } = DomainRecordSchema.parse(input);
-      conn.insertMetricRecord(
-        {
-          ...record,
-          sensitivity: applySensitivityFloor(db.domain, record.kind, record.sensitivity).value,
-          payload_json: JSON.stringify(fields),
-          created_at: new Date().toISOString(),
-          tombstoned_at: null,
-        },
-        { metric: fields.metric, value: fields.value, ts: fields.ts },
+      const { row, point } = toEntry(db, input);
+      conn.insertMetricRecord(row, point);
+    },
+    importRecords(db, records, onConflict, beforeCommit) {
+      return connection(db).importMetricRecords(
+        records.map((r) => toEntry(db, r)),
+        onConflict,
+        beforeCommit,
       );
+    },
+    listMetricPoints(db, metric, allowed) {
+      return connection(db).listMetricPoints(metric, allowed);
     },
     async tombstone(db, marker) {
       connection(db).tombstoneRecord(marker);
     },
     metricStats(db, metric, allowed, limit) {
       return connection(db).metricStats(metric, allowed, limit);
-    },
-    findLiveMetricValue(db, source, metric, occurredAt) {
-      return connection(db).findLiveMetricValue(source, metric, occurredAt);
-    },
-    listLiveMetricPoints(db, metric, allowed) {
-      return connection(db).listLiveMetricPoints(metric, allowed);
-    },
-    importMetricBatch(db, source, sensitivity, rows) {
-      return connection(db).importMetricBatch(
-        source,
-        applySensitivityFloor(db.domain, "metric", sensitivity).value,
-        rows,
-      );
     },
     close() {
       for (const conn of connections.values()) conn.close();

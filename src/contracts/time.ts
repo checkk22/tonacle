@@ -16,3 +16,17 @@ export const iso8601ExpiresAt = z
   .refine((value) => !Number.isNaN(Date.parse(value)), {
     message: "expires_at must be a valid datetime",
   });
+
+/**
+ * Strict ISO-8601 instant with timezone → canonical UTC (`…sssZ`), or undefined.
+ * Rejects impossible calendar dates and precision finer than a millisecond.
+ */
+export function normalizeInstant(value: string): string | undefined {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,3})?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!m) return undefined;
+  const local = Date.parse(`${m[1]}Z`);
+  // Date.parse rolls 02-30 and 24:00 over; a round trip catches that.
+  if (Number.isNaN(local) || new Date(local).toISOString().slice(0, 19) !== m[1]) return undefined;
+  const utc = new Date(Date.parse(value)).toISOString();
+  return /^\d{4}-/.test(utc) ? utc : undefined;
+}

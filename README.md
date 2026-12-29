@@ -4,8 +4,8 @@
 
 Coffre de données personnelles souverain et local-first (AGPL-3.0-only).
 
-- **Tranche 1** : binaire `tonacle` (`serve` / `admin`), ingestion HTTP et import CSV de métriques, passerelle MCP Streamable HTTP en lecture agrégée (`all` | `week`), jetons hachés dans `control.db`, audit chaîné HMAC, révocation.
-- Harnais boîte noire + matrice de mutants.
+- **Tranche 1** : binaire `tonacle` (`serve` / `admin`), ingestion HTTP et import CSV de métriques, passerelle MCP Streamable HTTP en lecture agrégée (globale ou hebdomadaire), jetons hachés dans `control.db`, audit chaîné HMAC, révocation.
+- Harnais boîte noire (11 scénarios) + matrice de mutants.
 
 ```bash
 npm ci
@@ -27,19 +27,16 @@ node dist/src/cli.js serve "${V[@]}" --http-port 8787 &
 PID=$!
 URL=http://127.0.0.1:8787; sleep 1
 
-# Ingestion de cinq mesures (horodatages distincts — unicité source/metric/occurred_at)
+# Ingestion de cinq mesures
 INGEST=$(tonacle admin mint-ingest-token "${V[@]}" --domain health --source montre | jq -r .token)
-i=0
 for hr in 60 70 80 90 100; do
   curl -s "$URL/ingest" -H "Authorization: Bearer $INGEST" -H 'Content-Type: application/json' \
-    -d "{\"domain\":\"health\",\"source\":\"montre\",\"sensitivity\":\"secret\",\"occurred_at\":\"2026-01-01T00:00:0${i}Z\",\"metrics\":{\"heart_rate\":$hr}}"; echo
-  i=$((i+1))
+    -d "{\"domain\":\"health\",\"source\":\"montre\",\"sensitivity\":\"secret\",\"occurred_at\":\"2026-01-01T00:00:00Z\",\"metrics\":{\"heart_rate\":$hr}}"; echo
 done
 
 # Jeton MCP valable une heure (max_sensitivity et granularity sont obligatoires)
 jq -n '{domains:["health"],kinds:["metric"],allowed_fields:["value"],mode:"aggregate_only",
-        min_bucket_size:5,max_sensitivity:"secret",granularity:"all",
-        expires_at:(now+3600|todate)}' > "$D/policy.json"
+        min_bucket_size:5,max_sensitivity:"secret",granularity:"all",expires_at:(now+3600|todate)}' > "$D/policy.json"
 MCP=$(tonacle admin mint-mcp-token "${V[@]}" --policy-file "$D/policy.json")
 
 # Lecture agrégée (count / avg / bucket — pas de min/max)
@@ -51,17 +48,6 @@ mcp() {
 mcp health_aggregate; echo
 mcp finance_aggregate; echo   # refus opaque
 
-# Import CSV (pendant que serve tourne) puis lecture par semaines ISO UTC closes
-tonacle admin import-csv "${V[@]}" --domain health --source montre \
-  --sensitivity secret --file examples/heart-rate-weeks.csv
-jq -n '{domains:["health"],kinds:["metric"],allowed_fields:["value"],mode:"aggregate_only",
-        min_bucket_size:5,max_sensitivity:"secret",granularity:"week",
-        expires_at:(now+3600|todate)}' > "$D/policy-week.json"
-WEEK=$(tonacle admin mint-mcp-token "${V[@]}" --policy-file "$D/policy-week.json")
-curl -s "$URL/mcp" -H "Authorization: Bearer $(jq -r .token <<<"$WEEK")" \
-  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"health_aggregate","arguments":{"metric":"heart_rate"}}}'; echo
-
 # Révocation puis vérification de l'audit
 tonacle admin revoke-token "${V[@]}" --token-id "$(jq -r .token_id <<<"$MCP")"
 mcp health_aggregate; echo   # refus opaque
@@ -71,16 +57,44 @@ kill "$PID"
 
 La clé maître se transmet par `--master-key-file` (mode `0600`), `--master-key-fd` ou `--master-key-stdin`. Les jetons d'ingestion expirent après 30 jours, sauf si `--expires-at` est fourni.
 
-Exemple CSV : `examples/heart-rate-weeks.csv` (colonnes strictes `occurred_at,metric,value` ; domaine / source / sensibilité hors fichier).
+## Importer un CSV et suivre une tendance
+
+`examples/heart-rate-weeks.csv` contient des mesures fictives sur quatre semaines. Reprenez la fonction `tonacle` et les variables `D` et `V` ci-dessus.
+
+```bash
+node dist/src/cli.js serve "${V[@]}" --http-port 8787 &
+PID=$!; sleep 1
+
+# L'import fonctionne pendant que serve tourne ; le relancer n'ajoute rien.
+IMPORT=(admin import-csv "${V[@]}" --domain health --source export-montre
+        --sensitivity secret --file examples/heart-rate-weeks.csv)
+tonacle "${IMPORT[@]}"   # {"imported":17,"skipped":0}
+tonacle "${IMPORT[@]}"   # {"imported":0,"skipped":17}
+
+jq -n '{domains:["health"],kinds:["metric"],allowed_fields:["value"],mode:"aggregate_only",
+        min_bucket_size:5,max_sensitivity:"secret",granularity:"week",
+        expires_at:(now+3600|todate)}' > "$D/week.json"
+MCP=$(tonacle admin mint-mcp-token "${V[@]}" --policy-file "$D/week.json")
+mcp health_aggregate | jq -c '.result.structuredContent.buckets[]'
+# {"count":5,"avg":69.2,"bucket":"2024-W45"}
+# {"count":5,"avg":84,"bucket":"2024-W46"}
+# {"count":5,"avg":80,"bucket":"2024-W47"}   (2024-W48, avec 2 points, est omise)
+kill "$PID"
+```
+
+Le fichier commence par l'en-tête exact `occurred_at,metric,value`, sans guillemets. L'horodatage est au format ISO-8601 avec fuseau, précis au plus à la milliseconde. Le nom de métrique compte au plus 64 caractères parmi `A-Z a-z 0-9 _ . : -`. Un fichier est limité à 1 Mio et 10 000 lignes. Le domaine, la source et la sensibilité viennent des options, et le plancher de sensibilité s'applique.
+
+Une seule ligne invalide annule tout l'import. Un point déjà importé avec la même clé `(source, metric, occurred_at)` et la même valeur est ignoré ; une valeur différente fait échouer l'import. Cette unicité ne concerne que les points importés : `/ingest` reste en ajout seul, donc une mesure reçue par les deux voies compte deux fois. Chaque tentative est inscrite dans l'audit sous l'identifiant `admin:import-csv`.
 
 ## Limites des agrégats
 
-L'agrégat `all` porte sur les premiers points visibles, dans leur ordre d'insertion. Le palier vaut `min_bucket_size` arrondi au multiple de 5 supérieur, et la réponse ne change qu'à chaque palier complet. En mode `week`, les mêmes règles s'appliquent **par semaine ISO UTC close** (la semaine en cours n'est jamais publiée). Un même jeton ne voit jamais à la fois le total et les semaines.
+L'agrégat porte sur les premiers points visibles, dans leur ordre d'insertion. Le palier vaut `min_bucket_size` arrondi au multiple de 5 supérieur, et la réponse ne change qu'à chaque palier complet. La granularité est fixée dans la politique à l'émission du jeton. En mode `week`, ces règles s'appliquent à chaque semaine ISO en UTC. La réponse liste, dans l'ordre chronologique, au plus les 52 dernières semaines publiables ; la semaine en cours et les semaines sous le palier sont omises, et l'absence de toute semaine donne un refus opaque. Les points `/ingest` dont l'horodatage n'est pas un ISO-8601 strict avec fuseau sont exclus des semaines.
 
 Ces protections laissent plusieurs fuites possibles :
 
-- **Suppression d'enregistrements** : un enregistrement supprimé (tombstone) ou dont la sensibilité est relevée décale les points suivants. Comparer les réponses avant et après peut isoler un seul point. Avant d'exposer une suppression, figer les groupes d'agrégat à l'insertion.
-- **Recoupement entre plusieurs jetons** : deux jetons aux `max_sensitivity` différents voient des ensembles de points différents, dont l'écart peut être inférieur à 5. Même avec un plafond identique, un jeton à petit palier révèle des groupes plus fins. **Deux jetons de granularités différentes** (`all` et `week`) confiés au même agent permettent une soustraction entre le total et les semaines. Ne confiez pas plusieurs jetons à un même lecteur.
-- **Liste de métriques / période** : l'appelant choisit encore le nom de métrique ; la période n'est pas fixée autrement que par `granularity` à l'émission. Avant de vrais utilisateurs, borner les métriques et la fenêtre côté politique.
+- **Doublons ingérés par `/ingest`** : chaque envoi compte comme un point. Une même mesure ingérée cinq fois, par exemple lors d'un rejeu, suffit à remplir un palier et sa valeur devient la moyenne. Quelqu'un qui peut aussi ingérer des valeurs connues peut compléter un palier et en déduire le point manquant.
+- **Suppression d'enregistrements** : un enregistrement supprimé (tombstone) ou dont la sensibilité est relevée décale les points suivants. Comparer les réponses avant et après peut isoler un seul point.
+- **Recoupement entre plusieurs jetons** : deux jetons aux `max_sensitivity` différents voient des ensembles de points différents, dont l'écart peut être inférieur à 5. Même avec un plafond identique, un jeton à petit palier révèle des groupes plus fins que ceux d'un jeton à grand palier. Ne confiez pas plusieurs jetons à un même lecteur.
+- **Deux jetons de granularités différentes** : un jeton donné ne voit que le total ou que les semaines. Un agent qui détient un jeton `all` et un jeton `week` peut retrancher les semaines du total et retrouver le nombre et la moyenne des points restants (semaine en cours, semaines sous le seuil, reliquats de palier), parfois un seul point.
 
 Le binaire sous test est désigné par `TONACLE_BIN` (défaut : `dist/src/cli.js`). Voir `.cursor/skills/verify/SKILL.md` et `ARCHITECTURE.md`.

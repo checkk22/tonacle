@@ -60,16 +60,16 @@ flowchart TB
 
 ## On-disk layout
 
-- `health.db` / `finance.db` / `home.db` / `docs.db` — SQLCipher, HKDF per domain, `records` + `metric_points` + `tombstones` + `sensitivity_floor`; live uniqueness on `(source, metric, occurred_at)`
+- `health.db` / `finance.db` / `home.db` / `docs.db` — SQLCipher, HKDF per domain, `records` + `metric_points` + `tombstones` + `sensitivity_floor`; `import_keys` enforces `UNIQUE (source, metric, occurred_at)` for imported points
 - `audit.db` — append-only HMAC-SHA256 chain (key info `tonacle-audit-chain-hmac`)
 - `control.db` — hashed capability tokens only (HKDF info `tonacle-control`)
 - Storage returns only `SealedSqlCipherDb` (raw better-sqlite3 handle never escapes `src/storage`)
 
 ## Request flow
 
-- `POST /ingest`: the bearer token is verified, then each entry of `metrics` becomes one `metric` record. The optional `payload` is stored with `raw_notes`, which is never exposed. Duplicate `(source, metric, occurred_at)` with the same value is idempotent; a different value is denied.
-- `tonacle admin import-csv`: local CSV (`occurred_at,metric,value`); domain/source/sensitivity come from flags. Works while `serve` holds the DBs open. All-or-nothing; audited as `admin:import-csv`.
-- `POST /mcp`: stateless. Each request gets its own SDK server and a fresh token verification. `<domain>_aggregate` accepts only `{ "metric": string }`. Granularity (`all` | `week`) is fixed on the MCP policy at mint. The `allow` audit row is written before the result is returned; any failure becomes the opaque denial.
+- `POST /ingest`: the bearer token is verified, then each entry of `metrics` becomes one `metric` record. The optional `payload` is stored with `raw_notes`, which is never exposed.
+- `tonacle admin import-csv`: local CSV (`occurred_at,metric,value`); domain/source/sensitivity come from flags. Works while `serve` holds the DBs open. All-or-nothing; audited as `admin:import-csv` before commit.
+- `POST /mcp`: stateless. Each request gets its own SDK server and a fresh token verification. `<domain>_aggregate` accepts only `{ "metric": string }`. Granularity (`all` | `week`) is fixed on the MCP policy at mint. `week` returns a list of closed ISO UTC weeks in `content` (wrapped as `{ buckets }` in `structuredContent`). The `allow` audit row is written before the result is returned; any failure becomes the opaque denial.
 - Ingest tokens expire after 30 days unless `--expires-at` is given. A key file must have mode `0600`.
 
 ## Scope (T1)

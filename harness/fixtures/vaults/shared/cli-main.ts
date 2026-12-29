@@ -3,7 +3,6 @@ import { mkdirSync, readFileSync, writeFileSync, readSync } from "node:fs";
 import path from "node:path";
 import type { VaultMutations } from "./types.js";
 import {
-  importCsv,
   ingest,
   loadVault,
   mintIngest,
@@ -11,8 +10,9 @@ import {
   revoke,
   verifyAuditChain,
 } from "./ops.js";
+import { importCsv } from "./csv-week.js";
 import { handleMcpHttp } from "./mcp-http.js";
-import type { McpTokenPolicy } from "../../../lib/contract.js";
+import type { Domain, McpTokenPolicy } from "../../../lib/contract.js";
 import { TEST_MASTER_PASSPHRASE } from "../../../lib/contract.js";
 
 function flag(argv: string[], name: string): string | undefined {
@@ -206,14 +206,8 @@ function cmdAdmin(argv: string[], mutations: VaultMutations): void {
     process.exit(1);
   }
   if (sub === "import-csv") {
-    const domain = flag(rest, "--domain");
-    const source = flag(rest, "--source");
-    const sensitivity = flag(rest, "--sensitivity");
-    const file = flag(rest, "--file");
-    if (!domain || !source || !sensitivity || !file) {
-      throw new Error("--domain, --source, --sensitivity and --file required");
-    }
-    const result = importCsv(vp, { domain, source, sensitivity, file });
+    const arg = (name: string) => flag(rest, name) ?? "";
+    const result = importCsv(vp, arg("--domain") as Domain, arg("--source"), arg("--sensitivity"), arg("--file"));
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }

@@ -3,6 +3,7 @@ import {
   AUDIT_GENESIS,
   auditChainPayload,
   type AuditEntry,
+  type AuditEntryView,
   type AuditVerifyFail,
   type AuditVerifyOk,
 } from "../contracts/audit.js";
@@ -10,6 +11,8 @@ import type { AuditWriterPort } from "../contracts/ports.js";
 import type { SealedSqlCipherDb } from "../storage/sqlcipher.js";
 
 export type AuditLog = AuditWriterPort & {
+  /** Synchronous append, usable inside another database's transaction. */
+  appendNow(entry: AuditEntryView): AuditEntryView;
   verify(): AuditVerifyOk | AuditVerifyFail;
 };
 
@@ -25,8 +28,7 @@ export function openAuditLog(db: SealedSqlCipherDb, macKey: Uint8Array): AuditLo
   };
   db.initAuditTip(AUDIT_GENESIS);
 
-  return {
-    async append({ decision, token_id, ts }) {
+  const appendNow = ({ decision, token_id, ts }: AuditEntryView): AuditEntryView => {
       db.appendAuditEntry((head, tip) => {
         const prev_hmac = head?.hmac ?? AUDIT_GENESIS;
         // Refuse to extend a tampered chain: appending would overwrite the tip.
@@ -37,6 +39,12 @@ export function openAuditLog(db: SealedSqlCipherDb, macKey: Uint8Array): AuditLo
         return { ...entry, hmac: mac(entry) };
       });
       return { decision, token_id, ts };
+  };
+
+  return {
+    appendNow,
+    async append(entry) {
+      return appendNow(entry);
     },
     verify() {
       const { rows, tip } = db.readAuditSnapshot();

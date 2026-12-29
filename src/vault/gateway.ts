@@ -91,14 +91,10 @@ async function dispatch(
   }
   // Data leaves only after the allow decision is durably recorded.
   await log("allow");
-  // MCP SDK requires structuredContent to be an object (not a bare array).
-  // Week series: list in content text; structuredContent wraps `{ buckets }`.
-  const structuredContent = Array.isArray(payload)
-    ? { buckets: payload }
-    : payload;
   return {
     content: [{ type: "text", text: JSON.stringify(payload) }],
-    structuredContent,
+    // MCP requires an object here, so a week series is wrapped.
+    structuredContent: Array.isArray(payload) ? { buckets: payload } : payload,
   };
 }
 
