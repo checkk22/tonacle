@@ -41,6 +41,8 @@ export function loadVault(
 }
 
 export function mintMcp(vp: VaultPaths, policy: McpTokenPolicy): McpTokenRecord {
+  // McpPolicySchema requires at least one domain.
+  if (policy.domains.length === 0) throw new Error("invalid policy: empty domains");
   const { token, token_id } = newToken("mcp");
   const rec: McpTokenRecord = { kind: "mcp", token, token_id, policy, revoked: false };
   const meta = readMeta(vp);

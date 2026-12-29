@@ -15,3 +15,5 @@ Any operator-visible channel after ingest + MCP exercise.
 ## Gotchas
 
 Mint CLI stdout intentionally returns tokens — that channel is excluded; server/audit/error channels are not.
+
+Every raw MCP response body is scanned in full at the end of each vault session (`mcp.raw`). SSE bodies may contain only `event: message`, `data:` and empty lines.

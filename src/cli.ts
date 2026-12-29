@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import type { MasterKeySource } from "./contracts/keys.js";
+import { assertLoopback, startServer } from "./vault/http.js";
+import { keyProvider } from "./vault/keys.js";
+import { openVault, type Vault } from "./vault/vault.js";
+
+const USAGE =
+  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit>";
+
+const str = { type: "string" } as const;
+const bool = { type: "boolean" } as const;
+
+function parse(argv: string[]) {
+  if (argv.some((a) => a === "--master-key" || a.startsWith("--master-key="))) {
+    throw new Error("--master-key is forbidden; use a file, fd or stdin");
+  }
+  if (process.env["TONACLE_MASTER_KEY"] !== undefined || process.env["MASTER_KEY"] !== undefined) {
+    throw new Error("master key in the environment is forbidden");
+  }
+  try {
+    return parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        "data-dir": str,
+        "master-key-file": str,
+        "master-key-fd": str,
+        "master-key-stdin": bool,
+        "http-host": str,
+        "http-port": str,
+        "ready-file": str,
+        "policy-file": str,
+        domain: str,
+        source: str,
+        "expires-at": str,
+        "token-id": str,
+        json: bool,
+      },
+    });
+  } catch {
+    // parseArgs may echo user input, which could be a misplaced secret.
+    throw new Error(`invalid arguments\n${USAGE}`);
+  }
+}
+
+type Flags = ReturnType<typeof parse>["values"];
+
+function need(flags: Flags, name: keyof Flags): string {
+  const value = flags[name];
+  if (typeof value !== "string" || value === "") throw new Error(`--${name} is required`);
+  return value;
+}
+
+function integer(value: string, name: string, max: number): number {
+  if (!/^\d+$/.test(value) || Number(value) > max) throw new Error(`invalid --${name}`);
+  return Number(value);
+}
+
+function keySource(flags: Flags): MasterKeySource {
+  const sources: MasterKeySource[] = [];
+  const file = flags["master-key-file"];
+  const fd = flags["master-key-fd"];
+  if (file !== undefined) sources.push({ via: "file", path: file, mode: 0o600 });
+  if (fd !== undefined) sources.push({ via: "fd", fd: integer(fd, "master-key-fd", 65535) });
+  if (flags["master-key-stdin"]) sources.push({ via: "stdin" });
+  const [only] = sources;
+  if (!only || sources.length > 1) {
+    throw new Error("provide exactly one of --master-key-file, --master-key-fd, --master-key-stdin");
+  }
+  return only;
+}
+
+function readPolicy(file: string): unknown {
+  const text = readFileSync(file, "utf8");
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("policy file is not valid JSON");
+  }
+}
+
+const admin: Record<string, (vault: Vault, flags: Flags) => unknown> = {
+  "mint-mcp-token": (v, f) => v.tokens.mintMcp(readPolicy(need(f, "policy-file"))),
+  "mint-ingest-token": (v, f) =>
+    v.tokens.mintIngest(need(f, "domain"), need(f, "source"), f["expires-at"]),
+  "revoke-token": (v, f) => {
+    v.tokens.revoke(need(f, "token-id"));
+    return { ok: true };
+  },
+  "verify-audit": (v) => {
+    const result = v.audit.verify();
+    if (!result.ok) process.exitCode = 1;
+    return result;
+  },
+};
+
+async function main(argv: string[]): Promise<void> {
+  const { values: flags, positionals } = parse(argv);
+  const [command, sub, ...extra] = positionals;
+  const run = sub !== undefined && Object.hasOwn(admin, sub) ? admin[sub] : undefined;
+  const serving = command === "serve" && sub === undefined;
+  if (!serving && !(command === "admin" && run && extra.length === 0)) throw new Error(USAGE);
+
+  const dataDir = need(flags, "data-dir");
+  const source = keySource(flags);
+  const host = flags["http-host"] ?? "127.0.0.1";
+  assertLoopback(host);
+  const port = integer(flags["http-port"] ?? "0", "http-port", 65535);
+
+  const vault = openVault(dataDir, await keyProvider.resolveMasterKey(source));
+  if (!serving && run) {
+    try {
+      process.stdout.write(`${JSON.stringify(run(vault, flags))}\n`);
+    } finally {
+      vault.close();
+    }
+    return;
+  }
+
+  const server = await startServer(vault, host, port);
+  const ready = `${JSON.stringify({ port: server.port, baseUrl: server.baseUrl })}\n`;
+  const readyFile = flags["ready-file"];
+  if (readyFile) {
+    writeFileSync(`${readyFile}.tmp`, ready, { mode: 0o600 });
+    renameSync(`${readyFile}.tmp`, readyFile);
+  } else {
+    process.stdout.write(ready);
+  }
+  const stop = () => {
+    void server.close().then(() => vault.close());
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+}
+
+main(process.argv.slice(2)).catch((err: unknown) => {
+  process.stderr.write(`${err instanceof Error ? err.message : "error"}\n`);
+  process.exit(1);
+});

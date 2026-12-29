@@ -17,4 +17,4 @@ Operator starts `tonacle serve` with a data dir and `--master-key-file`, mints t
 
 ## Gotchas
 
-Stub refuses ingest/MCP; keep `test.fails` until the vault implements the contract.
+The server listens on loopback only and answers MCP calls with JSON.

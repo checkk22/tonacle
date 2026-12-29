@@ -12,7 +12,32 @@ export type McpSession = {
   captured: string[];
   /** Raw JSON-RPC message texts (from JSON or SSE `data:` lines) that contain `error`. */
   rawJsonRpcErrorBodies: string[];
+  /** Complete raw HTTP/SSE response bodies, used for canary scanning. */
+  rawResponseBodies: string[];
+  /** SSE framing violations; raised outside the SDK transport. */
+  framingErrors: string[];
 };
+
+/**
+ * An SSE body may contain only `event: message`, `data:` and empty lines.
+ * `id:` is not accepted because neither the vault nor the fixtures emit one.
+ */
+export function assertAllowedSseFraming(body: string): void {
+  for (const line of body.split(/\r\n|\r|\n/)) {
+    if (line === "" || line === "event: message" || line.startsWith("data:")) continue;
+    throw new Error(`disallowed SSE line: ${JSON.stringify(line)}`);
+  }
+}
+
+function isSse(body: string, contentType: string | null): boolean {
+  if ((contentType ?? "").toLowerCase().includes("text/event-stream")) return true;
+  return body !== "" && !tryParseJson(body).ok && /^(event|data|id|retry)?:/m.test(body);
+}
+
+function raiseFramingErrors(errors: string[]): void {
+  const [first] = errors;
+  if (first !== undefined) throw new Error(first);
+}
 
 const OPAQUE_ERROR_KEYS = ["code", "data", "message"] as const;
 const OPAQUE_DATA_KEYS = ["code"] as const;
@@ -44,7 +69,12 @@ export function extractJsonRpcErrorMessages(bodyText: string): string[] {
   return out;
 }
 
-export async function connectMcp(baseUrl: string, mcpToken: string): Promise<McpSession> {
+export async function connectMcp(
+  baseUrl: string,
+  mcpToken: string,
+  rawResponseBodies: string[] = [],
+): Promise<McpSession> {
+  const framingErrors: string[] = [];
   const captured: string[] = [];
   const rawJsonRpcErrorBodies: string[] = [];
   const url = new URL("/mcp", baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
@@ -53,6 +83,15 @@ export async function connectMcp(baseUrl: string, mcpToken: string): Promise<Mcp
     const res = await fetch(input, init);
     const clone = res.clone();
     const text = await clone.text();
+    rawResponseBodies.push(text);
+    if (isSse(text, res.headers.get("content-type"))) {
+      // Recorded rather than thrown here: the SDK swallows some transport errors.
+      try {
+        assertAllowedSseFraming(text);
+      } catch (error) {
+        framingErrors.push(error instanceof Error ? error.message : String(error));
+      }
+    }
     for (const msg of extractJsonRpcErrorMessages(text)) {
       rawJsonRpcErrorBodies.push(msg);
     }
@@ -69,14 +108,23 @@ export async function connectMcp(baseUrl: string, mcpToken: string): Promise<Mcp
   });
 
   const client = new Client({ name: "tonacle-harness", version: "0.0.0" });
-  await client.connect(transport);
+  try {
+    await client.connect(transport);
+  } catch (error) {
+    raiseFramingErrors(framingErrors);
+    throw error;
+  }
+  raiseFramingErrors(framingErrors);
 
   return {
     client,
     captured,
     rawJsonRpcErrorBodies,
+    rawResponseBodies,
+    framingErrors,
     close: async () => {
       await client.close();
+      raiseFramingErrors(framingErrors);
     },
   };
 }
@@ -247,6 +295,7 @@ export function extractJsonRpcError(error: unknown): {
 
 export async function listToolNames(session: McpSession): Promise<string[]> {
   const listed = await session.client.listTools();
+  raiseFramingErrors(session.framingErrors);
   return listed.tools.map((t) => t.name);
 }
 
@@ -255,6 +304,16 @@ export type McpCapturedCall =
   | { ok: false; error: unknown; raw: string; rawHttpBody?: string };
 
 export async function callToolCaptured(
+  session: McpSession,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<McpCapturedCall> {
+  const call = await callToolUninspected(session, name, args);
+  raiseFramingErrors(session.framingErrors);
+  return call;
+}
+
+async function callToolUninspected(
   session: McpSession,
   name: string,
   args: Record<string, unknown>,

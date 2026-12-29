@@ -4,6 +4,6 @@ Index of user-visible surfaces covered by the harness. Expand as vault slices la
 
 | Feature | File | Status |
 | --- | --- | --- |
-| End-to-end MCP gate | [e2e-mcp-gate.md](./e2e-mcp-gate.md) | harness red (`test.fails`) |
-| Merge-blocking invariants | [invariants.md](./invariants.md) | harness red (`test.fails`) |
-| Output canaries | [canaries.md](./canaries.md) | harness red (`test.fails`) |
+| End-to-end MCP gate | [e2e-mcp-gate.md](./e2e-mcp-gate.md) | passing (product binary) |
+| Merge-blocking invariants | [invariants.md](./invariants.md) | passing (product binary) |
+| Output canaries | [canaries.md](./canaries.md) | passing (product binary) |

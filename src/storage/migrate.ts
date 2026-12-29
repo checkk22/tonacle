@@ -1,10 +1,11 @@
 import type { SealedSqlCipherDb } from "./sqlcipher.js";
 import {
   auditMigrationSql,
+  controlMigrationSql,
   domainMigrationSql,
 } from "./migrations/load.js";
 
-export { auditMigrationSql, domainMigrationSql };
+export { auditMigrationSql, controlMigrationSql, domainMigrationSql };
 
 export function applyDomainMigration(db: SealedSqlCipherDb): void {
   db.applyTrustedMigration(domainMigrationSql());
@@ -12,6 +13,10 @@ export function applyDomainMigration(db: SealedSqlCipherDb): void {
 
 export function applyAuditMigration(db: SealedSqlCipherDb): void {
   db.applyTrustedMigration(auditMigrationSql());
+}
+
+export function applyControlMigration(db: SealedSqlCipherDb): void {
+  db.applyTrustedMigration(controlMigrationSql());
 }
 
 /** Columns the harness mutates/reads on audit.db (B5). */

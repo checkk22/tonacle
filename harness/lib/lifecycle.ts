@@ -8,6 +8,7 @@ import { WITNESS_EXPECTED_AGGREGATE } from "./contract.js";
 import { connectMcp, type McpSession } from "./mcp.js";
 import { startServer, type MasterKeyMode } from "./server.js";
 import {
+  assertRawMcpBodiesClean,
   bootVaultSession,
   openWitnessRead,
   type VaultSession,
@@ -64,23 +65,6 @@ export function runWithCleanupSync(body: () => void, cleanup: () => void): void 
 }
 
 /**
- * Re-throw after logging so `npm run verify` prints why each test.fails scenario
- * is still red. Vitest itself only shows a green check for expected failures.
- */
-export async function runLoggingFailure(
-  label: string,
-  fn: () => Promise<void>,
-): Promise<void> {
-  const result = await settle(fn);
-  if (!result.failed) return;
-  const err = result.error;
-  const msg = err instanceof Error ? err.message : String(err);
-  const short = msg.replace(/\s+/g, " ").trim().slice(0, 300);
-  console.info(`[échec attendu] ${label}: ${short}`);
-  throw err;
-}
-
-/**
  * Positive witness: ingest known heart_rate series, then read aggregate and
  * require exact count/avg/min/max. A constant-zero fake vault must fail.
  */
@@ -97,7 +81,11 @@ export async function withVaultSession(
   fn: (session: VaultSession) => Promise<void>,
 ): Promise<void> {
   const session = await bootVaultSession();
-  await runWithCleanup(() => fn(session), () => session.stop());
+  await runWithCleanup(async () => {
+    await fn(session);
+    // After the scenario's own assertions, scan every complete raw MCP body.
+    assertRawMcpBodiesClean(session);
+  }, () => session.stop());
 }
 
 export async function withMcpSession(
@@ -105,7 +93,7 @@ export async function withMcpSession(
   token: string,
   fn: (mcp: McpSession) => Promise<void>,
 ): Promise<void> {
-  const mcp = await connectMcp(session.server.baseUrl, token);
+  const mcp = await connectMcp(session.server.baseUrl, token, session.rawMcpBodies);
   await withOpenMcp(mcp, fn);
 }
 

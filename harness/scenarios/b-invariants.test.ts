@@ -129,30 +129,38 @@ describe("Scenario B — merge-blocking invariants", () => {
           "deny",
         );
 
-        // Empty domains: rejected by product zod; fixture still mints so B3
-        // proves opaque denial for a token without a valid policy.
+        // Empty domains: invalid under the product contract, refused at mint.
         const emptyPolicy = writePolicyFile(
           session.ws.root,
           emptyDomainsPolicy(),
           "empty-policy.json",
         );
-        const emptyTok = await mintMcpToken({
-          dataDir: session.ws.dataDir,
-          masterKeyFile: session.ws.masterKeyFile,
-          policyFile: emptyPolicy,
-        });
-        session.tokens.push(emptyTok.token);
+        const emptyMint = await runTonacle(
+          [
+            "admin",
+            "mint-mcp-token",
+            "--data-dir",
+            session.ws.dataDir,
+            "--master-key-file",
+            session.ws.masterKeyFile,
+            "--policy-file",
+            emptyPolicy,
+            "--json",
+          ],
+          { timeoutMs: 10_000 },
+        );
+        assertNotEqual(emptyMint.code, 0, "empty domains policy must be refused at mint");
 
         const cases: Array<{ token: string; tool: string; args: Record<string, unknown> }> =
           [];
 
+        const healthTok = await mintHealthAggregateToken(session);
+        // A token that was never issued keeps the "no valid policy" denial case.
         cases.push({
-          token: emptyTok.token,
+          token: "never-issued-token-0000000000000000",
           tool: HEALTH_TOOL,
           args: { metric: "heart_rate" },
         });
-
-        const healthTok = await mintHealthAggregateToken(session);
         cases.push({
           token: healthTok.token,
           tool: HEALTH_TOOL,

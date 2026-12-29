@@ -38,7 +38,7 @@ export function healthAggregatePolicy(
 
 /**
  * Intentionally invalid under product McpPolicySchema (domains nonempty).
- * B3 mints this and asserts opaque MCP denial.
+ * B3 asserts that minting it is refused.
  */
 export function emptyDomainsPolicy(): McpTokenPolicy {
   return healthAggregatePolicy({ domains: [] });

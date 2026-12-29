@@ -24,7 +24,6 @@
   },
   "include": [
     "harness/**/*.ts",
-    "stub/**/*.ts",
     "src/**/*.ts",
     "test/**/*.ts",
     "vitest.config.ts",

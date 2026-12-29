@@ -1,0 +1,98 @@
+import { once } from "node:events";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { denialReply, handleMcp, type GatewayReply } from "./gateway.js";
+import type { Vault } from "./vault.js";
+
+export const MAX_BODY_BYTES = 64 * 1024;
+
+const httpError = (status: number, code: string): GatewayReply => ({
+  status,
+  body: { error: { code } },
+});
+
+export function assertLoopback(host: string): void {
+  if (host !== "127.0.0.1" && host !== "::1") {
+    throw new Error("--http-host must be a loopback address (127.0.0.1 or ::1)");
+  }
+}
+
+async function readBody(req: IncomingMessage): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function send(res: ServerResponse, { status, body }: GatewayReply): void {
+  if (status === 413) res.setHeader("connection", "close");
+  if (status === 405) res.setHeader("allow", "POST");
+  if (body === undefined) {
+    res.writeHead(status).end();
+    return;
+  }
+  res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+}
+
+export async function startServer(vault: Vault, host: string, port: number) {
+  assertLoopback(host);
+  let authorities: string[] = [];
+
+  async function route(req: IncomingMessage): Promise<GatewayReply> {
+    const { host: authority, origin, authorization } = req.headers;
+    if (!authority || !authorities.includes(authority.toLowerCase())) {
+      return httpError(403, "FORBIDDEN");
+    }
+    if (origin !== undefined && !authorities.some((a) => origin === `http://${a}`)) {
+      return httpError(403, "FORBIDDEN");
+    }
+    if (req.url !== "/ingest" && req.url !== "/mcp") return httpError(404, "NOT_FOUND");
+    if (req.method !== "POST") return { status: 405, body: undefined };
+
+    const body = await readBody(req);
+    if (body === null) return httpError(413, "PAYLOAD_TOO_LARGE");
+    const token = /^Bearer +(\S+)$/i.exec(authorization ?? "")?.[1] ?? "";
+
+    if (req.url === "/ingest") {
+      return (await vault.ingestEvent(token, body))
+        ? { status: 200, body: { ok: true } }
+        : httpError(403, "PERMISSION_DENIED");
+    }
+    const headers = new Headers();
+    for (const name of ["accept", "content-type", "mcp-protocol-version"]) {
+      const value = req.headers[name];
+      if (typeof value === "string") headers.set(name, value);
+    }
+    return handleMcp(
+      vault,
+      token,
+      new Request(`http://${authority}/mcp`, { method: "POST", headers, body }),
+    );
+  }
+
+  const server = createServer({ requestTimeout: 10_000 }, (req, res) => {
+    route(req)
+      .catch(() => (req.url === "/mcp" ? denialReply(null) : httpError(500, "INTERNAL")))
+      .then((reply) => send(res, reply))
+      .catch(() => res.destroy());
+  });
+  server.listen(port, host);
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("bind failed");
+  const self = `${host === "::1" ? "[::1]" : host}:${address.port}`;
+  authorities = [self, `localhost:${address.port}`];
+
+  return {
+    port: address.port,
+    baseUrl: `http://${self}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
+}

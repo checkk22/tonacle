@@ -14,6 +14,8 @@ export type VaultSession = {
   ws: HarnessWorkspace;
   server: RunningServer;
   tokens: string[];
+  /** Every raw MCP response body received during this vault session. */
+  rawMcpBodies: string[];
   stop: () => Promise<void>;
   canaryCheck: (extraChunks?: Array<{ where: string; text: string }>) => void;
 };
@@ -26,10 +28,12 @@ export async function bootVaultSession(): Promise<VaultSession> {
     readyFile: ws.readyFile,
   });
   const tokens: string[] = [];
+  const rawMcpBodies: string[] = [];
   return {
     ws,
     server,
     tokens,
+    rawMcpBodies,
     stop: async () => {
       await server.stop();
       ws.cleanup();
@@ -42,10 +46,20 @@ export async function bootVaultSession(): Promise<VaultSession> {
           { where: "server.stdout", text: server.stdout },
           { where: "server.stderr", text: server.stderr },
           ...extraChunks,
+          ...rawMcpBodies.map((text) => ({ where: "mcp.raw", text })),
         ],
       });
     },
   };
+}
+
+export function assertRawMcpBodiesClean(
+  session: Pick<VaultSession, "tokens" | "rawMcpBodies">,
+): void {
+  assertNoCanaryLeaks({
+    tokens: session.tokens,
+    chunks: session.rawMcpBodies.map((text) => ({ where: "mcp.raw", text })),
+  });
 }
 
 export async function mintHealthAggregateToken(
@@ -91,7 +105,7 @@ export async function openWitnessRead(
   }
 
   const { token } = await mintHealthAggregateToken(session);
-  const mcp = await connectMcp(session.server.baseUrl, token);
+  const mcp = await connectMcp(session.server.baseUrl, token, session.rawMcpBodies);
   const tools = await mcp.client.listTools();
   const healthTool = tools.tools.find((t) => t.name === HEALTH_TOOL);
   if (!healthTool) {

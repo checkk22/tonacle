@@ -7,7 +7,6 @@
     "rootDir": "."
   },
   "include": [
-    "stub/**/*.ts",
     "harness/fixtures/**/*.ts",
     "harness/lib/**/*.ts",
     "src/**/*.ts"

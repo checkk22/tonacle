@@ -13,6 +13,19 @@ export function auditMigrationSql(): string {
   return readFileSync(path.join(here, "001_audit.sql"), "utf8");
 }
 
+export function controlMigrationSql(): string {
+  return readFileSync(path.join(here, "001_control.sql"), "utf8");
+}
+
+export function domainFloorMigrationSql(): string {
+  return readFileSync(path.join(here, "002_domain_floor.sql"), "utf8");
+}
+
 export function trustedMigrationSqlSet(): ReadonlySet<string> {
-  return new Set([domainMigrationSql(), auditMigrationSql()]);
+  return new Set([
+    domainMigrationSql(),
+    domainFloorMigrationSql(),
+    auditMigrationSql(),
+    controlMigrationSql(),
+  ]);
 }

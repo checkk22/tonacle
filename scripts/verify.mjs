@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * verify: typecheck + lint + harness against stub (expected fails) +
- * conformant fixture (expected pass) + mutation matrix (each mutant fails its target).
+ * verify: typecheck + lint + unit + harness against the product binary +
+ * conformant fixture + mutation matrix (each mutant fails its target).
  *
- * TONACLE_BIN is respected when set; otherwise defaults to the stub for the
- * expected-failure harness pass, and is overridden per mutation vault.
+ * TONACLE_BIN is respected when set; otherwise defaults to dist/src/cli.js.
+ * It is overridden per fixture vault.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -38,7 +38,7 @@ function runCapture(command, args, env = {}) {
   });
 }
 
-const stubBin = path.join(root, "dist/stub/cli.js");
+const productBin = path.join(root, "dist/src/cli.js");
 const conformantBin = path.join(root, "dist/harness/fixtures/vaults/conformant/cli.js");
 
 /**
@@ -170,8 +170,8 @@ if (run("harness sources are .ts only", "node", ["scripts/assert-harness-ts.mjs"
 
 if (run("build", "npm", ["run", "build"]) !== 0) process.exit(1);
 
-if (!existsSync(stubBin)) {
-  console.error(`missing ${stubBin}`);
+if (!existsSync(productBin)) {
+  console.error(`missing ${productBin}`);
   process.exit(1);
 }
 if (!existsSync(conformantBin)) {
@@ -185,30 +185,30 @@ if (run("unit tests (contracts, migrations, lint boundaries)", "npm", ["run", "t
   process.exit(1);
 }
 
-// 1) Stub / user TONACLE_BIN: scenarios must fail as expected (test.fails)
+// 1) Product binary / user TONACLE_BIN must pass
 const defaultBin = process.env.TONACLE_BIN
   ? path.isAbsolute(process.env.TONACLE_BIN)
     ? process.env.TONACLE_BIN
     : path.resolve(root, process.env.TONACLE_BIN)
-  : stubBin;
+  : productBin;
 
-const stubStatus = run(
-  `harness vs ${path.relative(root, defaultBin)} (expected failures via test.fails)`,
+const productStatus = run(
+  `harness vs ${path.relative(root, defaultBin)} (must pass)`,
   "npm",
   ["run", "harness"],
-  { TONACLE_BIN: defaultBin, TONACLE_EXPECT_PASS: "" },
+  { TONACLE_BIN: defaultBin },
 );
-if (stubStatus !== 0) {
-  console.error("harness expected-failure pass failed");
-  process.exit(stubStatus);
+if (productStatus !== 0) {
+  console.error("harness failed against the binary under test");
+  process.exit(productStatus);
 }
 
-// 2) Conformant fixture must pass with EXPECT_PASS
+// 2) Conformant fixture must pass
 const confStatus = run(
-  "harness vs conformant fixture (TONACLE_EXPECT_PASS=1)",
+  "harness vs conformant fixture",
   "npm",
   ["run", "harness"],
-  { TONACLE_BIN: conformantBin, TONACLE_EXPECT_PASS: "1" },
+  { TONACLE_BIN: conformantBin },
 );
 if (confStatus !== 0) {
   console.error("conformant vault failed the harness — fix fixture or scenarios");
@@ -243,7 +243,6 @@ for (const m of MUTANTS) {
     ],
     {
       TONACLE_BIN: bin,
-      TONACLE_EXPECT_PASS: "1",
     },
   );
   const suiteFailed = (captured.status ?? 1) !== 0;
@@ -287,7 +286,7 @@ try {
   mkdirSync(artifacts, { recursive: true });
   writeFileSync(
     path.join(artifacts, "mutation-matrix.json"),
-    `${JSON.stringify({ conformant: "PASS", mutants: matrix }, null, 2)}\n`,
+    `${JSON.stringify({ product: "PASS", conformant: "PASS", mutants: matrix }, null, 2)}\n`,
   );
 } catch {
   // optional
@@ -301,5 +300,5 @@ for (const row of matrix) {
 }
 
 process.stdout.write(
-  "\nverify OK: typecheck+lint+unit green; stub scenarios failed as expected; conformant passed; each mutant hit its target scenario for the expected reason.\n",
+  "\nverify OK: typecheck+lint+unit green; product scenarios passed; conformant passed; each mutant hit its target scenario for the expected reason.\n",
 );
