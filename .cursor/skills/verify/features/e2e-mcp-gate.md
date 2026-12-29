@@ -13,8 +13,4 @@ Operator starts `tonacle serve` with a data dir and `--master-key-file`, mints t
 
 ## Driving it with the harness
 
-`harness/scenarios/a-e2e.test.ts` — black-box only.
-
-## Gotchas
-
-Stub refuses ingest/MCP; keep `test.fails` until the vault implements the contract.
+`harness/scenarios/a-e2e.test.ts` — black-box only against `dist/src/cli.js`.
