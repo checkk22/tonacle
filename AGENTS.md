@@ -8,7 +8,7 @@ Do not declare a vault slice done without the full output of `npm run verify`. S
 
 Product binary: `dist/src/cli.js` (`tonacle serve` / `tonacle admin`). Implements the ports in `src/contracts/` under `src/vault/` and `src/storage/domains.ts`.
 
-- Scope: kind `metric`, policy mode `aggregate_only` only (`filtered` refused at mint).
+- Scope: kind `metric`, policy mode `aggregate_only` only (`filtered` refused at mint). `aggregate_only` requires `"value"` in `allowed_fields` (zod). Aggregate tool args are only `{ metric }` (strict).
 - Tokens: CSPRNG raw secrets, **hashed only** in SQLCipher `control.db` (HKDF info `tonacle-control`, 7th key). Expiration + revocation checked on every request (no cache); cross-process revoke is visible.
 - HTTP: loopback bind only (`127.0.0.1`, `::1`); body capped at 64 KiB; Host/Origin checks; stateless MCP Streamable HTTP (official SDK) with JSON responses, one `<domain>_aggregate` tool per domain. Wire denial is exactly the opaque envelope (no `MCP error` prefix). Internal MCP errors → opaque denial. Audit is written before any data return; audit failure yields no data.
 - Sensitivity floor enforced in storage `insertRecord` **and** SQLite (`002_domain_floor.sql`: immutable `sensitivity_floor`, fail-closed INSERT/UPDATE triggers).

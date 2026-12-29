@@ -30,8 +30,8 @@ export type McpPolicyGrammar<
   readonly kinds: NonEmpty<K>;
   /**
    * Allowlisted INPUT field paths of the kind schema.
-   * In `aggregate_only`: aggregatable source fields (e.g. `"value"`) — NOT
-   * the fixed aggregate OUTPUT keys (`AGGREGATE_FIELDS`: count/avg/min/max/bucket).
+   * In `aggregate_only`: must include `"value"` (the aggregatable source field) —
+   * NOT the fixed aggregate OUTPUT keys (`AGGREGATE_FIELDS`: count/avg/min/max/bucket).
    * In `filtered`: strict projection onto these fields only. `raw_notes` is
    * ingest-only and is not a `MetricExposableFieldPath`.
    */
@@ -77,6 +77,16 @@ export const McpPolicySchema = z
           path: ["allowed_fields"],
         });
       }
+    }
+    if (
+      policy.mode === "aggregate_only" &&
+      !policy.allowed_fields.includes("value")
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: 'aggregate_only requires "value" in allowed_fields',
+        path: ["allowed_fields"],
+      });
     }
   });
 
