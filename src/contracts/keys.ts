@@ -12,8 +12,13 @@ export const HKDF = {
   auditInfo: "tonacle-audit-hmac",
   /** HMAC-SHA256 audit chain — distinct from audit.db SQLCipher key. */
   auditChainInfo: "tonacle-audit-chain-hmac",
+  /** Opens control.db (hashed capability tokens) — distinct from the six T0 keys. */
+  controlInfo: "tonacle-control",
   length: 32,
 } as const;
+
+/** Filename for the control plane SQLCipher DB (tokens). Not a domain DATA_FILES entry. */
+export const CONTROL_DB_FILE = "control.db" as const;
 
 export const SQLCIPHER = {
   cipher: "sqlcipher",

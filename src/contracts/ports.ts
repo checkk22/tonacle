@@ -68,14 +68,20 @@ export interface IngestPort {
   }): Promise<IngestAccepted | IngestRejected>;
 }
 
-export type AggregateQuery = {
-  readonly requestId: RequestId;
-  readonly verified: VerifiedToken<McpCapabilityToken, RequestId>;
+/**
+ * Aggregate query — VerifiedToken is bound to this request's RequestId end-to-end
+ * (MCP gateway must verify per request; no cross-request reuse at the type level).
+ */
+export type AggregateQuery<R extends RequestId = RequestId> = {
+  readonly requestId: R;
+  readonly verified: VerifiedToken<McpCapabilityToken, R>;
   readonly db: DomainDb<"health"> | DomainDb<"finance"> | DomainDb<"home"> | DomainDb<"docs">;
   readonly metric: string;
   readonly min_bucket_size: number;
 };
 
 export interface AggregatePort {
-  aggregate(query: AggregateQuery): Promise<AggregatePayload | null>;
+  aggregate<R extends RequestId>(
+    query: AggregateQuery<R>,
+  ): Promise<AggregatePayload | null>;
 }
