@@ -4,6 +4,7 @@
  */
 import { closeSync, openSync } from "node:fs";
 import { assertExactAggregate } from "./aggregate.js";
+import { assertNoCanaryLeaks } from "./canary.js";
 import { WITNESS_EXPECTED_AGGREGATE } from "./contract.js";
 import { connectMcp, type McpSession } from "./mcp.js";
 import { startServer, type MasterKeyMode } from "./server.js";
@@ -64,8 +65,7 @@ export function runWithCleanupSync(body: () => void, cleanup: () => void): void 
 }
 
 /**
- * Re-throw after logging so `npm run verify` prints why each test.fails scenario
- * is still red. Vitest itself only shows a green check for expected failures.
+ * Re-throw after logging so deliberate TONACLE_EXPECT_FAIL runs show why they are red.
  */
 export async function runLoggingFailure(
   label: string,
@@ -113,7 +113,17 @@ export async function withOpenMcp(
   mcp: McpSession,
   fn: (mcp: McpSession) => Promise<void>,
 ): Promise<void> {
-  await runWithCleanup(() => fn(mcp), () => mcp.close());
+  await runWithCleanup(async () => {
+    await fn(mcp);
+    // Canaries are searched in the entire raw HTTP/SSE body, not only data: lines.
+    const bodies = mcp.rawResponseBodies ?? [];
+    assertNoCanaryLeaks({
+      chunks: bodies.map((text, i) => ({
+        where: `mcp.rawBody[${i}]`,
+        text,
+      })),
+    });
+  }, () => mcp.close());
 }
 
 export async function withWorkspace(

@@ -41,6 +41,13 @@ export function loadVault(
 }
 
 export function mintMcp(vp: VaultPaths, policy: McpTokenPolicy): McpTokenRecord {
+  // Align with product: empty domains / filtered mode refused at creation.
+  if (!policy.domains || policy.domains.length === 0) {
+    throw new Error("invalid MCP policy: empty domains");
+  }
+  if (policy.mode === "filtered") {
+    throw new Error("filtered policy is refused at token creation");
+  }
   const { token, token_id } = newToken("mcp");
   const rec: McpTokenRecord = { kind: "mcp", token, token_id, policy, revoked: false };
   const meta = readMeta(vp);

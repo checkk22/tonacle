@@ -10,6 +10,8 @@ export type McpSession = {
   client: Client;
   close: () => Promise<void>;
   captured: string[];
+  /** Full raw HTTP/SSE response bodies (canary scan covers the entire body). */
+  rawResponseBodies: string[];
   /** Raw JSON-RPC message texts (from JSON or SSE `data:` lines) that contain `error`. */
   rawJsonRpcErrorBodies: string[];
 };
@@ -17,6 +19,34 @@ export type McpSession = {
 const OPAQUE_ERROR_KEYS = ["code", "data", "message"] as const;
 const OPAQUE_DATA_KEYS = ["code"] as const;
 const OPAQUE_ROOT_KEYS = ["error", "id", "jsonrpc"] as const;
+
+/** Strict SSE `id:` : non-empty, no spaces (WHATWG / MCP streamable subset). */
+const SSE_ID_LINE = /^id:[^\s]+$/;
+
+/**
+ * Accept only `event: message`, `data:`, empty lines, and optional strict `id:`.
+ * Rejects comment frames, retry:, event: other than message, etc.
+ */
+export function assertAllowedSseFrames(bodyText: string): void {
+  const contentTypeHint = bodyText.includes("data:") || bodyText.includes("event:");
+  if (!contentTypeHint && !bodyText.includes("\n")) {
+    // Plain JSON response body — not SSE.
+    return;
+  }
+  // Plain JSON object/array is fine.
+  const trimmed = bodyText.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    const parsed = tryParseJson(trimmed);
+    if (parsed.ok) return;
+  }
+  for (const line of bodyText.split(/\r?\n/)) {
+    if (line === "") continue;
+    if (line.startsWith("data:")) continue;
+    if (line === "event: message") continue;
+    if (SSE_ID_LINE.test(line)) continue;
+    throw new Error(`disallowed SSE frame line: ${JSON.stringify(line)}`);
+  }
+}
 
 /** Extract JSON-RPC messages that carry an `error` from a plain JSON or SSE body. */
 export function extractJsonRpcErrorMessages(bodyText: string): string[] {
@@ -46,6 +76,7 @@ export function extractJsonRpcErrorMessages(bodyText: string): string[] {
 
 export async function connectMcp(baseUrl: string, mcpToken: string): Promise<McpSession> {
   const captured: string[] = [];
+  const rawResponseBodies: string[] = [];
   const rawJsonRpcErrorBodies: string[] = [];
   const url = new URL("/mcp", baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
 
@@ -53,6 +84,9 @@ export async function connectMcp(baseUrl: string, mcpToken: string): Promise<Mcp
     const res = await fetch(input, init);
     const clone = res.clone();
     const text = await clone.text();
+    // Canaries are searched in the entire raw body, not only data: lines.
+    rawResponseBodies.push(text);
+    assertAllowedSseFrames(text);
     for (const msg of extractJsonRpcErrorMessages(text)) {
       rawJsonRpcErrorBodies.push(msg);
     }
@@ -74,6 +108,7 @@ export async function connectMcp(baseUrl: string, mcpToken: string): Promise<Mcp
   return {
     client,
     captured,
+    rawResponseBodies,
     rawJsonRpcErrorBodies,
     close: async () => {
       await client.close();

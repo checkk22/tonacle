@@ -163,6 +163,8 @@ export async function handleMcpHttp(
 
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
+    enableJsonResponse: true,
+    keepAliveMs: 0,
     onsessioninitialized: (id) => {
       // session already stored below after connect
       void id;

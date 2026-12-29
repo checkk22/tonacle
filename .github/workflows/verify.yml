@@ -22,5 +22,5 @@ jobs:
         run: npm ci
       - name: Verify
         run: npm run verify
-        # Do not override TONACLE_BIN here: scripts/verify.mjs defaults to the stub
-        # for the expected-failure pass, then points at fixture vaults itself.
+        # Do not override TONACLE_BIN here: scripts/verify.mjs defaults to the
+        # product binary, then points at fixture vaults for conformant/mutants.

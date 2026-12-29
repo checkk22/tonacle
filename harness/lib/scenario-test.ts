@@ -12,16 +12,16 @@ export function describe(name: string, fn: () => void): void {
 }
 
 /**
- * When TONACLE_EXPECT_PASS is set (conformant fixture / mutation matrix),
- * scenarios must pass. Otherwise they stay under test.fails (stub / default).
+ * Scenarios expect pass against the product binary (default) and fixtures under
+ * TONACLE_EXPECT_PASS=1. Set TONACLE_EXPECT_FAIL=1 only for deliberate red runs.
  * The callback never receives the Vitest test context.
  */
 export function scenarioTest(name: string, fn: () => Promise<void>): void {
-  const expectPass = process.env["TONACLE_EXPECT_PASS"] === "1";
+  const expectFail = process.env["TONACLE_EXPECT_FAIL"] === "1";
   const body = async () => runLoggingFailure(name, () => fn());
-  if (expectPass) {
-    test(name, body);
-  } else {
+  if (expectFail) {
     test.fails(name, body);
+  } else {
+    test(name, body);
   }
 }

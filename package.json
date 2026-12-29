@@ -7,7 +7,7 @@
     "node": ">=22"
   },
   "bin": {
-    "tonacle": "./dist/stub/cli.js"
+    "tonacle": "./dist/src/cli.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && mkdir -p dist/src/storage/migrations && cp src/storage/migrations/*.sql dist/src/storage/migrations/",

@@ -6,14 +6,14 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 
 /**
  * Single designation for the binary under test.
- * Later slices replace the stub by pointing TONACLE_BIN at the real server entrypoint.
+ * Defaults to the product CLI; fixtures set TONACLE_BIN explicitly.
  */
 export function resolveTonacleBin(): string {
   const fromEnv = process.env["TONACLE_BIN"];
   if (fromEnv && fromEnv.length > 0) {
     return path.isAbsolute(fromEnv) ? fromEnv : path.resolve(repoRoot, fromEnv);
   }
-  const built = path.join(repoRoot, "dist/stub/cli.js");
+  const built = path.join(repoRoot, "dist/src/cli.js");
   if (!existsSync(built)) {
     throw new Error(
       `TONACLE_BIN unset and ${built} missing. Run npm run build (or set TONACLE_BIN).`,
