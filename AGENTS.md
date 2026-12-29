@@ -6,13 +6,13 @@ Do not declare a vault slice done without the full output of `npm run verify`. S
 
 ## Tranche 1 — product vault
 
-Product binary: `dist/src/cli.js` (`tonacle serve` / `tonacle admin`). Implements the ports in `src/contracts/` under `src/`.
+Product binary: `dist/src/cli.js` (`tonacle serve` / `tonacle admin`). Implements the ports in `src/contracts/` under `src/vault/` and `src/storage/domains.ts`.
 
 - Scope: kind `metric`, policy mode `aggregate_only` only (`filtered` refused at mint).
 - Tokens: CSPRNG raw secrets, **hashed only** in SQLCipher `control.db` (HKDF info `tonacle-control`, 7th key). Expiration + revocation checked on every request (no cache); cross-process revoke is visible.
-- HTTP: loopback bind only; bounded body; Host/Origin checks; MCP Streamable HTTP (official SDK) with JSON responses. Wire denial is exactly the opaque envelope (no `MCP error` prefix). Internal MCP errors → opaque denial. Audit is written before any data return; audit failure yields no data.
-- Sensitivity floor enforced in storage `insertRecord` **and** SQLite (`sensitivity_floor` + BEFORE INSERT trigger).
-- `AggregateQuery` requires a `RequestId`-bound `VerifiedToken` end-to-end in the MCP gateway.
+- HTTP: loopback bind only (`127.0.0.1`, `::1`); body capped at 64 KiB; Host/Origin checks; stateless MCP Streamable HTTP (official SDK) with JSON responses, one `<domain>_aggregate` tool per domain. Wire denial is exactly the opaque envelope (no `MCP error` prefix). Internal MCP errors → opaque denial. Audit is written before any data return; audit failure yields no data.
+- Sensitivity floor enforced in storage `insertRecord` **and** SQLite (`002_domain_floor.sql`: immutable `sensitivity_floor`, fail-closed INSERT/UPDATE triggers).
+- `AggregateQuery` requires a `RequestId`-bound `VerifiedToken` end-to-end in the MCP gateway (generic type binding plus a runtime check that the token was issued for that request).
 
 ## Module boundaries (unchanged from T0)
 
@@ -43,19 +43,19 @@ Product types live under `src/contracts/`. Module boundaries:
 | Class | Enforcement |
 | --- | --- |
 | Declaring done without verify | Skill + CI `verify` workflow |
-| Green scenario without removing expected-fail marker | `scenarioTest` expects pass by default; `TONACLE_EXPECT_FAIL=1` for deliberate red |
+| Scenario left in expected-fail mode | `scenarioTest` always requires a pass; no expected-fail switch |
 | `.only` / `.skip` / bracket bypass in harness | ESLint `no-restricted-syntax` + `noInlineConfig` |
 | Opaque deny checked via SDK-prefixed message only | Capture raw JSON-RPC/`data:` SSE bodies; strict equality to `OPAQUE_PERMISSION_DENIED` |
 | Denial accepted as any thrown parse / `toThrow` | `expectOpaqueDenial` requires `call.ok === false` + opaque envelope; scenarios use the closed surface below |
 | Opaque wire denial with extra keys / MCP-prefixed message | Exact root `{jsonrpc,id,error}` + `{code,message,data}` + `{code}` data; raw HTTP/SSE never stripped; only client SDK may strip literal `MCP error -32000: ` once |
-| Canary only on `data:` SSE lines | Full raw body scanned; SSE frames allowlisted (`event: message`, `data:`, empty, strict `id:`) |
+| Canary hidden outside parsed MCP results | Every full raw body scanned at the end of `withVaultSession`; SSE allowlist (`event: message`, `data:`, empty lines) |
 | Aggregate schema substring checks | `parseAggregatePayload` requires exact `Object.keys === AGGREGATE_FIELDS` |
 | ATTACH via comment/prepare/prototype | Sealed handle + attack tests |
 | Audit REPLACE bypassing DELETE trigger | `recursive_triggers=ON` + BEFORE INSERT exists-id abort |
 | Sensitivity downgrade via UPDATE / below-floor INSERT | SQL triggers + `SENSITIVITY_FLOOR` + FlooredSensitivity brand |
 | Cross-domain module import / eslint-disable | Merged domain rules + `noInlineConfig` + fixtures |
 | Mutation suite-fail without hitting target | `verify.mjs` parses vitest JSON; each mutant must fail its target scenario for one complete expected reason |
-| Hardcoding stub in CI over `TONACLE_BIN` | `verify.yml` leaves `TONACLE_BIN` unset; `verify.mjs` defaults to product `dist/src/cli.js` |
+| Hardcoding a binary in CI over `TONACLE_BIN` | `verify.yml` leaves `TONACLE_BIN` unset; `verify.mjs` defaults to product `dist/src/cli.js` |
 
 ## Closed scenario surface
 

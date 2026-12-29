@@ -11,7 +11,7 @@ flowchart TB
     Admin
   end
 
-  subgraph server["src/server — loopback HTTP + MCP"]
+  subgraph server["src/vault — loopback HTTP + MCP"]
     IngestHTTP["POST /ingest"]
     McpHTTP["Streamable HTTP /mcp"]
   end
@@ -54,7 +54,7 @@ flowchart TB
 | `src/domains/<d>` | `src/contracts`, same domain | other domains, SQLite driver |
 | `src/storage` | `src/contracts`, `better-sqlite3-multiple-ciphers` | domains, harness |
 | `src/contracts` | zod, other contracts | harness, SQLite |
-| `src/server`, `src/*` services | contracts, storage, SDK | harness |
+| `src/vault`, `src/cli.ts` | contracts, storage, SDK | harness |
 | `harness/**` | harness only | `src/**` |
 
 ## On-disk layout
@@ -63,6 +63,12 @@ flowchart TB
 - `audit.db` — append-only HMAC-SHA256 chain (key info `tonacle-audit-chain-hmac`)
 - `control.db` — hashed capability tokens only (HKDF info `tonacle-control`)
 - Storage returns only `SealedSqlCipherDb` (raw better-sqlite3 handle never escapes `src/storage`)
+
+## Request flow
+
+- `POST /ingest`: the bearer token is verified, then each entry of `metrics` becomes one `metric` record. The optional `payload` is stored with `raw_notes`, which is never exposed.
+- `POST /mcp`: stateless. Each request gets its own SDK server and a fresh token verification. `<domain>_aggregate` accepts only `{ "metric": string }`. The `allow` audit row is written before the result is returned; any failure becomes the opaque denial.
+- Ingest tokens expire after 30 days unless `--expires-at` is given. A key file must have mode `0600`.
 
 ## Scope (T1)
 

@@ -28,7 +28,7 @@ Ready signal: `--ready-file` contains `{"port":N,"baseUrl":"http://127.0.0.1:N"}
 
 Black-box only: `harness/scenarios/*.test.ts` via `TONACLE_BIN`. Never import vault product modules. Fixture vaults under `harness/fixtures/vaults/` are **test doubles**, not the product.
 
-`scenarioTest` expects pass by default. Set `TONACLE_EXPECT_FAIL=1` only for deliberate red runs.
+`scenarioTest` always requires a pass.
 
 ## Evidence
 

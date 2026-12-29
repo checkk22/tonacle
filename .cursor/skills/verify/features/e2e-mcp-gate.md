@@ -13,4 +13,8 @@ Operator starts `tonacle serve` with a data dir and `--master-key-file`, mints t
 
 ## Driving it with the harness
 
-`harness/scenarios/a-e2e.test.ts` — black-box only against `dist/src/cli.js`.
+`harness/scenarios/a-e2e.test.ts` — black-box only.
+
+## Gotchas
+
+The server listens on loopback only and answers MCP calls with JSON.

@@ -1,7 +1,9 @@
-# Verify features
+# Feature map (verification)
 
-| Feature | Doc | Status |
+Index of user-visible surfaces covered by the harness. Expand as vault slices land.
+
+| Feature | File | Status |
 | --- | --- | --- |
-| End-to-end MCP gate | [e2e-mcp-gate.md](./e2e-mcp-gate.md) | harness green (product) |
-| Merge-blocking invariants | [invariants.md](./invariants.md) | harness green (product) |
-| Output canaries | [canaries.md](./canaries.md) | harness green (product) |
+| End-to-end MCP gate | [e2e-mcp-gate.md](./e2e-mcp-gate.md) | passing (product binary) |
+| Merge-blocking invariants | [invariants.md](./invariants.md) | passing (product binary) |
+| Output canaries | [canaries.md](./canaries.md) | passing (product binary) |
