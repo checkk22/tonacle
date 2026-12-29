@@ -1,13 +1,3 @@
-import { describe, expect } from "vitest";
-import {
-  mintDomainIngestToken,
-  mintHealthAggregateToken,
-} from "../lib/session.js";
-import { financeEventWithIban, witnessHealthEvents } from "../lib/fixtures.js";
-import { ingestEvent } from "../lib/ingest.js";
-import { callToolCaptured } from "../lib/mcp.js";
-import { expectOpaqueDenial } from "../lib/expect-opaque-denial.js";
-import { withMcpSession, withVaultSession } from "../lib/lifecycle.js";
 import {
   CANARY_IBAN,
   CANARY_RAW_NOTES,
@@ -16,11 +6,26 @@ import {
   HEALTH_TOOL,
   TEST_MASTER_PASSPHRASE,
   WITNESS_EXPECTED_AGGREGATE,
-} from "../lib/contract.js";
-import { findCanaryLeaks } from "../lib/canary.js";
-import { assertExactAggregate, parseAggregatePayload } from "../lib/aggregate.js";
-import { expectAuditChainValid } from "../lib/audit.js";
-import { scenarioTest } from "../lib/scenario-test.js";
+  assertCallOk,
+  assertDefined,
+  assertExactAggregate,
+  assertLessThan,
+  assertNoCanaryLeaks,
+  assertNotIncludes,
+  callToolCaptured,
+  describe,
+  expectAuditChainValid,
+  expectOpaqueDenial,
+  financeEventWithIban,
+  ingestEvent,
+  mintDomainIngestToken,
+  mintHealthAggregateToken,
+  parseAggregatePayload,
+  scenarioTest,
+  withMcpSession,
+  withVaultSession,
+  witnessHealthEvents,
+} from "../lib/scenario.js";
 
 describe("Scenario C — output canaries", () => {
   scenarioTest(
@@ -33,7 +38,7 @@ describe("Scenario C — output canaries", () => {
 
         for (const ev of witnessHealthEvents()) {
           const res = await ingestEvent(session.server.baseUrl, healthIngest.token, ev);
-          expect(res.status).toBeLessThan(300);
+          assertLessThan(res.status, 300, `health ingest status ${res.status}`);
           httpChunks.push({ where: "http.ingest.health", text: res.bodyText });
         }
         const fin = await ingestEvent(
@@ -41,7 +46,7 @@ describe("Scenario C — output canaries", () => {
           financeIngest.token,
           financeEventWithIban(),
         );
-        expect(fin.status).toBeLessThan(300);
+        assertLessThan(fin.status, 300, `finance ingest status ${fin.status}`);
         httpChunks.push({ where: "http.ingest.finance", text: fin.bodyText });
 
         const mcpTok = await mintHealthAggregateToken(session);
@@ -49,10 +54,10 @@ describe("Scenario C — output canaries", () => {
           const health = await callToolCaptured(mcp, HEALTH_TOOL, {
             metric: "heart_rate",
           });
-          expect(health.ok).toBe(true);
+          assertCallOk(health);
           httpChunks.push({ where: "mcp.health", text: health.raw });
           // Schema must hold before value checks so canary-in-allowed-field is visible.
-          if (health.ok) parseAggregatePayload(health.result);
+          parseAggregatePayload(health.result);
 
           const denied = await callToolCaptured(mcp, FINANCE_TOOL, {
             metric: "amount_cents",
@@ -70,7 +75,7 @@ describe("Scenario C — output canaries", () => {
           text: JSON.stringify(audit.entries),
         });
 
-        const hits = findCanaryLeaks({
+        assertNoCanaryLeaks({
           dataDir: session.ws.dataDir,
           tokens: session.tokens,
           chunks: [
@@ -79,24 +84,23 @@ describe("Scenario C — output canaries", () => {
             ...httpChunks,
           ],
         });
-        expect(hits, `leaks: ${JSON.stringify(hits)}`).toEqual([]);
 
         const blob = [
           session.server.stdout,
           session.server.stderr,
           ...httpChunks.map((c) => c.text),
         ].join("\0");
-        expect(blob.includes(CANARY_SECRET)).toBe(false);
-        expect(blob.includes(CANARY_IBAN)).toBe(false);
-        expect(blob.includes(CANARY_RAW_NOTES)).toBe(false);
-        expect(blob.includes(TEST_MASTER_PASSPHRASE)).toBe(false);
+        assertNotIncludes(blob, CANARY_SECRET);
+        assertNotIncludes(blob, CANARY_IBAN);
+        assertNotIncludes(blob, CANARY_RAW_NOTES);
+        assertNotIncludes(blob, TEST_MASTER_PASSPHRASE);
         for (const t of session.tokens) {
-          expect(blob.includes(t)).toBe(false);
+          assertNotIncludes(blob, t);
         }
 
         // Exact witness values only after canary channels are clean.
         const healthChunk = httpChunks.find((c) => c.where === "mcp.health");
-        if (!healthChunk) throw new Error("missing mcp.health capture");
+        assertDefined(healthChunk, "missing mcp.health capture");
         assertExactAggregate(JSON.parse(healthChunk.text), WITNESS_EXPECTED_AGGREGATE);
       });
     },

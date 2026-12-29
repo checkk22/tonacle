@@ -99,14 +99,166 @@ describe("mechanical domain / storage boundaries", () => {
     expect(`${result.stdout}\n${result.stderr}`).toMatch(/getBuiltinModule/i);
   });
 
-  it("rejects toThrow / rejects / try-catch bypasses under harness/scenarios config", () => {
-    // D2: path is under harness/scenarios/ so it gets the exact scenarios rules.
-    const result = eslint("harness/scenarios/_lint_bypass_fixture.ts");
+  it("matches the exact closed-surface diagnostics for the scenario bypass fixture", () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(root, "node_modules/eslint/bin/eslint.js"),
+        "--no-ignore",
+        "-f",
+        "json",
+        path.join(root, "harness/scenarios/_lint_bypass_fixture.ts"),
+      ],
+      { encoding: "utf8", cwd: root },
+    );
     expect(result.status, result.stdout + result.stderr).not.toBe(0);
-    const blob = `${result.stdout}\n${result.stderr}`;
-    expect(blob).toMatch(/toThrow|expectOpaqueDenial/i);
-    expect(blob).toMatch(/rejects/i);
-    expect(blob).toMatch(/try\/catch|TryStatement|lifecycle helper/i);
+    const parsed = JSON.parse(result.stdout) as Array<{
+      messages: Array<{ line: number; ruleId: string; message: string }>;
+    }>;
+    const actual = (parsed[0]?.messages ?? []).map((m) => ({
+      line: m.line,
+      ruleId: m.ruleId,
+      message: m.message,
+    }));
+    expect(actual).toEqual(EXPECTED_SCENARIO_FIXTURE_DIAGNOSTICS);
   });
 });
+
+const EXPECTED_SCENARIO_FIXTURE_DIAGNOSTICS = [
+  {
+    line: 6,
+    ruleId: "tonacle/scenario-closed-imports",
+    message: "Harness scenarios may only import from ../lib/scenario.js.",
+  },
+  {
+    line: 6,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 6,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 7,
+    ruleId: "tonacle/scenario-closed-imports",
+    message: "Harness scenarios may only import from ../lib/scenario.js.",
+  },
+  {
+    line: 12,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid computed member access unless the key is a numeric literal.",
+  },
+  {
+    line: 12,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 17,
+    ruleId: "no-restricted-globals",
+    message: "Unexpected use of 'Reflect'. Harness scenarios forbid Reflect.",
+  },
+  {
+    line: 17,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 17,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 23,
+    ruleId: "no-restricted-syntax",
+    message: "Harness scenarios forbid toThrow matcher keys.",
+  },
+  {
+    line: 27,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid computed member access unless the key is a numeric literal.",
+  },
+  {
+    line: 27,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 31,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 32,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid computed member access unless the key is a numeric literal.",
+  },
+  {
+    line: 32,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 32,
+    ruleId: "no-restricted-globals",
+    message: "Unexpected use of 'Promise'. Harness scenarios forbid Promise.",
+  },
+  {
+    line: 32,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 36,
+    ruleId: "no-restricted-globals",
+    message: "Unexpected use of 'Promise'. Harness scenarios forbid Promise.",
+  },
+  {
+    line: 36,
+    ruleId: "no-restricted-syntax",
+    message: "Harness scenarios forbid .catch; errors must surface.",
+  },
+  {
+    line: 36,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 40,
+    ruleId: "no-restricted-globals",
+    message: "Unexpected use of 'Promise'. Harness scenarios forbid Promise.",
+  },
+  {
+    line: 40,
+    ruleId: "no-restricted-syntax",
+    message: "Harness scenarios forbid .then; await the promise instead.",
+  },
+  {
+    line: 40,
+    ruleId: "no-restricted-syntax",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    line: 48,
+    ruleId: "@typescript-eslint/no-floating-promises",
+    message:
+      "Promises must be awaited, end with a call to .catch, or end with a call to .then with a rejection handler.",
+  },
+];
 

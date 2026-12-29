@@ -106,11 +106,12 @@ export async function positiveWitnessHealthRead(session: VaultSession): Promise<
     await mcp.close();
     throw new Error(`positive witness failed: health read denied (${call.raw})`);
   }
+  let asserted = false;
   try {
     assertExactAggregate(call.result, WITNESS_EXPECTED_AGGREGATE);
-  } catch (err) {
-    await mcp.close();
-    throw err;
+    asserted = true;
+  } finally {
+    if (!asserted) await mcp.close();
   }
   return mcp;
 }

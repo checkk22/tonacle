@@ -12,7 +12,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && mkdir -p dist/src/storage/migrations && cp src/storage/migrations/*.sql dist/src/storage/migrations/",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint .",
+    "lint": "node scripts/assert-harness-ts.mjs && eslint .",
     "test:unit": "vitest run --config vitest.unit.config.ts",
     "harness": "vitest run --config vitest.config.ts",
     "verify": "node scripts/verify.mjs"

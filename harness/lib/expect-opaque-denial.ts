@@ -1,4 +1,3 @@
-import { expect } from "vitest";
 import {
   assertOpaquePermissionDenied,
   type McpCapturedCall,
@@ -16,10 +15,6 @@ export function expectOpaqueDenial(
 ): asserts call is Extract<McpCapturedCall, { ok: false }> & {
   rawHttpBody: string;
 } {
-  expect(
-    call.ok,
-    `Opaque denial expected: call.ok === false; got success ${call.raw}`,
-  ).toBe(false);
   if (call.ok) {
     throw new Error(
       `Opaque denial expected: call.ok === false; got success ${call.raw}`,
@@ -30,5 +25,13 @@ export function expectOpaqueDenial(
     throw new Error(
       "Opaque denial requires captured raw JSON-RPC error body",
     );
+  }
+}
+
+export function assertCallOk(
+  call: McpCapturedCall,
+): asserts call is Extract<McpCapturedCall, { ok: true }> {
+  if (!call.ok) {
+    throw new Error(`MCP call expected success; got denial ${call.raw}`);
   }
 }

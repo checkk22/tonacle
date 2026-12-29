@@ -28,54 +28,149 @@ const harnessRestrictedSyntax = [
   },
 ];
 
-const scenarioDenialGuards = [
+const harnessMatcherBans = [
   {
-    // toThrow, toThrowError, toThrowErrorMatchingInlineSnapshot, …
     selector: "MemberExpression[property.name=/^toThrow/]",
-    message:
-      "Harness scenarios must not use toThrow*. Expected MCP denials go through expectOpaqueDenial.",
+    message: "Harness forbids toThrow*; denials and assertions throw via harness/lib helpers.",
   },
   {
-    // expect(...)[ "toThrow" ] / ["toThrowError"]
     selector:
       "MemberExpression[computed=true][property.type='Literal'][property.value=/^toThrow/]",
-    message:
-      "Harness scenarios must not use computed toThrow*. Expected MCP denials go through expectOpaqueDenial.",
-  },
-  {
-    // expect(...)[ `toThrow` ]
-    selector:
-      "MemberExpression[computed=true][property.type='TemplateLiteral'][property.quasis.0.value.raw=/^toThrow/]",
-    message:
-      "Harness scenarios must not use computed toThrow*. Expected MCP denials go through expectOpaqueDenial.",
-  },
-  {
-    // destructuring { toThrow } / { toThrowError }
-    selector: "Identifier[name=/^toThrow/]",
-    message:
-      "Harness scenarios must not reference toThrow*. Expected MCP denials go through expectOpaqueDenial.",
+    message: "Harness forbids toThrow*; denials and assertions throw via harness/lib helpers.",
   },
   {
     selector: "MemberExpression[property.name='rejects']",
-    message:
-      "Harness scenarios forbid .rejects; use expectOpaqueDenial for denials.",
+    message: "Harness forbids .rejects; assertions throw via harness/lib helpers.",
   },
   {
     selector:
       "MemberExpression[computed=true][property.type='Literal'][property.value='rejects']",
-    message:
-      "Harness scenarios forbid .rejects; use expectOpaqueDenial for denials.",
+    message: "Harness forbids .rejects; assertions throw via harness/lib helpers.",
+  },
+];
+
+const scenarioClosedSyntax = [
+  {
+    selector: "ImportExpression",
+    message: "Harness scenarios forbid dynamic import().",
+  },
+  {
+    selector:
+      "CallExpression[callee.name='require'], CallExpression[callee.object.name='require']",
+    message: "Harness scenarios forbid require().",
   },
   {
     selector: "TryStatement",
     message:
-      "Harness scenarios forbid try/catch; use afterEach or a harness/lib lifecycle helper for cleanup.",
+      "Harness scenarios forbid try/catch; use a harness/lib lifecycle helper for cleanup.",
+  },
+  {
+    selector: "MemberExpression[property.name='catch']",
+    message: "Harness scenarios forbid .catch; errors must surface.",
+  },
+  {
+    selector: "MemberExpression[property.name='then']",
+    message: "Harness scenarios forbid .then; await the promise instead.",
+  },
+  {
+    selector:
+      "MemberExpression[computed=true]:not([property.type='Literal'][property.raw=/^[0-9]+$/])",
+    message:
+      "Harness scenarios forbid computed member access unless the key is a numeric literal.",
+  },
+  {
+    selector:
+      "Identifier[name=/^(expect|assert|chai|globalThis|process|eval|Function|Reflect|Promise)$/]",
+    message:
+      "Harness scenarios forbid assertion APIs and globals that can recover them or swallow errors.",
+  },
+  {
+    selector: "Identifier[name='getOwnPropertyDescriptor']",
+    message:
+      "Harness scenarios forbid Object.getOwnPropertyDescriptor.",
+  },
+  {
+    selector:
+      "MemberExpression[object.name='Object'][property.name='getOwnPropertyDescriptor']",
+    message:
+      "Harness scenarios forbid Object.getOwnPropertyDescriptor.",
+  },
+  {
+    selector: "Property[key.name=/^toThrow/], Property[key.value=/^toThrow/]",
+    message: "Harness scenarios forbid toThrow matcher keys.",
+  },
+  {
+    selector: "Property[key.name='rejects'], Property[key.value='rejects']",
+    message: "Harness scenarios forbid rejects matcher keys.",
   },
 ];
 
-const scenarioFileGlobs = [
-  "harness/scenarios/**/*.{js,cjs,mjs,ts,cts,mts,tsx}",
+const libErrorHandlingBans = [
+  {
+    selector: "CatchClause",
+    message:
+      "harness/lib try/catch is limited to the closed error-handling module list.",
+  },
+  {
+    selector: "MemberExpression[property.name='catch']",
+    message: "harness/lib forbids .catch; use the closed try/catch modules.",
+  },
+  {
+    selector: "MemberExpression[property.name='then']",
+    message: "harness/lib forbids .then; await the promise instead.",
+  },
 ];
+
+const scenarioFileGlobs = ["harness/scenarios/**/*.ts"];
+
+/** Modules in harness/lib allowed to use try/catch. .then/.catch stay forbidden. */
+const libErrorHandlingAllowlist = [
+  "harness/lib/lifecycle.ts",
+  "harness/lib/mcp.ts",
+  "harness/lib/json.ts",
+  "harness/lib/disk.ts",
+  "harness/lib/sqlcipher.ts",
+  "harness/lib/expect-fail.ts",
+];
+
+const scenarioClosedImports = {
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Scenarios may import only the public harness/lib/scenario.js entry.",
+    },
+    schema: [],
+    messages: {
+      closed:
+        "Harness scenarios may only import from ../lib/scenario.js.",
+    },
+  },
+  create(context) {
+    function check(node, source) {
+      if (source !== "../lib/scenario.js") {
+        context.report({ node, messageId: "closed" });
+      }
+    }
+    return {
+      ImportDeclaration(node) {
+        check(node, node.source.value);
+      },
+      ExportNamedDeclaration(node) {
+        if (node.source) check(node, node.source.value);
+      },
+      ExportAllDeclaration(node) {
+        check(node, node.source.value);
+      },
+    };
+  },
+};
+
+const tonaclePlugin = {
+  rules: {
+    "scenario-closed-imports": scenarioClosedImports,
+  },
+};
 
 const noDynamicEscape = [
   {
@@ -170,7 +265,7 @@ export default [
       "eslint.config.js",
       "scripts/**",
       "test/fixtures/lint-boundaries/**",
-      // Lint only via unit test `--no-ignore` so it hits scenarios config (D2).
+      // Lint only via unit test `--no-ignore` so it hits scenarios config.
       "harness/scenarios/_lint_bypass_fixture.ts",
     ],
   },
@@ -394,12 +489,19 @@ export default [
     },
   },
   {
-    files: ["harness/**/*.{js,ts}"],
+    files: ["harness/**/*.ts"],
     linterOptions: {
       noInlineConfig: true,
     },
+    plugins: {
+      tonacle: tonaclePlugin,
+    },
     rules: {
-      "no-restricted-syntax": ["error", ...harnessRestrictedSyntax],
+      "no-restricted-syntax": [
+        "error",
+        ...harnessRestrictedSyntax,
+        ...harnessMatcherBans,
+      ],
       "no-restricted-imports": [
         "error",
         {
@@ -418,11 +520,16 @@ export default [
           ],
         },
       ],
+      "@typescript-eslint/no-floating-promises": [
+        "error",
+        { ignoreVoid: false },
+      ],
+      "@typescript-eslint/no-misused-promises": "error",
     },
   },
   {
-    files: ["harness/**/*.{js,ts}"],
-    ignores: ["harness/lib/scenario-test.ts"],
+    files: ["harness/**/*.ts"],
+    ignores: ["harness/lib/scenario-test.ts", "harness/lib/scenario.ts"],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -453,13 +560,82 @@ export default [
     },
   },
   {
-    files: scenarioFileGlobs,
+    files: ["harness/lib/**/*.ts"],
+    ignores: libErrorHandlingAllowlist,
     linterOptions: { noInlineConfig: true },
     rules: {
       "no-restricted-syntax": [
         "error",
         ...harnessRestrictedSyntax,
-        ...scenarioDenialGuards,
+        ...harnessMatcherBans,
+        ...libErrorHandlingBans,
+      ],
+    },
+  },
+  {
+    files: libErrorHandlingAllowlist,
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...harnessRestrictedSyntax,
+        ...harnessMatcherBans,
+        {
+          selector: "MemberExpression[property.name='catch']",
+          message: "harness/lib forbids .catch; use try/catch in the closed module list.",
+        },
+        {
+          selector: "MemberExpression[property.name='then']",
+          message: "harness/lib forbids .then; await the promise instead.",
+        },
+      ],
+    },
+  },
+  {
+    files: scenarioFileGlobs,
+    linterOptions: { noInlineConfig: true },
+    languageOptions: {
+      globals: {
+        // Scenarios must not see process or other Node globals.
+      },
+    },
+    plugins: {
+      tonacle: tonaclePlugin,
+    },
+    rules: {
+      "tonacle/scenario-closed-imports": "error",
+      "no-restricted-syntax": [
+        "error",
+        ...harnessRestrictedSyntax,
+        ...harnessMatcherBans,
+        ...scenarioClosedSyntax,
+      ],
+      "no-restricted-globals": [
+        "error",
+        {
+          name: "globalThis",
+          message: "Harness scenarios forbid globalThis.",
+        },
+        {
+          name: "process",
+          message: "Harness scenarios forbid process.",
+        },
+        {
+          name: "eval",
+          message: "Harness scenarios forbid eval.",
+        },
+        {
+          name: "Function",
+          message: "Harness scenarios forbid Function.",
+        },
+        {
+          name: "Reflect",
+          message: "Harness scenarios forbid Reflect.",
+        },
+        {
+          name: "Promise",
+          message: "Harness scenarios forbid Promise.",
+        },
       ],
     },
   },

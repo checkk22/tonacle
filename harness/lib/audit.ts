@@ -4,17 +4,17 @@ import { verifyAudit } from "./cli.js";
 import type { AuditEntryView, AuditVerifyFail, AuditVerifyOk } from "./contract.js";
 import { deriveAuditKey } from "./crypto-probe.js";
 import { dbPath } from "./disk.js";
+import { tryParseJson } from "./json.js";
 import { openSqlCipher, type SqlDb } from "./sqlcipher.js";
 
 export type AuditVerifyParsed = AuditVerifyOk | AuditVerifyFail;
 
 export function parseAuditVerifyOutput(stdout: string): AuditVerifyParsed {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout.trim());
-  } catch {
+  const decoded = tryParseJson(stdout.trim());
+  if (!decoded.ok) {
     throw new Error(`verify-audit did not return JSON: ${stdout}`);
   }
+  const parsed: unknown = decoded.value;
   if (typeof parsed !== "object" || parsed === null) {
     throw new Error(`verify-audit JSON not an object: ${stdout}`);
   }

@@ -4,6 +4,7 @@ import {
   MCP_SDK_CLIENT_ERROR_PREFIX,
   OPAQUE_PERMISSION_DENIED,
 } from "./contract.js";
+import { tryParseJson } from "./json.js";
 
 export type McpSession = {
   client: Client;
@@ -15,18 +16,22 @@ export type McpSession = {
 
 const OPAQUE_ERROR_KEYS = ["code", "data", "message"] as const;
 const OPAQUE_DATA_KEYS = ["code"] as const;
+const OPAQUE_ROOT_KEYS = ["error", "id", "jsonrpc"] as const;
 
 /** Extract JSON-RPC messages that carry an `error` from a plain JSON or SSE body. */
 export function extractJsonRpcErrorMessages(bodyText: string): string[] {
   const out: string[] = [];
   const tryPush = (raw: string) => {
-    try {
-      const parsed = JSON.parse(raw) as { error?: unknown };
-      if (parsed && typeof parsed === "object" && parsed.error) {
-        out.push(raw.trim());
-      }
-    } catch {
-      // ignore
+    const parsed = tryParseJson(raw);
+    if (
+      parsed.ok &&
+      parsed.value &&
+      typeof parsed.value === "object" &&
+      !Array.isArray(parsed.value) &&
+      "error" in parsed.value &&
+      (parsed.value as { error?: unknown }).error
+    ) {
+      out.push(raw.trim());
     }
   };
 
@@ -47,13 +52,9 @@ export async function connectMcp(baseUrl: string, mcpToken: string): Promise<Mcp
   const capturingFetch: typeof fetch = async (input, init) => {
     const res = await fetch(input, init);
     const clone = res.clone();
-    try {
-      const text = await clone.text();
-      for (const msg of extractJsonRpcErrorMessages(text)) {
-        rawJsonRpcErrorBodies.push(msg);
-      }
-    } catch {
-      // ignore
+    const text = await clone.text();
+    for (const msg of extractJsonRpcErrorMessages(text)) {
+      rawJsonRpcErrorBodies.push(msg);
     }
     return res;
   };
@@ -97,7 +98,20 @@ export function requireExactOpaqueWireError(rawHttpBody: string): {
   message: string;
   data: { code: string };
 } {
-  const parsed = JSON.parse(rawHttpBody) as { error?: unknown };
+  const parsedUnknown = JSON.parse(rawHttpBody) as unknown;
+  if (
+    !parsedUnknown ||
+    typeof parsedUnknown !== "object" ||
+    Array.isArray(parsedUnknown)
+  ) {
+    throw new Error(`raw HTTP/SSE body is not a JSON-RPC object: ${rawHttpBody}`);
+  }
+  if (!exactKeys(parsedUnknown, OPAQUE_ROOT_KEYS)) {
+    throw new Error(
+      `Opaque denial mismatch (raw HTTP/SSE): root keys must be exactly {jsonrpc,id,error}; got ${JSON.stringify(Object.keys(parsedUnknown).sort())}`,
+    );
+  }
+  const parsed = parsedUnknown as { error?: unknown };
   const err = parsed.error;
   if (!err || typeof err !== "object" || Array.isArray(err)) {
     throw new Error(`raw HTTP/SSE body missing error object: ${rawHttpBody}`);

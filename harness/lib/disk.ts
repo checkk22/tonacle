@@ -26,25 +26,21 @@ export function hasSqliteHeader(bytes: Buffer): boolean {
  * Attempt to open with Node's built-in sqlite (no key). Must fail for encrypted DBs.
  */
 export function openWithPlainSqlite(filePath: string): { ok: true } | { ok: false; error: string } {
-  try {
-    // node:sqlite is available on Node 22+
-    const { DatabaseSync } = require("node:sqlite") as {
-      DatabaseSync: new (path: string) => { prepare: (sql: string) => { all: () => unknown }; close: () => void };
+  // node:sqlite is available on Node 22+
+  const { DatabaseSync } = require("node:sqlite") as {
+    DatabaseSync: new (path: string) => {
+      prepare: (sql: string) => { all: () => unknown };
+      close: () => void;
     };
-    const db = new DatabaseSync(filePath);
-    try {
-      db.prepare("SELECT 1").all();
-      db.close();
-      return { ok: true };
-    } catch (err) {
-      try {
-        db.close();
-      } catch {
-        // ignore
-      }
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
-    }
+  };
+  let db: { prepare: (sql: string) => { all: () => unknown }; close: () => void } | undefined;
+  try {
+    db = new DatabaseSync(filePath);
+    db.prepare("SELECT 1").all();
+    db.close();
+    return { ok: true };
   } catch (err) {
+    if (db) db.close();
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -90,4 +86,10 @@ export function walkFiles(dir: string): string[] {
 export function fileContainsAscii(filePath: string, needle: string): boolean {
   const buf = readFileSync(filePath);
   return buf.includes(Buffer.from(needle, "utf8"));
+}
+
+export function assertFileLacksAscii(filePath: string, needle: string): void {
+  if (fileContainsAscii(filePath, needle)) {
+    throw new Error(`${filePath} contains forbidden ASCII needle`);
+  }
 }

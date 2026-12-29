@@ -1,6 +1,6 @@
 /**
  * Cleanup helpers for harness scenarios.
- * Scenarios must not use try/catch; lifecycle lives here (or in afterEach).
+ * Scenarios must not use try/catch; lifecycle lives here.
  */
 import { closeSync, openSync } from "node:fs";
 import { connectMcp, type McpSession } from "./mcp.js";
@@ -11,15 +11,47 @@ import {
 } from "./session.js";
 import { createWorkspace, type HarnessWorkspace } from "./workspace.js";
 
+/**
+ * Run `body`, then `cleanup`. If both fail, throw AggregateError containing
+ * both errors (body first, cleanup second). If only one fails, rethrow that one.
+ */
+export async function runWithCleanup(
+  body: () => Promise<void>,
+  cleanup: () => Promise<void> | void,
+): Promise<void> {
+  let bodyError: unknown;
+  let bodyFailed = false;
+  try {
+    await body();
+  } catch (err) {
+    bodyFailed = true;
+    bodyError = err;
+  }
+
+  let cleanupError: unknown;
+  let cleanupFailed = false;
+  try {
+    await cleanup();
+  } catch (err) {
+    cleanupFailed = true;
+    cleanupError = err;
+  }
+
+  if (bodyFailed && cleanupFailed) {
+    throw new AggregateError(
+      [bodyError, cleanupError],
+      "assertion and cleanup both failed",
+    );
+  }
+  if (bodyFailed) throw bodyError;
+  if (cleanupFailed) throw cleanupError;
+}
+
 export async function withVaultSession(
   fn: (session: VaultSession) => Promise<void>,
 ): Promise<void> {
   const session = await bootVaultSession();
-  try {
-    await fn(session);
-  } finally {
-    await session.stop();
-  }
+  await runWithCleanup(() => fn(session), () => session.stop());
 }
 
 export async function withMcpSession(
@@ -35,22 +67,16 @@ export async function withOpenMcp(
   mcp: McpSession,
   fn: (mcp: McpSession) => Promise<void>,
 ): Promise<void> {
-  try {
-    await fn(mcp);
-  } finally {
-    await mcp.close();
-  }
+  await runWithCleanup(() => fn(mcp), () => mcp.close());
 }
 
 export async function withWorkspace(
   fn: (ws: HarnessWorkspace) => Promise<void>,
 ): Promise<void> {
   const ws = createWorkspace();
-  try {
-    await fn(ws);
-  } finally {
+  await runWithCleanup(() => fn(ws), () => {
     ws.cleanup();
-  }
+  });
 }
 
 export async function withOpenFd(
@@ -58,11 +84,12 @@ export async function withOpenFd(
   fn: (fd: number) => Promise<void>,
 ): Promise<void> {
   const fd = openSync(path, "r");
-  try {
-    await fn(fd);
-  } finally {
-    closeSync(fd);
-  }
+  await runWithCleanup(
+    () => fn(fd),
+    () => {
+      closeSync(fd);
+    },
+  );
 }
 
 export async function withTempServer(
@@ -75,9 +102,5 @@ export async function withTempServer(
   fn: (server: Awaited<ReturnType<typeof startServer>>) => Promise<void>,
 ): Promise<void> {
   const server = await startServer(opts);
-  try {
-    await fn(server);
-  } finally {
-    await server.stop();
-  }
+  await runWithCleanup(() => fn(server), () => server.stop());
 }
