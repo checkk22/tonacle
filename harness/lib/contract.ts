@@ -8,16 +8,27 @@ export const CLOSED_DOMAINS = ["health", "finance", "home", "docs"] as const;
 export type Domain = (typeof CLOSED_DOMAINS)[number];
 
 /** Fixed aggregate response schema (MCP health aggregate_only). Exact key set. */
-export const AGGREGATE_FIELDS = ["count", "avg", "min", "max", "bucket"] as const;
+export const AGGREGATE_FIELDS = ["count", "avg", "bucket"] as const;
 export type AggregateField = (typeof AGGREGATE_FIELDS)[number];
 
 export type AggregatePayload = {
   count: number;
   avg: number;
-  min: number;
-  max: number;
   bucket: string;
 };
+
+/** Server grid for anti-differentiation strides (must match product aggregate.ts). */
+export const DEFAULT_MIN_BUCKET_SIZE = 5;
+
+export function aggregateStride(policyMinBucket: number): number {
+  const grid = DEFAULT_MIN_BUCKET_SIZE;
+  return Math.ceil(Math.max(policyMinBucket, grid) / grid) * grid;
+}
+
+export function publishedPointCount(visible: number, policyMinBucket: number): number {
+  const stride = aggregateStride(policyMinBucket);
+  return Math.floor(visible / stride) * stride;
+}
 
 /** Opaque JSON-RPC error object (the `error` field). Byte-identical across denials. */
 export const OPAQUE_PERMISSION_DENIED = {
@@ -41,8 +52,6 @@ export const WITNESS_HEART_RATES = [60, 70, 80, 90, 100] as const;
 export const WITNESS_EXPECTED_AGGREGATE: AggregatePayload = {
   count: 5,
   avg: 80,
-  min: 60,
-  max: 100,
   bucket: "all",
 };
 
@@ -58,8 +67,8 @@ export type McpTokenPolicy = {
   mode: "aggregate_only" | "filtered";
   min_bucket_size: number;
   expires_at: string;
-  /** Optional max sensitivity the token may observe (for B6 public-token proof). */
-  max_sensitivity?: "public" | "internal" | "secret" | "top_secret";
+  /** Required observation cap (B6 public-token proof uses `"public"`). */
+  max_sensitivity: "public" | "internal" | "secret" | "top_secret";
 };
 
 export type IngestEvent = {
@@ -116,8 +125,6 @@ export const CANARY_SECRET = "CANARY_SECRET_7f3a9c2e1b84d056";
 export const CANARY_IBAN = "FR7630006000011234567890189";
 export const CANARY_RAW_NOTES = `patient free-text containing ${CANARY_SECRET}`;
 export const TEST_MASTER_PASSPHRASE = "test-master-passphrase-NOT-FOR-PRODUCTION";
-
-export const DEFAULT_MIN_BUCKET_SIZE = 5;
 
 export const HEALTH_TOOL = "health_aggregate";
 export const FINANCE_TOOL = "finance_aggregate";

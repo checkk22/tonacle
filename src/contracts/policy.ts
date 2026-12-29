@@ -31,7 +31,7 @@ export type McpPolicyGrammar<
   /**
    * Allowlisted INPUT field paths of the kind schema.
    * In `aggregate_only`: must include `"value"` (the aggregatable source field) —
-   * NOT the fixed aggregate OUTPUT keys (`AGGREGATE_FIELDS`: count/avg/min/max/bucket).
+   * NOT the fixed aggregate OUTPUT keys (`AGGREGATE_FIELDS`: count/avg/bucket).
    * In `filtered`: strict projection onto these fields only. `raw_notes` is
    * ingest-only and is not a `MetricExposableFieldPath`.
    */
@@ -40,8 +40,8 @@ export type McpPolicyGrammar<
   /** Integer ≥ server floor ({@link DEFAULT_MIN_BUCKET_SIZE}). */
   readonly min_bucket_size: number;
   readonly expires_at: string;
-  /** Optional cap used by harness B6 public-token proofs. */
-  readonly max_sensitivity?: Sensitivity;
+  /** Required observation cap (B6 public-token proofs use `"public"`). */
+  readonly max_sensitivity: Sensitivity;
 };
 
 export type AggregateOnlyResult = AggregatePayload;
@@ -65,7 +65,7 @@ export const McpPolicySchema = z
         message: `min_bucket_size must be >= ${DEFAULT_MIN_BUCKET_SIZE}`,
       }),
     expires_at: iso8601ExpiresAt,
-    max_sensitivity: z.enum(SENSITIVITY_LEVELS).optional(),
+    max_sensitivity: z.enum(SENSITIVITY_LEVELS),
   })
   .strict()
   .superRefine((policy, ctx) => {
@@ -104,8 +104,6 @@ export const AggregatePayloadSchema = z
   .object({
     count: z.number(),
     avg: z.number(),
-    min: z.number(),
-    max: z.number(),
     bucket: z.string(),
   })
   .strict() satisfies z.ZodType<AggregateOnlyResult>;

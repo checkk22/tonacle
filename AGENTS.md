@@ -4,11 +4,15 @@
 
 Do not declare a vault slice done without the full output of `npm run verify`. See `.cursor/skills/verify/SKILL.md`.
 
+## No backward compatibility (until real data)
+
+Nobody uses tonacle with real data yet. **Do not preserve backward compatibility** and **do not write data migrations** for older on-disk layouts or contracts. Break contracts and edit existing SQL schemas in place (`001_*.sql`, etc.) instead of stacking additive migrations or compatibility shims. This rule holds until the first release that stores real personal data.
+
 ## Tranche 1 — product vault
 
 Product binary: `dist/src/cli.js` (`tonacle serve` / `tonacle admin`). Implements the ports in `src/contracts/` under `src/vault/` and `src/storage/domains.ts`.
 
-- Scope: kind `metric`, policy mode `aggregate_only` only (`filtered` refused at mint). `aggregate_only` requires `"value"` in `allowed_fields` (zod). Aggregate tool args are only `{ metric }` (strict).
+- Scope: kind `metric`, policy mode `aggregate_only` only (`filtered` refused at mint). `aggregate_only` requires `"value"` in `allowed_fields` and a required `max_sensitivity` (zod). Aggregate tool args are only `{ metric }` (strict). Published aggregates use `count`/`avg`/`bucket` only (no `min`/`max`), on strides of at least `min_bucket_size` aligned to the server grid (`DEFAULT_MIN_BUCKET_SIZE`).
 - Tokens: CSPRNG raw secrets, **hashed only** in SQLCipher `control.db` (HKDF info `tonacle-control`, 7th key). Expiration + revocation checked on every request (no cache); cross-process revoke is visible.
 - HTTP: loopback bind only (`127.0.0.1`, `::1`); body capped at 64 KiB; Host/Origin checks; stateless MCP Streamable HTTP (official SDK) with JSON responses, one `<domain>_aggregate` tool per domain. Wire denial is exactly the opaque envelope (no `MCP error` prefix). Internal MCP errors → opaque denial. Audit is written before any data return; audit failure yields no data.
 - Sensitivity floor enforced in storage `insertRecord` **and** SQLite (`002_domain_floor.sql`: immutable `sensitivity_floor`, fail-closed INSERT/UPDATE triggers).

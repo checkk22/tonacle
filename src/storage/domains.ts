@@ -16,7 +16,12 @@ export type AnyDomainDb = { [D in Domain]: DomainDb<D> }[Domain];
 
 export type DomainStore = DomainStoragePort<Domain> & {
   handle(domain: Domain): AnyDomainDb;
-  metricStats(db: AnyDomainDb, metric: string, allowed: readonly Sensitivity[]): MetricStats;
+  metricStats(
+    db: AnyDomainDb,
+    metric: string,
+    allowed: readonly Sensitivity[],
+    limit?: number,
+  ): MetricStats;
   close(): void;
 };
 
@@ -70,8 +75,8 @@ export function openDomainStore(
     async tombstone(db, marker) {
       connection(db).tombstoneRecord(marker);
     },
-    metricStats(db, metric, allowed) {
-      return connection(db).metricStats(metric, allowed);
+    metricStats(db, metric, allowed, limit) {
+      return connection(db).metricStats(metric, allowed, limit);
     },
     close() {
       for (const conn of connections.values()) conn.close();

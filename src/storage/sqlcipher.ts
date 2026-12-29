@@ -1,4 +1,5 @@
 import { hkdfSync } from "node:crypto";
+import { chmodSync, existsSync } from "node:fs";
 import Database from "better-sqlite3-multiple-ciphers";
 import type { Domain } from "../contracts/domain.js";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
@@ -45,9 +46,14 @@ export type TokenRow = {
 export type MetricStats = {
   count: number;
   avg: number | null;
-  min: number | null;
-  max: number | null;
 };
+
+/** Owner-only DB file. SQLite gives new journal/WAL/shm files the same mode. */
+function restrictDbFiles(filePath: string): void {
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    if (existsSync(filePath + suffix)) chmodSync(filePath + suffix, 0o600);
+  }
+}
 
 /**
  * Closed handle — never exposes better-sqlite3 Database.
@@ -90,7 +96,11 @@ export type SealedSqlCipherDb = {
     point: { metric: string; value: number; ts: string },
   ): void;
   tombstoneRecord(marker: Tombstone): void;
-  metricStats(metric: string, sensitivities: readonly string[]): MetricStats;
+  metricStats(
+    metric: string,
+    sensitivities: readonly string[],
+    limit?: number,
+  ): MetricStats;
   insertToken(row: TokenRow): void;
   findTokenByHash(tokenHash: string): TokenRow | undefined;
   revokeToken(tokenId: string): boolean;
@@ -296,17 +306,24 @@ function seal(raw: RawDb): SealedSqlCipherDb {
           .run(marker.tombstoned_at, marker.record_id);
       })();
     },
-    metricStats(metric, sensitivities): MetricStats {
-      return raw
-        .prepare(
-          `SELECT COUNT(*) AS count, AVG(m.value) AS avg,
-                  MIN(m.value) AS min, MAX(m.value) AS max
-           FROM metric_points m JOIN records r ON r.id = m.record_id
+    metricStats(metric, sensitivities, limit): MetricStats {
+      const filter = `FROM metric_points m JOIN records r ON r.id = m.record_id
            WHERE m.metric = ? AND r.kind = 'metric' AND r.tombstoned_at IS NULL
              AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
-             AND r.sensitivity IN (SELECT value FROM json_each(?))`,
+             AND r.sensitivity IN (SELECT value FROM json_each(?))`;
+      if (limit === undefined) {
+        return raw
+          .prepare(`SELECT COUNT(*) AS count, AVG(m.value) AS avg ${filter}`)
+          .get(metric, JSON.stringify(sensitivities)) as MetricStats;
+      }
+      // Prefix in stable insertion order (metric_points.rowid).
+      return raw
+        .prepare(
+          `SELECT COUNT(*) AS count, AVG(v) AS avg FROM (
+             SELECT m.value AS v ${filter} ORDER BY m.rowid ASC LIMIT ?
+           )`,
         )
-        .get(metric, JSON.stringify(sensitivities)) as MetricStats;
+        .get(metric, JSON.stringify(sensitivities), limit) as MetricStats;
     },
     insertToken(row): void {
       raw
@@ -352,7 +369,10 @@ export function openSqlCipher(
   key: Buffer | Uint8Array,
   opts: { readonly?: boolean } = {},
 ): SealedSqlCipherDb {
-  return seal(openRaw(filePath, key, opts));
+  if (!opts.readonly) restrictDbFiles(filePath);
+  const sealed = seal(openRaw(filePath, key, opts));
+  if (!opts.readonly) restrictDbFiles(filePath);
+  return sealed;
 }
 
 export function deriveDomainKey(

@@ -10,7 +10,7 @@ import { freshRequestId, policyEvaluator, type Vault } from "./vault.js";
 const toolName = (domain: string) => `${domain}_aggregate`;
 const ArgsSchema = z.object({ metric: z.string().min(1) }).strict();
 
-export type GatewayReply = { status: number; body: unknown };
+export type GatewayReply = { status: number; body: unknown; audited?: boolean };
 
 export function denialReply(id: unknown, status = 200): GatewayReply {
   const safeId = typeof id === "string" || typeof id === "number" ? id : null;
@@ -24,6 +24,7 @@ async function dispatch(
   vault: Vault,
   rawToken: string,
   request: { method: string; params?: unknown },
+  state: { audited: boolean },
 ): Promise<Result> {
   const now = new Date();
   const requestId = freshRequestId();
@@ -36,6 +37,11 @@ async function dispatch(
         policy &&
         policyEvaluator.evaluate({ policy, domain, kind: "metric", fieldPaths: ["value"], now }).allow,
     );
+    // An empty list is the refusal of this method for an identified token.
+    const token_id = vault.tokens.auditIdOf(rawToken);
+    if (domains.length === 0 && token_id !== "unknown") {
+      await vault.audit.append({ decision: "deny", token_id, ts: now.toISOString() });
+    }
     return {
       tools: domains.map((domain) => ({
         name: toolName(domain),
@@ -51,12 +57,14 @@ async function dispatch(
   }
   if (request.method !== "tools/call") throw new Error("denied");
 
-  const log = (decision: AuditDecision) =>
-    vault.audit.append({
+  const log = (decision: AuditDecision) => {
+    state.audited = true;
+    return vault.audit.append({
       decision,
       token_id: verified?.token.token_id ?? vault.tokens.auditIdOf(rawToken),
       ts: now.toISOString(),
     });
+  };
 
   let payload = null;
   try {
@@ -95,6 +103,7 @@ export async function handleMcp(
   rawToken: string,
   request: Request,
 ): Promise<GatewayReply> {
+  const state = { audited: false };
   let id: unknown = null;
   const server = new Server(
     { name: "tonacle", version: "0.1.0" },
@@ -106,7 +115,7 @@ export async function handleMcp(
       return denialReply(null, 400);
     }
     id = (message as { id?: unknown }).id ?? null;
-    server.fallbackRequestHandler = (req) => dispatch(vault, rawToken, req);
+    server.fallbackRequestHandler = (req) => dispatch(vault, rawToken, req, state);
     const transport = new WebStandardStreamableHTTPServerTransport({
       enableJsonResponse: true,
     });
@@ -116,11 +125,11 @@ export async function handleMcp(
     const reply = (await response.json()) as { result?: unknown; error?: unknown };
     // Whatever the SDK produced, only a result or the opaque envelope goes out.
     if (response.status !== 200 || reply.error !== undefined || reply.result === undefined) {
-      return denialReply(id, response.status);
+      return { ...denialReply(id, response.status), audited: state.audited };
     }
     return { status: 200, body: { jsonrpc: "2.0", id, result: reply.result } };
   } catch {
-    return denialReply(id);
+    return { ...denialReply(id), audited: state.audited };
   } finally {
     await server.close();
   }
