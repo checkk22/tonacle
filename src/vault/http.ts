@@ -41,9 +41,28 @@ export async function startServer(vault: Vault, host: string, port: number) {
   assertLoopback(host);
   let authorities: string[] = [];
 
+  const bearer = (req: IncomingMessage) =>
+    /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] ?? "";
+
+  /** Every refusal of an identified token is audited once, whatever layer refused it. */
+  async function handle(req: IncomingMessage): Promise<GatewayReply> {
+    const reply = await route(req).catch(() =>
+      req.url === "/mcp" ? denialReply(null) : httpError(500, "INTERNAL"),
+    );
+    const refused = reply.status >= 400 || (reply.body as { error?: unknown } | undefined)?.error !== undefined;
+    // GET /mcp is the MCP client's routine probe for an optional event stream.
+    const probe = req.method === "GET" && req.url === "/mcp" && reply.status === 405;
+    if (refused && !reply.audited && !probe) {
+      const token_id = vault.tokens.auditIdOf(bearer(req));
+      if (token_id !== "unknown") {
+        await vault.audit.append({ decision: "deny", token_id, ts: new Date().toISOString() });
+      }
+    }
+    return reply;
+  }
+
   async function route(req: IncomingMessage): Promise<GatewayReply> {
-    vault.lockDown();
-    const { host: authority, origin, authorization } = req.headers;
+    const { host: authority, origin } = req.headers;
     if (!authority || !authorities.includes(authority.toLowerCase())) {
       return httpError(403, "FORBIDDEN");
     }
@@ -55,12 +74,12 @@ export async function startServer(vault: Vault, host: string, port: number) {
 
     const body = await readBody(req);
     if (body === null) return httpError(413, "PAYLOAD_TOO_LARGE");
-    const token = /^Bearer +(\S+)$/i.exec(authorization ?? "")?.[1] ?? "";
+    const token = bearer(req);
 
     if (req.url === "/ingest") {
       return (await vault.ingestEvent(token, body))
         ? { status: 200, body: { ok: true } }
-        : httpError(403, "PERMISSION_DENIED");
+        : { ...httpError(403, "PERMISSION_DENIED"), audited: true };
     }
     const headers = new Headers();
     for (const name of ["accept", "content-type", "mcp-protocol-version"]) {
@@ -75,7 +94,7 @@ export async function startServer(vault: Vault, host: string, port: number) {
   }
 
   const server = createServer({ requestTimeout: 10_000 }, (req, res) => {
-    route(req)
+    handle(req)
       .catch(() => (req.url === "/mcp" ? denialReply(null) : httpError(500, "INTERNAL")))
       .then((reply) => send(res, reply))
       .catch(() => res.destroy());

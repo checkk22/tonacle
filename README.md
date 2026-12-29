@@ -57,6 +57,12 @@ kill "$PID"
 
 La clé maître se transmet par `--master-key-file` (mode `0600`), `--master-key-fd` ou `--master-key-stdin`. Les jetons d'ingestion expirent après 30 jours, sauf si `--expires-at` est fourni.
 
-Les agrégats ne changent que par paliers d'au moins `min_bucket_size` points visibles (grille commune au plancher serveur). Limites restantes : des doublons ingérés, la suppression (tombstone) d'enregistrements, ou le recoupement entre plusieurs jetons peuvent encore fuiter de l'information.
+## Limites des agrégats
+
+L'agrégat porte sur les premiers points visibles, dans leur ordre d'insertion. Le palier vaut `min_bucket_size` arrondi au multiple de 5 supérieur, et la réponse ne change qu'à chaque palier complet. Ces protections laissent plusieurs fuites possibles :
+
+- **Doublons ingérés** : chaque envoi compte comme un point. Une même mesure ingérée cinq fois, par exemple lors d'un rejeu, suffit à remplir un palier et sa valeur devient la moyenne. Quelqu'un qui peut aussi ingérer des valeurs connues peut compléter un palier et en déduire le point manquant.
+- **Suppression d'enregistrements** : un enregistrement supprimé (tombstone) ou dont la sensibilité est relevée décale les points suivants. Comparer les réponses avant et après peut isoler un seul point.
+- **Recoupement entre plusieurs jetons** : deux jetons aux `max_sensitivity` différents voient des ensembles de points différents, dont l'écart peut être inférieur à 5. Même avec un plafond identique, un jeton à petit palier révèle des groupes plus fins que ceux d'un jeton à grand palier. Ne confiez pas plusieurs jetons à un même lecteur.
 
 Le binaire sous test est désigné par `TONACLE_BIN` (défaut : `dist/src/cli.js`). Voir `.cursor/skills/verify/SKILL.md` et `ARCHITECTURE.md`.

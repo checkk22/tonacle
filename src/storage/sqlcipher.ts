@@ -1,6 +1,5 @@
 import { hkdfSync } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync } from "node:fs";
-import path from "node:path";
+import { chmodSync, existsSync } from "node:fs";
 import Database from "better-sqlite3-multiple-ciphers";
 import type { Domain } from "../contracts/domain.js";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
@@ -49,18 +48,10 @@ export type MetricStats = {
   avg: number | null;
 };
 
-/** dataDir 0700 and every file inside (DB + SQLite sidecars) 0600. */
-export function lockDownDataDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  for (const name of readdirSync(dir)) {
-    chmodSync(path.join(dir, name), 0o600);
-  }
-}
-
-function lockDownDbFile(filePath: string): void {
-  for (const p of [filePath, `${filePath}-wal`, `${filePath}-shm`, `${filePath}-journal`]) {
-    if (existsSync(p)) chmodSync(p, 0o600);
+/** Owner-only DB file. SQLite gives new journal/WAL/shm files the same mode. */
+function restrictDbFiles(filePath: string): void {
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    if (existsSync(filePath + suffix)) chmodSync(filePath + suffix, 0o600);
   }
 }
 
@@ -378,8 +369,9 @@ export function openSqlCipher(
   key: Buffer | Uint8Array,
   opts: { readonly?: boolean } = {},
 ): SealedSqlCipherDb {
+  if (!opts.readonly) restrictDbFiles(filePath);
   const sealed = seal(openRaw(filePath, key, opts));
-  lockDownDbFile(filePath);
+  if (!opts.readonly) restrictDbFiles(filePath);
   return sealed;
 }
 

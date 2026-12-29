@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
   DEFAULT_MIN_BUCKET_SIZE,
@@ -26,11 +27,7 @@ import {
 import { newRequestId } from "../contracts/tokens.js";
 import { openDomainStore } from "../storage/domains.js";
 import { applyAuditMigration, applyControlMigration } from "../storage/migrate.js";
-import {
-  deriveControlKey,
-  lockDownDataDir,
-  openSqlCipher,
-} from "../storage/sqlcipher.js";
+import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { openAuditLog } from "./audit.js";
 import { keyProvider } from "./keys.js";
 import { createTokenService, isBoundToRequest } from "./tokens.js";
@@ -55,7 +52,8 @@ export const freshRequestId = () => Object.freeze(newRequestId<string>(randomUUI
 export type Vault = ReturnType<typeof openVault>;
 
 export function openVault(dataDir: string, master: Uint8Array) {
-  lockDownDataDir(dataDir);
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  chmodSync(dataDir, 0o700);
   const keys = keyProvider.deriveKeys(master, "health");
   const store = openDomainStore(
     dataDir,
@@ -68,7 +66,6 @@ export function openVault(dataDir: string, master: Uint8Array) {
     deriveControlKey(master),
   );
   applyControlMigration(controlDb);
-  lockDownDataDir(dataDir);
 
   const audit = openAuditLog(auditDb, keys.auditChainHmacKey);
   const tokens = createTokenService(controlDb);
@@ -120,7 +117,7 @@ export function openVault(dataDir: string, master: Uint8Array) {
       const floor = Math.max(DEFAULT_MIN_BUCKET_SIZE, policy.min_bucket_size, min_bucket_size);
       // Publish only full strides of the common grid (anti-differentiation).
       const published = publishedPointCount(visible, floor);
-      if (published === 0) return null;
+      if (!(published > 0)) return null;
       const stats = store.metricStats(db, metric, allowed, published);
       const payload = AggregatePayloadSchema.safeParse({
         count: stats.count,
@@ -190,7 +187,6 @@ export function openVault(dataDir: string, master: Uint8Array) {
     ingest,
     aggregate,
     ingestEvent,
-    lockDown: () => lockDownDataDir(dataDir),
     close() {
       store.close();
       auditDb.close();
