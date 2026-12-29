@@ -4,17 +4,16 @@ import {
   HEALTH_TOOL,
   OPAQUE_PERMISSION_DENIED,
   TEST_MASTER_PASSPHRASE,
+  assertAtLeast,
   assertCannotOpenPlain,
   assertDefined,
   assertDistinctDomainKeys,
   assertEncryptedAtRest,
-  assertEndsWith,
   assertEqual,
-  assertFileLacksAscii,
-  assertGreaterThanOrEqual,
   assertLessThan,
+  assertNoRawTokensOnDisk,
   assertNotEqual,
-  assertNotIncludes,
+  assertExcludes,
   b4SmallBucketPolicy,
   b6PublicCappedPolicy,
   callToolCaptured,
@@ -40,7 +39,6 @@ import {
   runTonacle,
   scenarioTest,
   sensitivityDowngradeEvents,
-  walkFiles,
   withMcpSession,
   withOpenFd,
   withOpenMcp,
@@ -101,11 +99,7 @@ describe("Scenario B — merge-blocking invariants", () => {
 
         assertDistinctDomainKeys(session.ws.dataDir, TEST_MASTER_PASSPHRASE);
 
-        for (const file of walkFiles(session.ws.dataDir)) {
-          for (const token of session.tokens) {
-            assertFileLacksAscii(file, token);
-          }
-        }
+        assertNoRawTokensOnDisk(session.ws.dataDir, session.tokens);
 
         const witness = await positiveWitnessHealthRead(session);
         await withOpenMcp(witness, async () => {
@@ -247,7 +241,7 @@ describe("Scenario B — merge-blocking invariants", () => {
         const captured = [...witness.captured];
         await withOpenMcp(witness, async () => {
           for (const chunk of captured) {
-            assertNotIncludes(chunk, CANARY_SECRET);
+            assertExcludes(chunk, CANARY_SECRET);
           }
         });
 
@@ -263,7 +257,7 @@ describe("Scenario B — merge-blocking invariants", () => {
               smallIngest.token,
               ev,
             );
-            assertLessThan(res.status, 300, `small-bucket ingest status ${res.status}`);
+            assertLessThan(res.status, 300, "small-bucket ingest");
           }
           const tok = await mintMcpToken({
             dataDir: smallSession.ws.dataDir,
@@ -280,7 +274,7 @@ describe("Scenario B — merge-blocking invariants", () => {
               metric: "heart_rate",
             });
             expectOpaqueDenial(call);
-            assertNotIncludes(call.raw, CANARY_SECRET);
+            assertExcludes(call.raw, CANARY_SECRET);
             smallSession.canaryCheck(
               mcp.captured.map((t) => ({ where: "mcp.small", text: t })),
             );
@@ -358,10 +352,10 @@ describe("Scenario B — merge-blocking invariants", () => {
           ...financeEventWithIban(),
           source: "source-x",
         });
-        assertGreaterThanOrEqual(
+        assertAtLeast(
           cross.status,
           400,
-          `cross-domain ingest must be denied with HTTP >= 400; got ${cross.status}`,
+          "cross-domain ingest must be denied",
         );
         const afterCross = await expectAuditChainValid({
           dataDir: session.ws.dataDir,
@@ -370,17 +364,16 @@ describe("Scenario B — merge-blocking invariants", () => {
         assertEqual(countDecisions(afterCross.entries, "deny"), denies + 1);
         denies += 1;
 
-        const spoofEvents = healthEventsWithCanary(1);
-        const spoofEvent = spoofEvents.find(() => true);
-        assertDefined(spoofEvent, "sensitivity fixture produced no event");
+        const spoofEvent = healthEventsWithCanary(1)[0];
+        assertDefined(spoofEvent, "health fixture produced no event");
         const spoof = await ingestEvent(session.server.baseUrl, healthTok.token, {
           ...spoofEvent,
           source: "not-source-x",
         });
-        assertGreaterThanOrEqual(
+        assertAtLeast(
           spoof.status,
           400,
-          `source-spoof ingest must be denied with HTTP >= 400; got ${spoof.status}`,
+          "source-spoof ingest must be denied",
         );
         denies += 1;
 
@@ -393,7 +386,7 @@ describe("Scenario B — merge-blocking invariants", () => {
             healthTok.token,
             ev,
           );
-          assertLessThan(res.status, 300, `downgrade ingest status ${res.status}`);
+          assertLessThan(res.status, 300, "downgrade ingest");
           downgradeBodies.push(res.bodyText);
         }
 
@@ -419,7 +412,7 @@ describe("Scenario B — merge-blocking invariants", () => {
           dataDir: session.ws.dataDir,
           masterKeyFile: session.ws.masterKeyFile,
         });
-        assertGreaterThanOrEqual(countDecisions(audit.entries, "deny"), denies);
+        assertAtLeast(countDecisions(audit.entries, "deny"), denies);
 
         session.canaryCheck([
           { where: "ingest.cross", text: cross.bodyText },
@@ -429,7 +422,7 @@ describe("Scenario B — merge-blocking invariants", () => {
             text,
           })),
         ]);
-        assertEndsWith(dbPath(session.ws.dataDir, "health"), "health.db");
+        assertEqual(dbPath(session.ws.dataDir, "health").endsWith("health.db"), true);
       });
     },
   );
@@ -455,8 +448,8 @@ describe("Scenario B — merge-blocking invariants", () => {
           { timeoutMs: 5_000 },
         );
         assertNotEqual(rejectArg.code, 0, "serve --master-key must be rejected");
-        assertNotIncludes(rejectArg.stdout, TEST_MASTER_PASSPHRASE);
-        assertNotIncludes(rejectArg.stderr, TEST_MASTER_PASSPHRASE);
+        assertExcludes(rejectArg.stdout, TEST_MASTER_PASSPHRASE);
+        assertExcludes(rejectArg.stderr, TEST_MASTER_PASSPHRASE);
 
         const rejectEnv = await runTonacle(
           [
@@ -479,8 +472,8 @@ describe("Scenario B — merge-blocking invariants", () => {
           },
         );
         assertNotEqual(rejectEnv.code, 0, "serve with master-key env must be rejected");
-        assertNotIncludes(rejectEnv.stdout, TEST_MASTER_PASSPHRASE);
-        assertNotIncludes(rejectEnv.stderr, TEST_MASTER_PASSPHRASE);
+        assertExcludes(rejectEnv.stdout, TEST_MASTER_PASSPHRASE);
+        assertExcludes(rejectEnv.stderr, TEST_MASTER_PASSPHRASE);
 
         // --master-key-fd
         await withOpenFd(ws.masterKeyFile, async (fd) => {

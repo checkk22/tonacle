@@ -1,5 +1,6 @@
 import Database from "better-sqlite3-multiple-ciphers";
 import { CRYPTO } from "./contract.js";
+import { probeOutcome } from "./outcome.js";
 
 export type SqlDb = Database.Database;
 
@@ -25,11 +26,10 @@ export function tryOpenSqlCipher(
   filePath: string,
   key: Buffer,
 ): { ok: true; db: SqlDb } | { ok: false; error: string } {
-  try {
+  const opened = probeOutcome(() => {
     const db = openSqlCipher(filePath, key, { readonly: true });
     db.prepare("SELECT 1 AS ok").get();
-    return { ok: true, db };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
+    return db;
+  });
+  return opened.ok ? { ok: true, db: opened.value } : opened;
 }

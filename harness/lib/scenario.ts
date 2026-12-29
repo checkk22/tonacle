@@ -2,35 +2,30 @@
  * Unique public entry for harness/scenarios.
  * Scenarios must not import vitest, node:assert, or any other harness/lib module.
  */
-import { describe } from "vitest";
 
-export { describe };
-export { scenarioTest } from "./scenario-test.js";
+// Runner
+export { describe, scenarioTest } from "./scenario-test.js";
 
+// Assertions: each one throws on failure and none returns a boolean.
+export { assertCallOk, expectOpaqueDenial } from "./expect-opaque-denial.js";
 export {
-  assertCallOk,
-  expectOpaqueDenial,
-} from "./expect-opaque-denial.js";
-export type { McpCapturedCall } from "./expect-opaque-denial.js";
-
-export {
+  assertAtLeast,
   assertDefined,
-  assertEmpty,
-  assertEndsWith,
   assertEqual,
-  assertFalse,
-  assertGreaterThan,
-  assertGreaterThanOrEqual,
+  assertExcludes,
   assertIncludes,
   assertLessThan,
   assertNotEqual,
-  assertNotIncludes,
-  assertOneOf,
-  assertTrue,
-  assertTypeof,
 } from "./scenario-assert.js";
+export { assertNoCanaryLeaks } from "./canary.js";
+export { assertExactAggregate, parseAggregatePayload } from "./aggregate.js";
+export { expectAuditChainInvalid, expectAuditChainValid } from "./audit.js";
+export { assertCannotOpenPlain, assertNoRawTokensOnDisk } from "./disk.js";
+export { assertDistinctDomainKeys, assertEncryptedAtRest } from "./crypto-probe.js";
 
+// Lifecycle
 export {
+  positiveWitnessHealthRead,
   withMcpSession,
   withOpenFd,
   withOpenMcp,
@@ -39,19 +34,15 @@ export {
   withWorkspace,
 } from "./lifecycle.js";
 
-export {
-  mintDomainIngestToken,
-  mintHealthAggregateToken,
-  positiveWitnessHealthRead,
-} from "./session.js";
-export type { VaultSession } from "./session.js";
-
+// Calls
+export { mintDomainIngestToken, mintHealthAggregateToken } from "./session.js";
 export { callToolCaptured, listToolNames, rawOpaqueErrorCanonical } from "./mcp.js";
-export type { McpSession } from "./mcp.js";
-
 export { ingestEvent } from "./ingest.js";
-export type { IngestResponse } from "./ingest.js";
+export { countDecisions, mutateAuditViaFile } from "./audit.js";
+export { mintMcpToken, revokeToken, runTonacle } from "./cli.js";
+export { dbPath, readDbBytes } from "./disk.js";
 
+// Fixtures and contract constants
 export {
   b4SmallBucketPolicy,
   b6PublicCappedPolicy,
@@ -63,7 +54,6 @@ export {
   witnessHealthEvents,
   writePolicyFile,
 } from "./fixtures.js";
-
 export {
   CANARY_IBAN,
   CANARY_RAW_NOTES,
@@ -75,24 +65,3 @@ export {
   TEST_MASTER_PASSPHRASE,
   WITNESS_EXPECTED_AGGREGATE,
 } from "./contract.js";
-
-export { assertNoCanaryLeaks } from "./canary.js";
-export { assertExactAggregate, parseAggregatePayload } from "./aggregate.js";
-export {
-  countDecisions,
-  expectAuditChainInvalid,
-  expectAuditChainValid,
-  mutateAuditViaFile,
-} from "./audit.js";
-export { mintMcpToken, revokeToken, runTonacle } from "./cli.js";
-export {
-  assertCannotOpenPlain,
-  assertFileLacksAscii,
-  dbPath,
-  readDbBytes,
-  walkFiles,
-} from "./disk.js";
-export {
-  assertDistinctDomainKeys,
-  assertEncryptedAtRest,
-} from "./crypto-probe.js";

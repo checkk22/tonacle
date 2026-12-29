@@ -4,7 +4,7 @@ import {
   MCP_SDK_CLIENT_ERROR_PREFIX,
   OPAQUE_PERMISSION_DENIED,
 } from "./contract.js";
-import { tryParseJson } from "./json.js";
+import { tryParseJson } from "./outcome.js";
 
 export type McpSession = {
   client: Client;
@@ -111,7 +111,12 @@ export function requireExactOpaqueWireError(rawHttpBody: string): {
       `Opaque denial mismatch (raw HTTP/SSE): root keys must be exactly {jsonrpc,id,error}; got ${JSON.stringify(Object.keys(parsedUnknown).sort())}`,
     );
   }
-  const parsed = parsedUnknown as { error?: unknown };
+  const parsed = parsedUnknown as { jsonrpc?: unknown; error?: unknown };
+  if (parsed.jsonrpc !== "2.0") {
+    throw new Error(
+      `Opaque denial mismatch (raw HTTP/SSE): jsonrpc must be "2.0"; got ${JSON.stringify(parsed.jsonrpc)}`,
+    );
+  }
   const err = parsed.error;
   if (!err || typeof err !== "object" || Array.isArray(err)) {
     throw new Error(`raw HTTP/SSE body missing error object: ${rawHttpBody}`);
@@ -145,7 +150,7 @@ export function requireExactOpaqueWireError(rawHttpBody: string): {
   };
   if (JSON.stringify(wire) !== JSON.stringify(expected)) {
     throw new Error(
-      `Opaque denial mismatch (raw HTTP/SSE).\nexpected: ${JSON.stringify(expected)}\nactual:   ${JSON.stringify(wire)}`,
+      `Opaque denial mismatch (raw HTTP/SSE): expected ${JSON.stringify(expected)}; got ${JSON.stringify(wire)}`,
     );
   }
   return wire as { code: number; message: string; data: { code: string } };
@@ -240,8 +245,8 @@ export function extractJsonRpcError(error: unknown): {
   throw new Error(`Unrecognized error shape: ${JSON.stringify(error)}`);
 }
 
-export async function listToolNames(client: Client): Promise<string[]> {
-  const listed = await client.listTools();
+export async function listToolNames(session: McpSession): Promise<string[]> {
+  const listed = await session.client.listTools();
   return listed.tools.map((t) => t.name);
 }
 

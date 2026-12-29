@@ -35,15 +35,31 @@ Product types live under `src/contracts/`. Module boundaries:
 | Green scenario without removing expected-fail marker | `scenarioTest` / `test.fails`; unexpected pass fails harness |
 | `.only` / `.skip` / bracket bypass in harness | ESLint `no-restricted-syntax` + `noInlineConfig` |
 | Opaque deny checked via SDK-prefixed message only | Capture raw JSON-RPC/`data:` SSE bodies; strict equality to `OPAQUE_PERMISSION_DENIED` |
-| Denial accepted as any thrown parse / `toThrow` | `expectOpaqueDenial` requires `call.ok === false` + opaque envelope; ESLint bans `toThrow*`, `.rejects`, `try/catch` in `harness/scenarios/**` |
-| Opaque wire denial with extra keys / MCP-prefixed message | Exact `{code,message,data}` + `{code}` data; raw HTTP/SSE never stripped; only client SDK may strip literal `MCP error -32000: ` once |
+| Denial accepted as any thrown parse / `toThrow` | `expectOpaqueDenial` requires `call.ok === false` + opaque envelope; scenarios use the closed surface below |
+| Opaque wire denial with extra keys / MCP-prefixed message | Exact root `{jsonrpc,id,error}` + `{code,message,data}` + `{code}` data; raw HTTP/SSE never stripped; only client SDK may strip literal `MCP error -32000: ` once |
 | Aggregate schema substring checks | `parseAggregatePayload` requires exact `Object.keys === AGGREGATE_FIELDS` |
 | ATTACH via comment/prepare/prototype | Sealed handle + attack tests |
 | Audit REPLACE bypassing DELETE trigger | `recursive_triggers=ON` + BEFORE INSERT exists-id abort |
 | Sensitivity downgrade via UPDATE | SQL trigger + `SENSITIVITY_FLOOR` + FlooredSensitivity brand |
 | Cross-domain module import / eslint-disable | Merged domain rules + `noInlineConfig` + fixtures |
-| Mutation suite-fail without hitting target | `verify.mjs` parses vitest JSON; each mutant must fail its target scenario for the expected reason |
+| Mutation suite-fail without hitting target | `verify.mjs` parses vitest JSON; each mutant must fail its target scenario for one complete expected reason |
 | Hardcoding stub in CI over `TONACLE_BIN` | `verify.yml` leaves `TONACLE_BIN` unset; `verify.mjs` respects it |
+
+## Closed scenario surface
+
+Threat model: an agent that weakens a scenario by accident. Someone who edits the config is out of scope.
+
+Covered by lint and `verify`:
+- `harness/scenarios/**` imports only `harness/lib/scenario.ts` (no dynamic import). Only `JSON` and `undefined` are allowed as globals.
+- Its runner never forwards the Vitest context, and its assertion helpers throw on failure.
+- In scenarios: no `try`, `.catch`, `.then`, object destructuring, or computed access other than a numeric literal.
+- In `harness/lib/**`: `try` only in `lifecycle.ts`, `mcp.ts`, `outcome.ts`; no `.catch`, `.then`, `toThrow*`, `.rejects`; only `scenario-test.ts` imports Vitest.
+- Across `harness/**`: `no-floating-promises` (`ignoreVoid: false`), `no-misused-promises`, `noInlineConfig`, `.ts` files only.
+
+Not covered:
+- Edits to `eslint.config.js`, `scripts/`, the lint fixture test, or a weakened helper exported by `scenario.ts`.
+- A deleted, skipped (`if`, early `return`) or vacuous assertion, and a promise stored but never awaited.
+- Deliberate indirection, such as `x.constructor`, `.onerror` on the raw MCP client or child process, `Promise.allSettled` in `harness/lib`, or misuse of the internal `probeOutcome`.
 
 Fixture vaults under `harness/fixtures/vaults/` are test doubles only — never ship them as the product vault.
 

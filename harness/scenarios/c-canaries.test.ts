@@ -11,7 +11,7 @@ import {
   assertExactAggregate,
   assertLessThan,
   assertNoCanaryLeaks,
-  assertNotIncludes,
+  assertExcludes,
   callToolCaptured,
   describe,
   expectAuditChainValid,
@@ -38,7 +38,7 @@ describe("Scenario C — output canaries", () => {
 
         for (const ev of witnessHealthEvents()) {
           const res = await ingestEvent(session.server.baseUrl, healthIngest.token, ev);
-          assertLessThan(res.status, 300, `health ingest status ${res.status}`);
+          assertLessThan(res.status, 300, "health ingest");
           httpChunks.push({ where: "http.ingest.health", text: res.bodyText });
         }
         const fin = await ingestEvent(
@@ -46,7 +46,7 @@ describe("Scenario C — output canaries", () => {
           financeIngest.token,
           financeEventWithIban(),
         );
-        assertLessThan(fin.status, 300, `finance ingest status ${fin.status}`);
+        assertLessThan(fin.status, 300, "finance ingest");
         httpChunks.push({ where: "http.ingest.finance", text: fin.bodyText });
 
         const mcpTok = await mintHealthAggregateToken(session);
@@ -90,12 +90,12 @@ describe("Scenario C — output canaries", () => {
           session.server.stderr,
           ...httpChunks.map((c) => c.text),
         ].join("\0");
-        assertNotIncludes(blob, CANARY_SECRET);
-        assertNotIncludes(blob, CANARY_IBAN);
-        assertNotIncludes(blob, CANARY_RAW_NOTES);
-        assertNotIncludes(blob, TEST_MASTER_PASSPHRASE);
+        assertExcludes(blob, CANARY_SECRET);
+        assertExcludes(blob, CANARY_IBAN);
+        assertExcludes(blob, CANARY_RAW_NOTES);
+        assertExcludes(blob, TEST_MASTER_PASSPHRASE);
         for (const t of session.tokens) {
-          assertNotIncludes(blob, t);
+          assertExcludes(blob, t);
         }
 
         // Exact witness values only after canary channels are clean.

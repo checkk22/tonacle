@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync, watchFile, unwatchFile, existsSync } from "node:fs";
 import { tonacleCommand } from "./bin.js";
-import { tryParseJson } from "./json.js";
+import { tryParseJson } from "./outcome.js";
 
 export type RunningServer = {
   baseUrl: string;

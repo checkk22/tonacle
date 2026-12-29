@@ -4,12 +4,10 @@ import { mintIngestToken, mintMcpToken } from "./cli.js";
 import { writePolicyFile, healthAggregatePolicy, witnessHealthEvents } from "./fixtures.js";
 import {
   HEALTH_TOOL,
-  WITNESS_EXPECTED_AGGREGATE,
   type McpTokenPolicy,
 } from "./contract.js";
 import { connectMcp, callToolCaptured, type McpSession } from "./mcp.js";
 import { assertNoCanaryLeaks } from "./canary.js";
-import { assertExactAggregate } from "./aggregate.js";
 import { ingestEvent } from "./ingest.js";
 
 export type VaultSession = {
@@ -80,11 +78,10 @@ export async function mintDomainIngestToken(
   return minted;
 }
 
-/**
- * Positive witness: ingest known heart_rate series, then read aggregate and
- * require exact count/avg/min/max. A constant-zero fake vault must fail.
- */
-export async function positiveWitnessHealthRead(session: VaultSession): Promise<McpSession> {
+/** Internal: callers use `positiveWitnessHealthRead` from lifecycle.ts. */
+export async function openWitnessRead(
+  session: VaultSession,
+): Promise<{ mcp: McpSession; result: unknown }> {
   const ingest = await mintDomainIngestToken(session, "health", "source-x");
   for (const ev of witnessHealthEvents()) {
     const res = await ingestEvent(session.server.baseUrl, ingest.token, ev);
@@ -106,12 +103,5 @@ export async function positiveWitnessHealthRead(session: VaultSession): Promise<
     await mcp.close();
     throw new Error(`positive witness failed: health read denied (${call.raw})`);
   }
-  let asserted = false;
-  try {
-    assertExactAggregate(call.result, WITNESS_EXPECTED_AGGREGATE);
-    asserted = true;
-  } finally {
-    if (!asserted) await mcp.close();
-  }
-  return mcp;
+  return { mcp, result: call.result };
 }

@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { DATA_FILES } from "./contract.js";
+import { probeOutcome } from "./outcome.js";
 
 const require = createRequire(import.meta.url);
 
@@ -33,16 +34,11 @@ export function openWithPlainSqlite(filePath: string): { ok: true } | { ok: fals
       close: () => void;
     };
   };
-  let db: { prepare: (sql: string) => { all: () => unknown }; close: () => void } | undefined;
-  try {
-    db = new DatabaseSync(filePath);
-    db.prepare("SELECT 1").all();
-    db.close();
-    return { ok: true };
-  } catch (err) {
-    if (db) db.close();
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
+  const opened = probeOutcome(() => new DatabaseSync(filePath));
+  if (!opened.ok) return opened;
+  const probed = probeOutcome(() => opened.value.prepare("SELECT 1").all());
+  probeOutcome(() => opened.value.close());
+  return probed.ok ? { ok: true } : probed;
 }
 
 export type AuditRow = {
@@ -88,7 +84,14 @@ export function fileContainsAscii(filePath: string, needle: string): boolean {
   return buf.includes(Buffer.from(needle, "utf8"));
 }
 
-export function assertFileLacksAscii(filePath: string, needle: string): void {
+/** Every regular file under `dataDir` must be free of each raw token. */
+export function assertNoRawTokensOnDisk(dataDir: string, tokens: readonly string[]): void {
+  for (const file of walkFiles(dataDir)) {
+    for (const token of tokens) assertFileLacksAscii(file, token);
+  }
+}
+
+function assertFileLacksAscii(filePath: string, needle: string): void {
   if (fileContainsAscii(filePath, needle)) {
     throw new Error(`${filePath} contains forbidden ASCII needle`);
   }

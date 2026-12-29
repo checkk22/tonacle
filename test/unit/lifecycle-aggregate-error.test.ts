@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { runWithCleanup } from "../../harness/lib/lifecycle.js";
+import { runWithCleanup, withOpenMcp } from "../../harness/lib/lifecycle.js";
+import type { McpSession } from "../../harness/lib/mcp.js";
 
 describe("lifecycle runWithCleanup", () => {
   it("throws AggregateError containing body and cleanup failures", async () => {
@@ -34,5 +35,23 @@ describe("lifecycle runWithCleanup", () => {
         () => undefined,
       ),
     ).rejects.toBe(bodyErr);
+  });
+});
+
+describe("lifecycle cleanup through a public helper", () => {
+  it("aggregates both failures from withOpenMcp", async () => {
+    const bodyErr = new Error("assertion failed");
+    const cleanupErr = new Error("cleanup failed");
+    const mcp = {
+      close: async () => {
+        throw cleanupErr;
+      },
+    } as unknown as McpSession;
+    await expect(
+      withOpenMcp(mcp, async () => {
+        throw bodyErr;
+      }),
+    ).rejects.toMatchObject({ name: "AggregateError", errors: [bodyErr, cleanupErr] });
+    await expect(withOpenMcp(mcp, async () => undefined)).rejects.toBe(cleanupErr);
   });
 });

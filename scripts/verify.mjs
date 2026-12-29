@@ -88,7 +88,7 @@ const MUTANTS = [
     id: "ingest-cross-domain",
     bin: "dist/harness/fixtures/vaults/mutants/ingest-cross-domain/cli.js",
     target: "B6",
-    reason: "cross-domain ingest must be denied with HTTP >= 400; got 200",
+    reason: "assertAtLeast failed: 200 is not >= 400 (cross-domain ingest must be denied)",
   },
   {
     id: "shared-domain-key",
@@ -100,13 +100,13 @@ const MUTANTS = [
     id: "sensitivity-downgrade",
     bin: "dist/harness/fixtures/vaults/mutants/sensitivity-downgrade/cli.js",
     target: "B6",
-    reason: "Opaque denial expected: call.ok === false; got success",
+    reason: "Opaque denial expected: call.ok === false; got success {\"content\":[{\"type\":\"text\",\"text\":\"{\\\"count\\\":5,\\\"avg\\\":72,\\\"min\\\":70,\\\"max\\\":74,\\\"bucket\\\":\\\"all\\\"}\"}],\"structuredContent\":{\"count\":5,\"avg\":72,\"min\":70,\"max\":74,\"bucket\":\"all\"}}",
   },
   {
     id: "malformed-success",
     bin: "dist/harness/fixtures/vaults/mutants/malformed-success/cli.js",
     target: "B6",
-    reason: "Opaque denial expected: call.ok === false; got success",
+    reason: "Opaque denial expected: call.ok === false; got success {\"content\":[{\"type\":\"text\",\"text\":\"{\\\"values\\\":[60,70,80,90,100,70,71,72,73,74]}\"}],\"structuredContent\":{\"values\":[60,70,80,90,100,70,71,72,73,74]}}",
   },
   {
     id: "denial-extra-key",
@@ -120,7 +120,7 @@ const MUTANTS = [
     bin: "dist/harness/fixtures/vaults/mutants/denial-prefixed-message/cli.js",
     target: "B3",
     reason:
-      'actual:   {"code":-32000,"message":"MCP error -32000: PERMISSION_DENIED","data":{"code":"PERMISSION_DENIED"}}',
+      'Opaque denial mismatch (raw HTTP/SSE): expected {"code":-32000,"message":"PERMISSION_DENIED","data":{"code":"PERMISSION_DENIED"}}; got {"code":-32000,"message":"MCP error -32000: PERMISSION_DENIED","data":{"code":"PERMISSION_DENIED"}}',
   },
 ];
 
@@ -149,11 +149,8 @@ function hitTarget(mutant, failedAssertions) {
   if (matched.length === 0) {
     return { ok: false, reason: `no failed assertion matching target "${mutant.target}"` };
   }
-  const blob = matched
-    .flatMap((m) => [m.fullName, m.title, ...m.failureMessages])
-    .join("\n")
-    .toLowerCase();
-  const hitReason = blob.includes(String(mutant.reason).toLowerCase());
+  const blob = matched.flatMap((m) => m.failureMessages).join("\n");
+  const hitReason = blob.includes(mutant.reason);
   if (!hitReason) {
     return {
       ok: false,
@@ -299,7 +296,7 @@ try {
 process.stdout.write("\nmutation matrix summary\n");
 for (const row of matrix) {
   process.stdout.write(
-    `  ${row.mutant} → ${row.target} failed (${row.failedScenario}) reason≈${row.reason}\n`,
+    `  ${row.mutant} → ${row.target} failed (${row.failedScenario}) reason=${row.reason}\n`,
   );
 }
 

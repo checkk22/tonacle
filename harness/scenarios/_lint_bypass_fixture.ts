@@ -1,49 +1,51 @@
 /**
- * Intentionally illegal bypasses for the closed harness/scenarios surface.
+ * Intentionally illegal code for the closed harness/scenarios surface.
  * Ignored by default `eslint .`; unit tests lint it with `--no-ignore` and
  * compare `eslint -f json` to the exact expected diagnostics.
+ * Each case avoids relying on another case's violation where possible.
  */
 import { expect } from "vitest";
-import { findCanaryLeaks } from "../lib/canary.js";
+import { dbPath } from "../lib/disk.js";
+import { findCanaryLeaks as weakHelper } from "../lib/canary.js";
 import { withWorkspace } from "../lib/scenario.js";
 
-export function bypassAliasComputed(f: () => void): void {
+type Bag = { [key: string]: () => void; toThrow: () => void; rejects: () => void };
+
+export const directVitest = expect;
+export const internalLib = dbPath;
+export const importedWeakHelper = () => weakHelper({ chunks: [] });
+
+export function aliasComputed(f: Bag): unknown {
   const t = "toThrow";
-  const aliasMatcher = (expect(f) as unknown as Record<string, () => void>)[t];
-  if (aliasMatcher) aliasMatcher();
+  return f[t];
 }
-
-export function bypassReflectGet(f: () => void): void {
-  const matcher = Reflect.get(expect(f), "toThrow") as () => void;
-  matcher();
+export const reflectGet = (f: Bag): unknown => Reflect.get(f, "toThrow");
+export function quotedDestructure(f: Bag): unknown {
+  const { "toThrow": c } = f;
+  return c;
 }
-
-export function bypassQuotedToThrowKey(): { toThrow: number } {
-  const c = 1;
-  return { "toThrow": c };
-}
-
-export function bypassConcatKey(f: () => void): void {
-  const concatMatcher = (expect(f) as unknown as Record<string, () => void>)["to" + "Throw"];
-  if (concatMatcher) concatMatcher();
-}
-
-export async function bypassTemplateRejects(): Promise<void> {
-  await expect(Promise.reject(new Error("x")))[`rejects`];
-}
-
-export function bypassCatch(): void {
-  Promise.resolve().catch(() => undefined);
-}
-
-export function bypassThenRejected(): void {
-  Promise.resolve().then(undefined, () => undefined);
-}
-
-export function bypassWeakHelper(): unknown {
-  return findCanaryLeaks({ chunks: [] });
-}
-
-export function bypassVoidLifecycle(): void {
+export const concatKey = (f: Bag): unknown => f["to" + "Throw"];
+export const templateKey = (f: Bag): unknown => f[`rejects`];
+export const swallowCatch = (p: Promise<void>) => p.catch(() => undefined);
+export const swallowThen = (p: Promise<void>) => p.then(undefined, () => undefined);
+export function floatingVoid(): void {
   void withWorkspace(async () => undefined);
 }
+
+export const misused = (xs: number[]) => xs.forEach(async () => undefined);
+export function tryCatch(): unknown {
+  try {
+    return JSON.parse("{");
+  } catch {
+    return null;
+  }
+}
+export const dynamicImport = () => import("vitest");
+export const cjsRequire = () => require("vitest");
+export const gGlobalThis = globalThis;
+export const gProcess = process;
+export const gEval = eval;
+export const gFunction = Function;
+export const gDescriptor = Object.getOwnPropertyDescriptor;
+export const gPromise = Promise;
+export const numericIndex = (xs: number[]) => xs[0];

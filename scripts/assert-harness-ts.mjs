@@ -1,37 +1,30 @@
 #!/usr/bin/env node
 /**
- * harness/ accepts only .ts source. Any other code extension fails the gate.
+ * harness/ accepts only plain .ts source files. Any other file (other code
+ * extensions, .d.ts, symlinks) fails the gate, because ESLint and tsc only
+ * cover .ts there.
  */
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const harnessRoot = path.join(root, "harness");
-const forbidden = new Set([
-  ".js",
-  ".mjs",
-  ".cjs",
-  ".jsx",
-  ".tsx",
-  ".mts",
-  ".cts",
-]);
+const harnessRoot = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, "harness");
 
-function walk(dir, out) {
-  for (const name of readdirSync(dir)) {
-    const full = path.join(dir, name);
-    const st = statSync(full);
-    if (st.isDirectory()) walk(full, out);
-    else out.push(full);
+function walk(dir, bad) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walk(full, bad);
+    else if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".d.ts")) {
+      bad.push(full);
+    }
   }
+  return bad;
 }
 
-const files = [];
-walk(harnessRoot, files);
-const bad = files.filter((f) => forbidden.has(path.extname(f)));
+const bad = walk(harnessRoot, []);
 if (bad.length > 0) {
-  console.error("harness/ accepts only .ts; forbidden code files:");
+  console.error("harness/ accepts only .ts source files; forbidden files:");
   for (const f of bad) console.error(`  ${path.relative(root, f)}`);
   process.exit(1);
 }

@@ -1,5 +1,5 @@
 import type { IngestEvent } from "./contract.js";
-import { tryParseJson } from "./json.js";
+import { tryParseJson } from "./outcome.js";
 
 export type IngestResponse = {
   status: number;

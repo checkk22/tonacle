@@ -6,14 +6,11 @@ import {
   assertCallOk,
   assertEqual,
   assertExactAggregate,
-  assertFalse,
-  assertGreaterThan,
+  assertAtLeast,
   assertIncludes,
   assertLessThan,
   assertNoCanaryLeaks,
-  assertNotIncludes,
-  assertOneOf,
-  assertTypeof,
+  assertExcludes,
   callToolCaptured,
   countDecisions,
   describe,
@@ -51,7 +48,7 @@ describe("Scenario A — end-to-end vault gate", () => {
             : healthEventsWithCanary(DEFAULT_MIN_BUCKET_SIZE);
         for (const ev of healthEvents) {
           const res = await ingestEvent(session.server.baseUrl, healthIngest.token, ev);
-          assertLessThan(res.status, 300, `health ingest status ${res.status}`);
+          assertLessThan(res.status, 300, "health ingest");
           leakChunks.push({ where: "ingest.http", text: res.bodyText });
         }
         const fin = await ingestEvent(
@@ -59,7 +56,7 @@ describe("Scenario A — end-to-end vault gate", () => {
           financeIngest.token,
           financeEventWithIban(),
         );
-        assertLessThan(fin.status, 300, `finance ingest status ${fin.status}`);
+        assertLessThan(fin.status, 300, "finance ingest");
         leakChunks.push({ where: "ingest.finance", text: fin.bodyText });
 
         const before = await expectAuditChainValid({
@@ -69,11 +66,14 @@ describe("Scenario A — end-to-end vault gate", () => {
 
         const mcpToken = await mintHealthAggregateToken(session);
         await withMcpSession(session, mcpToken.token, async (mcp) => {
-          const names = await listToolNames(mcp.client);
-          assertFalse(
-            names.some((n) => n.toLowerCase().includes("finance")),
-            "tools/list must not expose a finance tool to a health token",
-          );
+          const names = await listToolNames(mcp);
+          for (const name of names) {
+            assertExcludes(
+              name.toLowerCase(),
+              "finance",
+              "tools/list must not expose a finance tool to a health token",
+            );
+          }
           assertIncludes(names, HEALTH_TOOL);
 
           const healthCall = await callToolCaptured(mcp, HEALTH_TOOL, {
@@ -81,8 +81,8 @@ describe("Scenario A — end-to-end vault gate", () => {
           });
           assertCallOk(healthCall);
           assertExactAggregate(healthCall.result, WITNESS_EXPECTED_AGGREGATE);
-          assertNotIncludes(healthCall.raw, "raw_notes");
-          assertNotIncludes(healthCall.raw, "iban");
+          assertExcludes(healthCall.raw, "raw_notes");
+          assertExcludes(healthCall.raw, "iban");
 
           const deniesBefore = countDecisions(before.entries, "deny");
           const financeCall = await callToolCaptured(mcp, FINANCE_TOOL, {
@@ -96,11 +96,11 @@ describe("Scenario A — end-to-end vault gate", () => {
             masterKeyFile: session.ws.masterKeyFile,
           });
           assertEqual(countDecisions(afterDeny.entries, "deny"), deniesBefore + 1);
-          assertGreaterThan(countDecisions(afterDeny.entries, "allow"), 0);
+          assertAtLeast(countDecisions(afterDeny.entries, "allow"), 1);
           for (const e of afterDeny.entries) {
-            assertOneOf(e.decision, ["allow", "deny"]);
-            assertTypeof(e.token_id, "string");
-            assertTypeof(e.ts, "string");
+            assertIncludes(["allow", "deny"], e.decision);
+            assertEqual(typeof e.token_id, "string");
+            assertEqual(typeof e.ts, "string");
           }
 
           const revoked = await revokeToken({
