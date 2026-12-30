@@ -1,10 +1,15 @@
 import { createRequire } from "node:module";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { DATA_FILES } from "./contract.js";
 import { probeOutcome } from "./outcome.js";
 
 const require = createRequire(import.meta.url);
+
+/** Drop a stale ready-file before relaunching serve on the same workspace. */
+export function clearReadyFile(readyFile: string): void {
+  if (existsSync(readyFile)) unlinkSync(readyFile);
+}
 
 export function dbPath(dataDir: string, name: keyof typeof DATA_FILES): string {
   return path.join(dataDir, DATA_FILES[name]);

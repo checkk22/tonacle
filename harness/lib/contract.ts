@@ -17,6 +17,14 @@ export type AggregatePayload = {
   bucket: string;
 };
 
+/** Fixed state-count response schema. Exact key set. */
+export const STATE_COUNT_FIELDS = ["value", "count", "bucket"] as const;
+export type StateCountPayload = {
+  value: string;
+  count: number;
+  bucket: string;
+};
+
 /** Server grid for anti-differentiation strides (must match product aggregate.ts). */
 export const DEFAULT_MIN_BUCKET_SIZE = 5;
 
@@ -28,6 +36,51 @@ export function aggregateStride(policyMinBucket: number): number {
 export function publishedPointCount(visible: number, policyMinBucket: number): number {
   const stride = aggregateStride(policyMinBucket);
   return Math.floor(visible / stride) * stride;
+}
+
+/** Mirrors product `stateWeekPublishableCounts` (B1 anti-differentiation). */
+export type StateWeekPoint = {
+  readonly value: string;
+  readonly sensitivity: string;
+};
+
+export function stateWeekPublishableCounts(
+  points: readonly StateWeekPoint[],
+  policyMinBucket: number,
+  publishSensitivities: readonly string[],
+): Record<string, number> | null {
+  const stride = aggregateStride(policyMinBucket);
+  const byValue = new Map<string, Map<string, number>>();
+  for (const point of points) {
+    let bands = byValue.get(point.value);
+    if (bands === undefined) {
+      bands = new Map();
+      byValue.set(point.value, bands);
+    }
+    bands.set(point.sensitivity, (bands.get(point.sensitivity) ?? 0) + 1);
+  }
+  for (const bands of byValue.values()) {
+    let total = 0;
+    for (const count of bands.values()) {
+      total += count;
+      if (count < stride) return null;
+    }
+    if (total < stride) return null;
+  }
+  const publish = new Set(publishSensitivities);
+  const out: Record<string, number> = Object.create(null);
+  let any = false;
+  for (const [value, bands] of byValue) {
+    let n = 0;
+    for (const [sensitivity, count] of bands) {
+      if (publish.has(sensitivity)) n += count;
+    }
+    if (n > 0) {
+      out[value] = n;
+      any = true;
+    }
+  }
+  return any ? out : null;
 }
 
 /** Aggregate grain fixed at mint. `week` returns up to MAX_WEEK_BUCKETS closed ISO UTC weeks. */
@@ -137,7 +190,7 @@ export type SlidingWeeksWindow = {
 type McpTokenPolicyBase = {
   domains: Domain[];
   /** Non-empty kind allowlist — aligned with product McpPolicyGrammar.kinds. */
-  kinds: Array<"metric">;
+  kinds: Array<"metric" | "state">;
   /**
    * Allowlisted INPUT field paths of the kind schema (aggregatable / projectable).
    * NOT the fixed aggregate OUTPUT keys (`AGGREGATE_FIELDS`).
@@ -228,6 +281,7 @@ export const TEST_MASTER_PASSPHRASE = "test-master-passphrase-NOT-FOR-PRODUCTION
 
 export const HEALTH_TOOL = "health_aggregate";
 export const FINANCE_TOOL = "finance_aggregate";
+export const HOME_TOOL = "home_aggregate";
 
 /**
  * Literal client-SDK prefix applied once when reconstructing McpError from a

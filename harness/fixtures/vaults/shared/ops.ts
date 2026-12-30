@@ -7,6 +7,7 @@ import {
   ingestConflictRateLimitedAuditId,
   normalizeInstant,
   publishedPointCount,
+  stateWeekPublishableCounts,
   type Domain,
   type IngestEvent,
   type McpTokenPolicy,
@@ -90,6 +91,43 @@ function noteFixtureConflictHits(
   return { limited, auditRateLimit, count };
 }
 
+export function fixtureSourceBlocked(
+  vp: VaultPaths,
+  domain: string,
+  source: string,
+  now = Date.now(),
+): boolean {
+  if (vp.mutations.skipIngestConflictRateLimit === true) return false;
+  return fixtureConflictRateLimited(`${domain}\0${source}`, now);
+}
+
+export function noteFixtureMqttConflict(
+  vp: VaultPaths,
+  domain: string,
+  source: string,
+  now = Date.now(),
+): void {
+  if (vp.mutations.skipIngestConflictRateLimit) return;
+  noteFixtureConflictHits(`${domain}\0${source}`, 1, now);
+}
+
+export function fixtureRetryAfterSec(
+  _vp: VaultPaths,
+  domain: string,
+  source: string,
+  now = Date.now(),
+): number {
+  const key = `${domain}\0${source}`;
+  const b = fixtureConflictBucket(key);
+  pruneFixtureConflicts(b, now);
+  if (b.times.length <= INGEST_CONFLICT_LIMIT) return 1;
+  const sorted = [...b.times].sort((a, c) => a - c);
+  const idx = sorted.length - INGEST_CONFLICT_LIMIT - 1;
+  const hit = sorted[idx];
+  if (hit === undefined) return 1;
+  return Math.max(1, Math.ceil((hit + INGEST_CONFLICT_WINDOW_MS - now) / 1000));
+}
+
 const SENSITIVITY_RANK: Record<string, number> = {
   public: 0,
   internal: 1,
@@ -167,6 +205,15 @@ function shiftMondays(mondayIso: string, weeks: number): string {
   const d = new Date(mondayIso);
   d.setUTCDate(d.getUTCDate() + weeks * 7);
   return d.toISOString();
+}
+
+function isoWeekUtcMs(ms: number): string {
+  const d = new Date(ms);
+  d.setUTCHours(0, 0, 0, 0);
+  d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+  const year = d.getUTCFullYear();
+  const week = Math.ceil(((d.getTime() - Date.UTC(year, 0, 1)) / 86_400_000 + 1) / 7);
+  return `${year}-W${String(week).padStart(2, "0")}`;
 }
 
 function visibleBounds(
@@ -320,7 +367,7 @@ export function ingest(
   vp: VaultPaths,
   tokenRaw: string,
   event: IngestEvent,
-): { status: number; body: Record<string, unknown> } {
+): { status: number; body: Record<string, unknown>; retryAfterSec?: number } {
   const tok = findToken(vp, tokenRaw);
   if (!tok || tok.kind !== "ingest" || tok.revoked) {
     appendAudit(vp, "deny", tok?.token_id ?? "unknown");
@@ -354,7 +401,11 @@ export function ingest(
     !vp.mutations.skipIngestConflictRateLimit &&
     fixtureConflictRateLimited(limitKey, now)
   ) {
-    return { status: 429, body: { error: { code: "TOO_MANY_REQUESTS" } } };
+    return {
+      status: 429,
+      body: { error: { code: "TOO_MANY_REQUESTS" } },
+      retryAfterSec: fixtureRetryAfterSec(vp, boundDomain, boundSource, now),
+    };
   }
   const occurred_at = normalizeInstant(event.occurred_at);
   if (occurred_at === undefined) {
@@ -400,7 +451,11 @@ export function ingest(
             );
           }
           if (noted.limited) {
-            return { status: 429, body: { error: { code: "TOO_MANY_REQUESTS" } } };
+            return {
+              status: 429,
+              body: { error: { code: "TOO_MANY_REQUESTS" } },
+              retryAfterSec: fixtureRetryAfterSec(vp, boundDomain, boundSource, now),
+            };
           }
           return {
             status: 409,
@@ -463,6 +518,7 @@ export function aggregateHealth(
   vp: VaultPaths,
   tokenRaw: string,
   args: Record<string, unknown>,
+  domain: "health" | "finance" | "home" | "docs" = "health",
 ): { allow: true; payload: Record<string, unknown> | Record<string, number | string>[] } | { allow: false; token_id: string } {
   const tok = findToken(vp, tokenRaw);
   if (!tok || tok.kind !== "mcp" || tok.revoked) {
@@ -473,11 +529,11 @@ export function aggregateHealth(
     appendAudit(vp, "deny", tok.token_id);
     return { allow: false, token_id: tok.token_id };
   }
-  if (!tok.policy.domains.includes("health") || tok.policy.domains.length === 0) {
+  if (!tok.policy.domains.includes(domain) || tok.policy.domains.length === 0) {
     appendAudit(vp, "deny", tok.token_id);
     return { allow: false, token_id: tok.token_id };
   }
-  if (typeof args["domain"] === "string" && args["domain"] !== "health") {
+  if (typeof args["domain"] === "string" && args["domain"] !== domain) {
     appendAudit(vp, "deny", tok.token_id);
     return { allow: false, token_id: tok.token_id };
   }
@@ -510,8 +566,109 @@ export function aggregateHealth(
     return { allow: true, payload: { values: leaked } };
   }
 
-  const store = readDomain(vp, "health");
+  const store = readDomain(vp, domain);
   let events = store.events;
+  const statePresent = events.some((e) => typeof e.states?.[metric] === "string");
+  if (statePresent) {
+    if (
+      tok.policy.granularity !== "week" &&
+      !vp.mutations.stateWeekTotalOnly &&
+      !vp.mutations.stateWeekValueOnly &&
+      !vp.mutations.stateWeekIgnoreSensitivity
+    ) {
+      appendAudit(vp, "deny", tok.token_id);
+      return { allow: false, token_id: tok.token_id };
+    }
+    const maxSens = tok.policy.max_sensitivity;
+    const maxRank = SENSITIVITY_RANK[maxSens] ?? 0;
+    const publishSensitivities = Object.keys(SENSITIVITY_RANK).filter(
+      (s) => (SENSITIVITY_RANK[s] ?? 99) <= maxRank,
+    );
+    const bounds = visibleBounds(tok.policy, {
+      ignoreNotAfter: vp.mutations.ignoreNotAfter === true,
+    });
+    const currentWeek = isoWeekUtcMs(Date.now());
+    const weeks = new Map<string, { value: string; sensitivity: string }[]>();
+    for (const e of events) {
+      const v = e.states?.[metric];
+      if (typeof v !== "string") continue;
+      // Eligibility uses every sensitivity band (B1).
+      const instant = normalizeInstant(e.occurred_at);
+      if (instant === undefined || instant < bounds.notBefore) continue;
+      if (bounds.notAfter !== undefined && !(instant < bounds.notAfter)) continue;
+      const week = isoWeekUtcMs(Date.parse(instant));
+      if (week >= currentWeek) continue;
+      const values = weeks.get(week);
+      if (values) values.push({ value: v, sensitivity: e.sensitivity });
+      else weeks.set(week, [{ value: v, sensitivity: e.sensitivity }]);
+    }
+    const payload: { value: string; count: number; bucket: string }[] = [];
+    for (const bucket of [...weeks.keys()].sort()) {
+      const weekPoints = weeks.get(bucket) ?? [];
+      let counts: Record<string, number> | null = null;
+      if (vp.mutations.stateWeekTotalOnly) {
+        if (!(publishedPointCount(weekPoints.length, tok.policy.min_bucket_size) > 0)) {
+          continue;
+        }
+        const tallies: Record<string, number> = Object.create(null);
+        for (const p of weekPoints) {
+          if ((SENSITIVITY_RANK[p.sensitivity] ?? 99) > maxRank) continue;
+          tallies[p.value] = (tallies[p.value] ?? 0) + 1;
+        }
+        counts = Object.keys(tallies).length > 0 ? tallies : null;
+      } else if (vp.mutations.stateWeekValueOnly) {
+        const byValue = new Map<string, number>();
+        for (const p of weekPoints) {
+          byValue.set(p.value, (byValue.get(p.value) ?? 0) + 1);
+        }
+        const stride = Math.ceil(
+          Math.max(tok.policy.min_bucket_size, 5) / 5,
+        ) * 5;
+        let ok = true;
+        for (const n of byValue.values()) {
+          if (n < stride) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+        const tallies: Record<string, number> = Object.create(null);
+        for (const p of weekPoints) {
+          if ((SENSITIVITY_RANK[p.sensitivity] ?? 99) > maxRank) continue;
+          tallies[p.value] = (tallies[p.value] ?? 0) + 1;
+        }
+        counts = Object.keys(tallies).length > 0 ? tallies : null;
+      } else if (vp.mutations.stateWeekIgnoreSensitivity) {
+        counts = stateWeekPublishableCounts(
+          weekPoints,
+          tok.policy.min_bucket_size,
+          Object.keys(SENSITIVITY_RANK),
+        );
+      } else {
+        counts = stateWeekPublishableCounts(
+          weekPoints,
+          tok.policy.min_bucket_size,
+          publishSensitivities,
+        );
+      }
+      if (counts === null) continue;
+      for (const value of Object.keys(counts).sort()) {
+        payload.push({ value, count: counts[value] ?? 0, bucket });
+      }
+    }
+    let published = payload;
+    if (tok.policy.window !== undefined) {
+      const weekIds = [...new Set(published.map((row) => row.bucket))];
+      const keep = new Set(weekIds.slice(-tok.policy.window.weeks));
+      published = published.filter((row) => keep.has(row.bucket));
+    }
+    if (published.length === 0) {
+      appendAudit(vp, "deny", tok.token_id);
+      return { allow: false, token_id: tok.token_id };
+    }
+    appendAudit(vp, "allow", tok.token_id);
+    return { allow: true, payload: published };
+  }
   const maxSens = tok.policy.max_sensitivity;
   if (maxSens) {
     const maxRank = SENSITIVITY_RANK[maxSens] ?? 0;
@@ -591,8 +748,11 @@ export function listToolsForToken(vp: VaultPaths, tokenRaw: string): string[] {
   const tok = findToken(vp, tokenRaw);
   if (!tok || tok.kind !== "mcp" || tok.revoked) return [];
   if (Date.parse(tok.policy.expires_at) < Date.now()) return [];
-  if (tok.policy.domains.includes("health")) return ["health_aggregate"];
-  return [];
+  const tools: string[] = [];
+  for (const d of tok.policy.domains) {
+    tools.push(`${d}_aggregate`);
+  }
+  return tools;
 }
 
 export { verifyAuditChain };

@@ -25,6 +25,21 @@ CREATE TABLE IF NOT EXISTS metric_points (
 CREATE INDEX IF NOT EXISTS metric_points_agg_idx
   ON metric_points(record_id, metric, value, ts);
 
+-- Closed-vocabulary state samples. `value` is a declared name, never free text.
+CREATE TABLE IF NOT EXISTS state_points (
+  record_id TEXT NOT NULL REFERENCES records(id),
+  state TEXT NOT NULL,
+  value TEXT NOT NULL,
+  ts TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS state_points_agg_idx
+  ON state_points(record_id, state, value, ts);
+
+CREATE TABLE IF NOT EXISTS state_series (
+  name TEXT PRIMARY KEY NOT NULL
+);
+
 -- Occupied metric keys: first writer of (source, metric, occurred_at) wins.
 -- Shared by /ingest, MQTT, CSV, and Apple Health.
 CREATE TABLE IF NOT EXISTS import_keys (
@@ -106,6 +121,44 @@ WHEN EXISTS (
 )
 BEGIN
   SELECT RAISE(ABORT, 'frozen_weeks are immutable');
+END;
+
+-- Immutable closed-week state histograms. `counts_json` is a closed map value→count.
+CREATE TABLE IF NOT EXISTS frozen_state_weeks (
+  state TEXT NOT NULL,
+  week TEXT NOT NULL,
+  max_sensitivity TEXT NOT NULL,
+  min_bucket_size INTEGER NOT NULL,
+  not_before TEXT NOT NULL,
+  counts_json TEXT NOT NULL,
+  frozen_at TEXT NOT NULL,
+  PRIMARY KEY (state, week, max_sensitivity, min_bucket_size, not_before)
+) WITHOUT ROWID;
+
+CREATE TRIGGER IF NOT EXISTS frozen_state_weeks_no_update
+BEFORE UPDATE ON frozen_state_weeks
+BEGIN
+  SELECT RAISE(ABORT, 'frozen_state_weeks are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS frozen_state_weeks_no_delete
+BEFORE DELETE ON frozen_state_weeks
+BEGIN
+  SELECT RAISE(ABORT, 'frozen_state_weeks are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS frozen_state_weeks_no_replace
+BEFORE INSERT ON frozen_state_weeks
+WHEN EXISTS (
+  SELECT 1 FROM frozen_state_weeks
+  WHERE state = NEW.state
+    AND week = NEW.week
+    AND max_sensitivity = NEW.max_sensitivity
+    AND min_bucket_size = NEW.min_bucket_size
+    AND not_before = NEW.not_before
+)
+BEGIN
+  SELECT RAISE(ABORT, 'frozen_state_weeks are immutable');
 END;
 
 CREATE TRIGGER IF NOT EXISTS records_no_delete

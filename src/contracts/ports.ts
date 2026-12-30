@@ -1,4 +1,4 @@
-import type { AggregatePayload } from "./aggregate.js";
+import type { AggregatePayload, StateCountPayload } from "./aggregate.js";
 import type { AuditEntry, AuditEntryView } from "./audit.js";
 import type { Domain } from "./domain.js";
 import type { DomainDb } from "./domain-db.js";
@@ -76,8 +76,14 @@ export type AggregateQuery<R extends RequestId = RequestId> = {
   readonly min_bucket_size: number;
 };
 
-/** `all` → one payload; `week` → closed ISO weeks (same field set per bucket). */
-export type AggregateResult = AggregatePayload | readonly AggregatePayload[];
+/**
+ * Metric `all` → one payload; metric `week` → closed ISO weeks;
+ * state `week` → counts per closed value and closed ISO week.
+ */
+export type AggregateResult =
+  | AggregatePayload
+  | readonly AggregatePayload[]
+  | readonly StateCountPayload[];
 
 export interface AggregatePort {
   aggregate<R extends RequestId>(

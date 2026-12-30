@@ -233,6 +233,7 @@ async function main(argv: string[]): Promise<void> {
       const mqttConfig = readMqttConfigFile(mqttConfigPath);
       mqttBridge = startMqttBridge(mqttConfig, {
         ingestPoint: (sub, occurred_at, value) => vault.ingestMqttPoint(sub, occurred_at, value),
+        ingestState: (sub, occurred_at, value) => vault.ingestMqttState(sub, occurred_at, value),
         audit: (decision, token_id) => {
           vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
         },

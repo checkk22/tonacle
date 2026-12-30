@@ -116,16 +116,23 @@ export function precheckExistingSchema(
 /** Domain file: full user schema, plus frozen_weeks WITHOUT ROWID. */
 export function assertDomainSchema(db: SealedSqlCipherDb): void {
   domainExpected ??= dumpMigrated((conn) => {
-    conn.initializeDomain({ metric: "secret" }, () => undefined);
+    conn.initializeDomain({ metric: "secret", state: "secret" }, () => undefined);
   });
   if (!sameCatalog(userSchemaObjects(db), domainExpected)) refuse();
   if (!db.tableWithoutRowid("frozen_weeks")) refuse();
+  if (!db.tableWithoutRowid("frozen_state_weeks")) refuse();
   const names = new Set(userSchemaObjects(db).map((o) => o.name));
   for (const required of [
     "frozen_weeks",
     "frozen_weeks_no_update",
     "frozen_weeks_no_delete",
     "frozen_weeks_no_replace",
+    "frozen_state_weeks",
+    "frozen_state_weeks_no_update",
+    "frozen_state_weeks_no_delete",
+    "frozen_state_weeks_no_replace",
+    "state_points",
+    "state_series",
     "derived_daily_points",
     "derived_daily_points_no_delete",
     "derived_daily_points_no_replace",

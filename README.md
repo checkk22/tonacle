@@ -5,14 +5,78 @@
 Coffre de données personnelles souverain et local-first (AGPL-3.0-only).
 
 - **Tranche 1** : binaire `tonacle` (`serve` / `admin`), ingestion HTTP, import CSV et import Apple Health, passerelle MCP Streamable HTTP en lecture agrégée (globale ou hebdomadaire), jetons hachés dans `control.db`, audit chaîné HMAC, révocation.
-- **Tranche 2** : pont MQTT d’ingestion (`serve --mqtt-config`), client vers un broker externe, même chemin de stockage que l’import CSV (`import_keys` + audit dans la même transaction).
+- **Tranche 2** : pont MQTT d’ingestion (`serve --mqtt-config`), client vers un broker externe, métriques et états fermés, même chemin de stockage que l’import CSV (`import_keys` + audit dans la même transaction).
 - Harnais boîte noire (scénarios A–G) + matrice de mutants.
 
 ### Pont MQTT — modèle de confiance
 
-`serve --mqtt-config <fichier>` charge une config JSON en ouvrant le chemin avec `O_NOFOLLOW|O_NONBLOCK` (ELOOP → lien symbolique refusé ; EACCES → fichier illisible), puis `fstat` sur le descripteur ouvert : fichier régulier uniquement (`S_ISREG`, une FIFO est refusée), mode `0600` (groupe/autres refusés), propriétaire = utilisateur courant. `O_NOFOLLOW` ne protège que le dernier élément du chemin (un symlink plus haut dans le chemin est toujours suivi). Le broker est externe : le coffre s’abonne uniquement aux topics déclarés (jamais `#`), en QoS 0. Les identifiants vont dans `broker.username` / `broker.password` (pas dans `broker.url`) ; hors loopback, `mqtts://` est obligatoire, avec `broker.ca` optionnel (PEM) pour une CA privée / certificat auto-signé en LAN.
+`serve --mqtt-config <fichier>` charge une config JSON en ouvrant le chemin avec `O_NOFOLLOW|O_NONBLOCK` (ELOOP → lien symbolique refusé ; EACCES → fichier illisible), puis `fstat` sur le descripteur ouvert : fichier régulier uniquement (`S_ISREG`, une FIFO est refusée), mode `0600` (groupe/autres refusés), propriétaire = utilisateur courant. `O_NOFOLLOW` ne protège que le dernier élément du chemin (un symlink plus haut dans le chemin est toujours suivi). Le broker est externe : le coffre s’abonne uniquement aux topics déclarés (jamais `#`), en QoS 0. Les identifiants vont dans `broker.username` / `broker.password` (pas dans `broker.url`) ; hors loopback, `mqtts://` est obligatoire, avec `broker.ca` optionnel (PEM) lu une seule fois au démarrage sous les mêmes contrôles de chemin (`O_NOFOLLOW`, `S_ISREG`, `0600`/owner) pour une CA privée / certificat auto-signé en LAN.
+
+Chaque souscription déclare `kind: "metric" | "state"` et un `domain` parmi `health`, `finance`, `home`, `docs` (union discriminée, schéma `.strict()`). Une métrique attend une valeur numérique : soit `{ "value": 72.5 }`, soit un champ JSON extrait par un chemin simple (`"field": "sensors.hr"`, sans expression). Un état déclare une liste fermée `values` (au plus 64 noms, même grammaire que les métriques) ; une valeur hors liste est rejetée et auditée (`mqtt:reject:unknown_state:sub:<id>`) sans stocker la chaîne brute. `occurred_at` est l’heure de réception, pour les métriques comme pour les états. Une rafale dans la même milliseconde reçoit des instants distincts (horloge de réception avancée de 1 ms) pour respecter `UNIQUE (source, metric, occurred_at)`. Le pont s’abonne en QoS 0 : des pertes sont possibles. Tonacle ne publie jamais sur le broker et n’actionne aucun appareil.
+
+Pour un état, MCP n’expose que des comptes par valeur et par semaine ISO UTC close (`value` / `count` / `bucket`), soumis à `min_bucket_size`, `not_before`, `not_after`, fenêtre glissante et `aggregate_only`. La séquence brute et les horodatages ne sortent jamais. Un jeton d’état se mint avec `"kinds":["state"]`, `"granularity":"week"` et `"allowed_fields":["value"]`.
+
+Un état rare (alarme, absence courte) fait disparaître toute sa semaine.  
+Ce qui est garanti : ni le nombre ni l'heure de l'état rare ne sortent.  
+Ce qui n'est pas garanti : sur un capteur à cadence fixe, une semaine masquée signale qu'un état rare s'est produit — ne jamais écrire qu'une absence est invisible.  
+Pour plus de semaines visibles : baisser `min_bucket_size` en connaissance de cause, ou se limiter aux métriques.
 
 Confiance : la seule barrière est l’ACL d’écriture par topic côté broker. Tout client MQTT autorisé à publier sur un topic déclaré peut usurper le champ `source` d’une souscription. Le premier point écrit sur une clé `(source, métrique, instant)` l’occupe, que l’écriture vienne de `/ingest`, MQTT, CSV ou Apple Health ; un second écrit identique est ignoré, un écart de valeur ou de sensibilité est refusé. Les messages `retain` sont rejetés et audités. L’audit référence l’`id` de souscription, jamais le topic brut. Un rejet `retain` ou un dépassement de plafond écrit au plus une ligne stderr par raison et par fenêtre toutes souscriptions confondues, plus une ligne de résumé (`topic` échappé via JSON puis `\u2028`/`\u2029`, `reason`, `id`, `+N supprimés`). La fenêtre globale de ces lignes stderr vaut `max(60000, fenêtres des souscriptions)` : elle ne suit pas un `window_ms: 1000` de souscription (plancher 60 s, ou plus si une souscription déclare une fenêtre plus longue). Les topics refusés incluent aussi les séparateurs de ligne/paragraphe Unicode (`\p{Zl}` / `\p{Zp}`, U+2028 / U+2029), en plus de `\p{Cc}` / `\p{Cf}`.
+
+Le budget de conflits `(domaine, source)` s’applique aussi à MQTT : pendant le blocage, les messages de cette source sont rejetés (`conflict_blocked`), comptés, et limités sur stderr. Le premier 429 de chaque fenêtre est audité. Un 429 porte `Retry-After` (secondes jusqu’à la fin de fenêtre). Au déclenchement du blocage, une ligne stderr indique le domaine, la source et la fin de fenêtre en ISO UTC.
+
+Exemple de config (porte + présence, plus une métrique ESP32) :
+
+```json
+{
+  "broker": {
+    "url": "mqtt://127.0.0.1:1883",
+    "username": "tonacle",
+    "password": "change-me"
+  },
+  "subscriptions": [
+    {
+      "kind": "state",
+      "id": "door",
+      "topic": "home/front_door",
+      "domain": "home",
+      "state": "front_door",
+      "values": ["open", "closed"],
+      "sensitivity": "internal",
+      "source": "esp32-door"
+    },
+    {
+      "kind": "state",
+      "id": "presence",
+      "topic": "home/hall/presence",
+      "domain": "home",
+      "state": "hall_presence",
+      "values": ["present", "absent"],
+      "sensitivity": "internal",
+      "source": "esp32-pir"
+    },
+    {
+      "kind": "metric",
+      "id": "temp",
+      "topic": "home/hall/temp",
+      "domain": "home",
+      "metric": "hall_temp",
+      "field": "sensors.temp",
+      "sensitivity": "internal",
+      "source": "esp32-robot"
+    }
+  ]
+}
+```
+
+Publication depuis un ESP32 ou un robot DIY (lecture seule côté tonacle) :
+
+```cpp
+// Arduino / ESP32 — publier, jamais s'abonner aux commandes tonacle (il n'y en a pas).
+mqtt.publish("home/front_door", "{\"value\":\"open\"}");
+mqtt.publish("home/hall/presence", "{\"value\":\"present\"}");
+mqtt.publish("home/hall/temp", "{\"sensors\":{\"temp\":21.5}}");
+```
 
 ```bash
 npm ci
@@ -96,7 +160,7 @@ Le fichier commence par l'en-tête exact `occurred_at,metric,value`, sans guille
 
 Une seule ligne invalide annule tout l'import. Un point déjà écrit avec la même clé `(source, metric, occurred_at)`, la même valeur et la même sensibilité effective est ignoré ; tout autre écart (valeur ou sensibilité) fait échouer l'import, sans modifier le point en place. Le premier écrivain occupe la clé, y compris `/ingest` et MQTT. Chaque tentative est inscrite dans l'audit sous l'identifiant `admin:import-csv`.
 
-`/ingest` applique la même validation d'horodatage que l'import, refuse les noms de métrique hors grammaire, stocke la forme UTC, et occupe `import_keys` comme les imports. La source du jeton et celle du corps sont normalisées (NFKC, trim, minuscules) avant la construction de la clé d'import et du budget `(domaine, source)`. La clé d'import est construite côté serveur à partir du domaine et de la source canonique du jeton (plus métrique et `occurred_at`) — jamais à partir d'une source fournie seule par le client. La source `apple-health` et ses formes `apple_health`, `apple.health` et `applehealth` sont refusées avant cette construction. Un même point renvoyé ensuite par MQTT (ou l'inverse) compte une fois. Un conflit de données (même clé, valeur ou sensibilité différente) refuse tout le lot : HTTP 409 avec `{"error":"CONFLICT","index":…,"metric":…}` (jamais la valeur stockée), audit `deny` sous `ingest:conflict:<token_id>`, aucune ligne écrite. Les refus de droits restent un 403 `PERMISSION_DENIED` opaque. Comme MQTT, un lot dont toutes les entrées sont des doublons identiques ne génère aucune nouvelle entrée d'audit `allow` (HTTP 200) ; un lot mixte n'audite que lorsqu'au moins un point nouveau est stocké. Le budget anti-oracle compte, pour `(domaine, source)` (partagé par tous les jetons de cette source), chaque entrée d'un lot **rejeté** qui tombe sur une clé déjà existante — y compris les doublons de même valeur qui précèdent le conflit dans le lot ; un lot accepté (y compris un rejeu de doublons sans conflit) ne compte pas. Au-delà de 10 touches sur une heure glissante, toute écriture de cette `(domaine, source)` reçoit 429 jusqu'à la fin de la fenêtre (y compris un lot sans conflit) ; le dépassement est audité une fois par fenêtre (`ingest:conflict_rate_limited:<domaine>:<source>:n=…`). Ce compteur est en mémoire : un redémarrage de `serve` le remet à zéro. Un jeton ingest peut donc confirmer par égalité (200 vs 409) la valeur des points de sa propre source, borné par cette limite ; une clé d'une autre source ne produit pas de 409. L'import indique aussi `excluded_frozen` : points nouvellement stockés exclus pour au moins une politique (la semaine ISO est déjà figée sous une clé). Un jeton qui n'a pas encore gelé cette semaine peut encore les publier.
+`/ingest` applique la même validation d'horodatage que l'import, refuse les noms de métrique hors grammaire, stocke la forme UTC, et occupe `import_keys` comme les imports. La source du jeton et celle du corps sont normalisées (NFKC, trim, minuscules) avant la construction de la clé d'import et du budget `(domaine, source)`. La clé d'import est construite côté serveur à partir du domaine et de la source canonique du jeton (plus métrique et `occurred_at`) — jamais à partir d'une source fournie seule par le client. La source `apple-health` et ses formes `apple_health`, `apple.health` et `applehealth` sont refusées avant cette construction. Un même point renvoyé ensuite par MQTT (ou l'inverse) compte une fois. Un conflit de données (même clé, valeur ou sensibilité différente) refuse tout le lot : HTTP 409 avec `{"error":"CONFLICT","index":…,"metric":…}` (jamais la valeur stockée), audit `deny` sous `ingest:conflict:<token_id>`, aucune ligne écrite. Les refus de droits restent un 403 `PERMISSION_DENIED` opaque. Comme MQTT, un lot dont toutes les entrées sont des doublons identiques ne génère aucune nouvelle entrée d'audit `allow` (HTTP 200) ; un lot mixte n'audite que lorsqu'au moins un point nouveau est stocké. Le budget anti-oracle compte, pour `(domaine, source)` (partagé par tous les jetons de cette source), chaque entrée d'un lot **rejeté** qui tombe sur une clé déjà existante — y compris les doublons de même valeur qui précèdent le conflit dans le lot ; un lot accepté (y compris un rejeu de doublons sans conflit) ne compte pas. Au-delà de 10 touches sur une heure glissante, toute écriture de cette `(domaine, source)` reçoit 429 jusqu'à la fin de la fenêtre (y compris un lot sans conflit), avec l'en-tête `Retry-After` ; le premier 429 de chaque fenêtre est audité (`ingest:conflict_rate_limited:<domaine>:<source>:n=…`). Le même blocage rejette les messages MQTT de cette source. Ce compteur est en mémoire : un redémarrage de `serve` le remet à zéro. Un jeton ingest peut donc confirmer par égalité (200 vs 409) la valeur des points de sa propre source, borné par cette limite ; une clé d'une autre source ne produit pas de 409. L'import indique aussi `excluded_frozen` : points nouvellement stockés exclus pour au moins une politique (la semaine ISO est déjà figée sous une clé). Un jeton qui n'a pas encore gelé cette semaine peut encore les publier.
 
 ## Importer un export Apple Health (démo montre → agrégat → Claude)
 

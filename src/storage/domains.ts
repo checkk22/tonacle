@@ -17,6 +17,8 @@ import {
 } from "./schema-check.js";
 import {
   openSqlCipher,
+  type FrozenStateWeekKey,
+  type FrozenStateWeekRow,
   type FrozenWeekKey,
   type FrozenWeekRow,
   type ImportCounts,
@@ -47,11 +49,28 @@ export type DomainStore = DomainStoragePort<Domain> & {
     notBefore: string,
     notAfter?: string,
   ): { value: number; ts: string }[];
+  listStatePoints(
+    db: AnyDomainDb,
+    state: string,
+    allowed: readonly Sensitivity[],
+    notBefore: string,
+    notAfter?: string,
+  ): { value: string; ts: string; sensitivity: Sensitivity }[];
+  hasStateSeries(db: AnyDomainDb, name: string): boolean;
+  hasMetricSeries(db: AnyDomainDb, name: string): boolean;
   getFrozenWeek(
     db: AnyDomainDb,
     key: FrozenWeekKey,
   ): { count: number; avg: number } | undefined;
   freezeWeek(db: AnyDomainDb, row: FrozenWeekRow): { count: number; avg: number };
+  getFrozenStateWeek(
+    db: AnyDomainDb,
+    key: FrozenStateWeekKey,
+  ): { counts_json: string } | undefined;
+  freezeStateWeek(
+    db: AnyDomainDb,
+    row: FrozenStateWeekRow,
+  ): { counts_json: string };
   hasImportKey(
     db: AnyDomainDb,
     source: string,
@@ -120,16 +139,41 @@ export function openDomainStore(
   };
 
   const toEntry = (db: { domain: Domain }, input: DomainRecord): ImportEntry => {
-    const { fields, ...record } = DomainRecordSchema.parse(input);
+    const parsed = DomainRecordSchema.parse(input);
+    const sensitivity = applySensitivityFloor(
+      db.domain,
+      parsed.kind,
+      parsed.sensitivity,
+    ).value;
+    const row = {
+      id: parsed.id,
+      kind: parsed.kind,
+      sensitivity,
+      source: parsed.source,
+      occurred_at: parsed.occurred_at,
+      payload_json: JSON.stringify(parsed.fields),
+      created_at: new Date().toISOString(),
+      tombstoned_at: null,
+    };
+    if (parsed.kind === "metric") {
+      return {
+        row,
+        point: {
+          series: "metric",
+          metric: parsed.fields.metric,
+          value: parsed.fields.value,
+          ts: parsed.fields.ts,
+        },
+      };
+    }
     return {
-      row: {
-        ...record,
-        sensitivity: applySensitivityFloor(db.domain, record.kind, record.sensitivity).value,
-        payload_json: JSON.stringify(fields),
-        created_at: new Date().toISOString(),
-        tombstoned_at: null,
+      row,
+      point: {
+        series: "state",
+        metric: parsed.fields.state,
+        value: parsed.fields.value,
+        ts: parsed.fields.ts,
       },
-      point: { metric: fields.metric, value: fields.value, ts: fields.ts },
     };
   };
 
@@ -144,7 +188,19 @@ export function openDomainStore(
     async insertRecord(db, input) {
       const conn = connection(db);
       const { row, point } = toEntry(db, input);
-      conn.insertMetricRecord(row, point);
+      if (point.series === "metric") {
+        conn.insertMetricRecord(row, {
+          metric: point.metric,
+          value: point.value,
+          ts: point.ts,
+        });
+        return;
+      }
+      conn.insertStateRecord(row, {
+        state: point.metric,
+        value: point.value,
+        ts: point.ts,
+      });
     },
     hasImportKey(db, source, metric, occurred_at) {
       return connection(db).hasImportKey(source, metric, occurred_at);
@@ -162,11 +218,32 @@ export function openDomainStore(
     listMetricPoints(db, metric, allowed, notBefore, notAfter) {
       return connection(db).listMetricPoints(metric, allowed, notBefore, notAfter);
     },
+    listStatePoints(db, state, allowed, notBefore, notAfter) {
+      return connection(db)
+        .listStatePoints(state, allowed, notBefore, notAfter)
+        .map((p) => ({
+          value: p.value,
+          ts: p.ts,
+          sensitivity: p.sensitivity as Sensitivity,
+        }));
+    },
+    hasStateSeries(db, name) {
+      return connection(db).hasStateSeries(name);
+    },
+    hasMetricSeries(db, name) {
+      return connection(db).hasMetricSeries(name);
+    },
     getFrozenWeek(db, key) {
       return connection(db).getFrozenWeek(key);
     },
     freezeWeek(db, row) {
       return connection(db).freezeWeek(row);
+    },
+    getFrozenStateWeek(db, key) {
+      return connection(db).getFrozenStateWeek(key);
+    },
+    freezeStateWeek(db, row) {
+      return connection(db).freezeStateWeek(row);
     },
     async tombstone(db, marker) {
       connection(db).tombstoneRecord(marker);

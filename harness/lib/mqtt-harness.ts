@@ -28,21 +28,44 @@ export type MqttBrokerHandle = {
   waitForSubscriber: () => Promise<void>;
   /** Reset the subscriber counter used by waitForSubscriber. */
   resetSubscriberCount: () => void;
+  /** Client ids that have published at least one packet. */
+  publisherIds: () => string[];
+  /** Client ids that have subscribed. */
+  subscriberIds: () => string[];
+};
+
+export type HarnessMqttMetricSub = {
+  kind: "metric";
+  id: string;
+  topic: string;
+  domain: "health" | "finance" | "home" | "docs";
+  metric: string;
+  sensitivity: "secret" | "internal" | "top_secret" | "public";
+  source: string;
+  field?: string;
+  max_rejects_per_window?: number;
+  max_accepts_per_window?: number;
+  window_ms?: number;
+};
+
+export type HarnessMqttStateSub = {
+  kind: "state";
+  id: string;
+  topic: string;
+  domain: "health" | "finance" | "home" | "docs";
+  state: string;
+  values: string[];
+  sensitivity: "secret" | "internal" | "top_secret" | "public";
+  source: string;
+  field?: string;
+  max_rejects_per_window?: number;
+  max_accepts_per_window?: number;
+  window_ms?: number;
 };
 
 export type HarnessMqttConfig = {
   broker: { url: string; username: string; password: string; ca?: string };
-  subscriptions: Array<{
-    id: string;
-    topic: string;
-    domain: "health";
-    metric: string;
-    sensitivity: "secret";
-    source: string;
-    max_rejects_per_window?: number;
-    max_accepts_per_window?: number;
-    window_ms?: number;
-  }>;
+  subscriptions: Array<HarnessMqttMetricSub | HarnessMqttStateSub>;
 };
 
 export function writeMqttConfigFile(
@@ -76,6 +99,7 @@ export function healthMqttConfig(brokerUrl: string): HarnessMqttConfig {
     },
     subscriptions: [
       {
+        kind: "metric",
         id: HARNESS_MQTT_SUB_ID,
         topic: HARNESS_MQTT_TOPIC,
         domain: "health",
@@ -123,8 +147,14 @@ export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHan
   const broker = new Aedes();
   await broker.listen();
   let subscribers = 0;
-  broker.on("subscribe", () => {
+  const publisherIds = new Set<string>();
+  const subscriberIds = new Set<string>();
+  broker.on("subscribe", (_subs, client) => {
     subscribers += 1;
+    if (client?.id) subscriberIds.add(client.id);
+  });
+  broker.on("publish", (_packet, client) => {
+    if (client?.id) publisherIds.add(client.id);
   });
   let tracked = await listenTcp(broker, host, 0);
   const address = tracked.server.address();
@@ -142,6 +172,8 @@ export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHan
     resetSubscriberCount: () => {
       subscribers = 0;
     },
+    publisherIds: () => [...publisherIds],
+    subscriberIds: () => [...subscriberIds],
     pause: async () => {
       tracked.destroyClients();
       await new Promise<void>((resolve, reject) => {
@@ -303,10 +335,7 @@ export async function publishMqttWitnessSeries(
           client,
           topic,
           Buffer.from(
-            JSON.stringify({
-              occurred_at: `2026-01-01T00:00:0${String(i)}.000Z`,
-              value,
-            }),
+            JSON.stringify({ value }),
             "utf8",
           ),
         );

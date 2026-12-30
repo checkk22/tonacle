@@ -213,7 +213,7 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
 
   let mqttStop: (() => Promise<void>) | undefined;
   if (mqttConfigPath) {
-    const cfg = parseFixtureMqttConfig(readFixtureMqttConfigFile(mqttConfigPath));
+    const cfg = parseFixtureMqttConfig(readFixtureMqttConfigFile(mqttConfigPath), mutations);
     const bridge = startFixtureMqttBridge(vp, cfg, mutations);
     mqttStop = () => bridge.stop();
     life.push({
@@ -235,6 +235,9 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
         const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
         const event = JSON.parse(raw) as Parameters<typeof ingest>[2];
         const out = ingest(vp, token, event);
+        if (out.retryAfterSec !== undefined) {
+          res.setHeader("Retry-After", String(out.retryAfterSec));
+        }
         writeJson(res, out.status, out.body);
         return;
       }

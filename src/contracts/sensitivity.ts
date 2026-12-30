@@ -24,11 +24,14 @@ export const SENSITIVITY_RANK = {
  * An ingest event cannot lower below this floor.
  */
 export const SENSITIVITY_FLOOR = {
-  health: { metric: "secret" },
-  finance: { metric: "top_secret" },
-  home: { metric: "internal" },
-  docs: { metric: "internal" },
-} as const satisfies Record<Domain, { readonly metric: Sensitivity }>;
+  health: { metric: "secret", state: "secret" },
+  finance: { metric: "top_secret", state: "top_secret" },
+  home: { metric: "internal", state: "internal" },
+  docs: { metric: "internal", state: "internal" },
+} as const satisfies Record<
+  Domain,
+  { readonly metric: Sensitivity; readonly state: Sensitivity }
+>;
 
 declare const flooredSensitivityBrand: unique symbol;
 

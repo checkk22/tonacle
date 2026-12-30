@@ -19,6 +19,24 @@ const base = {
 };
 
 describe("McpPolicySchema strict + harness alignment", () => {
+  it("rejects state reads unless granularity is week", () => {
+    const parsed = McpPolicySchema.safeParse({
+      ...base,
+      kinds: ["state"],
+      allowed_fields: ["value"],
+      allowed_metrics: ["front_door"],
+    });
+    expect(parsed.success).toBe(false);
+    const week = McpPolicySchema.safeParse({
+      ...base,
+      kinds: ["state"],
+      allowed_fields: ["value"],
+      allowed_metrics: ["front_door"],
+      granularity: "week",
+    });
+    expect(week.success).toBe(true);
+  });
+
   it("rejects empty kinds", () => {
     const parsed = McpPolicySchema.safeParse({ ...base, kinds: [] });
     expect(parsed.success).toBe(false);
