@@ -43,6 +43,14 @@ export function isObjectPrototypeName(name: string): boolean {
   return OBJECT_PROTOTYPE_NAMES.has(name);
 }
 
+/**
+ * Shared MQTT name predicate: `prototype`, plus every own name on `Object.prototype`.
+ * Applied to state values and to series / metric names.
+ */
+export function isForbiddenMqttName(name: string): boolean {
+  return name === "prototype" || isObjectPrototypeName(name);
+}
+
 export function mqttRejectAuditId(reason: MqttRejectReason, subId: string): string {
   return `${MQTT_REJECT_AUDIT_PREFIX}${reason}:sub:${subId}`;
 }
@@ -75,7 +83,10 @@ const ExactTopicSchema = z
 
 const MetricNameSchema = z
   .string()
-  .regex(METRIC_NAME_RE, { message: "invalid metric name" });
+  .regex(METRIC_NAME_RE, { message: "invalid metric name" })
+  .refine((name) => !isForbiddenMqttName(name), {
+    message: "name collides with prototype or Object.prototype",
+  });
 
 const SubscriptionIdSchema = z
   .string()
@@ -144,14 +155,7 @@ export const MqttStateSubscriptionSchema = z
     ...SubscriptionBase,
     kind: z.literal("state"),
     state: MetricNameSchema,
-    values: z
-      .array(
-        MetricNameSchema.refine((v) => !isObjectPrototypeName(v), {
-          message: "state value collides with Object.prototype",
-        }),
-      )
-      .min(1)
-      .max(MAX_MQTT_STATE_VALUES),
+    values: z.array(MetricNameSchema).min(1).max(MAX_MQTT_STATE_VALUES),
   })
   .strict()
   .superRefine((sub, ctx) => {

@@ -510,6 +510,10 @@ export function startFixtureMqttBridge(
 
 const OBJECT_PROTOTYPE_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
 
+function isForbiddenMqttName(name: string): boolean {
+  return name === "prototype" || OBJECT_PROTOTYPE_NAMES.has(name);
+}
+
 export function parseFixtureMqttConfig(
   raw: string,
   mutations: VaultMutations = {},
@@ -557,13 +561,21 @@ export function parseFixtureMqttConfig(
         }
       }
     }
+    if (!mutations.mqttAllowForbiddenMqttNames) {
+      if (sub.kind === "metric" && isForbiddenMqttName(sub.metric)) {
+        throw new Error("name collides with prototype or Object.prototype");
+      }
+      if (sub.kind === "state" && isForbiddenMqttName(sub.state)) {
+        throw new Error("name collides with prototype or Object.prototype");
+      }
+    }
     if (sub.kind === "state") {
       if (!Array.isArray(sub.values) || sub.values.length === 0 || sub.values.length > 64) {
         throw new Error("state values required");
       }
-      if (!mutations.mqttAllowObjectPrototypeState) {
+      if (!mutations.mqttAllowObjectPrototypeState && !mutations.mqttAllowForbiddenMqttNames) {
         for (const value of sub.values) {
-          if (OBJECT_PROTOTYPE_NAMES.has(value)) {
+          if (isForbiddenMqttName(value)) {
             throw new Error("state value collides with Object.prototype");
           }
         }

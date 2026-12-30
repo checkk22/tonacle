@@ -21,6 +21,7 @@
     "verify": "node scripts/verify.mjs",
     "docker:smoke": "node scripts/docker-smoke.mjs",
     "docker:isolation": "node scripts/docker-isolation.mjs",
+    "docker:prove-mcp": "node scripts/prove-mcp-clients.mjs",
     "gitleaks:probe": "node scripts/gitleaks-harness-probe.mjs",
     "gitleaks:history-probe": "node scripts/gitleaks-history-probe.mjs"
   },
@@ -33,6 +34,7 @@
     "aedes": "^2.2.1",
     "eslint": "^9.22.0",
     "js-yaml": "4.3.3",
+    "mcp-remote": "0.21.1",
     "typescript": "^5.8.2",
     "typescript-eslint": "^8.26.1",
     "vitest": "^3.0.9"

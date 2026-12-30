@@ -47,6 +47,7 @@ export type ScenarioId =
   | "F16"
   | "F17"
   | "F18"
+  | "F19"
   | "G1"
   | "G2"
   | "G3"

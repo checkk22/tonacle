@@ -1,0 +1,11 @@
+# Override used only by scripts/prove-mcp-clients.mjs.
+# Redirects the master_key secret to an exclusive temp file created by the proof
+# (O_EXCL / wx). Never points at ./secrets/master.key — the proof must not touch
+# the repository secrets/ tree for vault operation.
+#
+# Required env (set by the proof script):
+#   TONACLE_PROVE_MASTER_KEY_FILE=/absolute/path/to/temp/master.key
+
+secrets:
+  master_key:
+    file: ${TONACLE_PROVE_MASTER_KEY_FILE:?TONACLE_PROVE_MASTER_KEY_FILE must be set by prove-mcp-clients}

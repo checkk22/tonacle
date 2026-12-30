@@ -1,0 +1,37 @@
+# Copier-coller : Home Assistant → broker Mosquitto → tonacle (états fermés).
+#
+# Pourquoi pas mqtt_statestream comme chemin principal ?
+# Dans homeassistant/components/mqtt_statestream/__init__.py (core), chaque
+# publish est `async_publish(..., qos=1, retain=True)`. Tonacle rejette tout
+# message retain (`mqtt:reject:retained:sub:<id>`). De plus le payload
+# Statestream est l’état brut (`on`), pas `{"value":"on"}`.
+#
+# Chemin supporté : automatisations `mqtt.publish` avec `retain: false` et
+# payload JSON `{"value":"<état HA>"}`. Les valeurs doivent être dans la
+# liste fermée de la souscription tonacle (ici on/off et home/not_home).
+
+default_config:
+
+homeassistant:
+  name: Tonacle Demo
+  unit_system: metric
+  time_zone: UTC
+  latitude: 48.8566
+  longitude: 2.3522
+  elevation: 35
+  country: FR
+  currency: EUR
+
+automation: !include automations.yaml
+
+# --- Variante mqtt_statestream (documentation + filtre strict) -------------
+# À n’utiliser que pour illustrer le piège retain. Ne pas pointer tonacle
+# dessus. Si vous l’activez, `include.entities` uniquement — jamais un domaine
+# entier ni un include global :
+#
+# mqtt_statestream:
+#   base_topic: ha_statestream
+#   include:
+#     entities:
+#       - binary_sensor.front_door
+#       - person.alice

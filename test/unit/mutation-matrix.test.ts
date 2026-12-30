@@ -74,6 +74,7 @@ describe("mutation matrix (typed declarative table)", () => {
       "F16",
       "F17",
       "F18",
+      "F19",
       "G1",
       "G2",
       "G3",

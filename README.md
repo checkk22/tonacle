@@ -12,7 +12,7 @@ Coffre de données personnelles souverain et local-first (AGPL-3.0-only).
 
 `serve --mqtt-config <fichier>` charge une config JSON en ouvrant le chemin avec `O_NOFOLLOW|O_NONBLOCK` (ELOOP → lien symbolique refusé ; EACCES → fichier illisible), puis `fstat` sur le descripteur ouvert : fichier régulier uniquement (`S_ISREG`, une FIFO est refusée), mode `0600` (groupe/autres refusés), propriétaire = utilisateur courant. `O_NOFOLLOW` ne protège que le dernier élément du chemin (un symlink plus haut dans le chemin est toujours suivi). Le broker est externe : le coffre s’abonne uniquement aux topics déclarés (jamais `#`), en QoS 0. Les identifiants vont dans `broker.username` / `broker.password` (pas dans `broker.url`) ; hors loopback, `mqtts://` est obligatoire, avec `broker.ca` optionnel (PEM) lu une seule fois au démarrage sous les mêmes contrôles de chemin (`O_NOFOLLOW`, `S_ISREG`, `0600`/owner) pour une CA privée / certificat auto-signé en LAN.
 
-Chaque souscription déclare `kind: "metric" | "state"` et un `domain` parmi `health`, `finance`, `home`, `docs` (union discriminée, schéma `.strict()`). Une métrique attend une valeur numérique : soit `{ "value": 72.5 }`, soit un champ JSON extrait par un chemin simple (`"field": "sensors.hr"`, sans expression). Un état déclare une liste fermée `values` (au plus 64 noms, même grammaire que les métriques) ; une valeur hors liste est rejetée et auditée (`mqtt:reject:unknown_state:sub:<id>`) sans stocker la chaîne brute. `occurred_at` est l’heure de réception, pour les métriques comme pour les états. Une rafale dans la même milliseconde reçoit des instants distincts (horloge de réception avancée de 1 ms) pour respecter `UNIQUE (source, metric, occurred_at)`. Le pont s’abonne en QoS 0 : des pertes sont possibles. Tonacle ne publie jamais sur le broker et n’actionne aucun appareil.
+Chaque souscription déclare `kind: "metric" | "state"` et un `domain` parmi `health`, `finance`, `home`, `docs` (union discriminée, schéma `.strict()`). Une métrique attend une valeur numérique : soit `{ "value": 72.5 }`, soit un champ JSON extrait par un chemin simple (`"field": "sensors.hr"`, sans expression). Un état déclare une liste fermée `values` (au plus 64 noms, même grammaire que les métriques) ; une valeur hors liste est rejetée et auditée (`mqtt:reject:unknown_state:sub:<id>`) sans stocker la chaîne brute. Les noms de métrique, de série et les valeurs d’état refusent `prototype` et tout nom propre de `Object.prototype`, via le même prédicat. `occurred_at` est l’heure de réception, pour les métriques comme pour les états. Une rafale dans la même milliseconde reçoit des instants distincts (horloge de réception avancée de 1 ms) pour respecter `UNIQUE (source, metric, occurred_at)`. Le pont s’abonne en QoS 0 : des pertes sont possibles. Tonacle ne publie jamais sur le broker et n’actionne aucun appareil.
 
 Pour un état, MCP n’expose que des comptes par valeur et par semaine ISO UTC close (`value` / `count` / `bucket`), soumis à `min_bucket_size`, `not_before`, `not_after`, fenêtre glissante et `aggregate_only`. La séquence brute et les horodatages ne sortent jamais. Un jeton d’état se mint avec `"kinds":["state"]`, `"granularity":"week"` et `"allowed_fields":["value"]`.
 
@@ -78,6 +78,12 @@ mqtt.publish("home/hall/presence", "{\"value\":\"present\"}");
 mqtt.publish("home/hall/temp", "{\"sensors\":{\"temp\":21.5}}");
 ```
 
+### Home Assistant (porte + présence)
+
+Exemple prêt à copier sous [`docs/home-assistant-mqtt/`](docs/home-assistant-mqtt/) : Mosquitto avec ACL (utilisateur `ha` en écriture seule sur deux topics exacts ; utilisateur `tonacle` en lecture seule), automatisations `mqtt.publish` (`retain: false`, payload `{"value":…}`) pour une porte et une présence (exemples `binary_sensor.front_door` / `person.alice` à remplacer), plus la config MQTT tonacle `kind: "state"` (copier le JSON, `chmod 0600`, générer les mots de passe — jamais garder les placeholders). Le compose publie le broker en `127.0.0.1:1883` ; hors machine locale, `mqtts://` et `broker.ca` sont obligatoires.
+
+`mqtt_statestream` publie en **retain** (codé en dur dans le core HA) : tonacle rejette ces messages. Si vous citez Statestream, limitez-le avec `include.entities` listant uniquement vos entités — jamais un domaine entier. Voir le README du dossier pour l’ACL, les YAML et le script de preuve conteneur.
+
 ## Installation
 
 ### Docker (recommandé pour l’auto-hébergement)
@@ -103,7 +109,7 @@ docker compose up --build -d
 - Clé maître via secret Docker (`secrets/master.key` → `/run/secrets/master_key`), lue avec `--master-key-file` (`O_NOFOLLOW` + fichier régulier mode `0400`/`0600`) — **jamais** en variable d’environnement. Sur l’hôte : `sudo chown 10001:10001 <clé> && sudo chmod 0400`.
 - Port publié sur `127.0.0.1:8787` uniquement (v0.1 : loopback hôte seulement ; l’accès LAN viendra plus tard derrière un reverse proxy TLS). Dans le conteneur : `--http-bind 0.0.0.0 --public-port 8787 --container-bind-any` (CMD de l’image) ; détection conteneur via `/.dockerenv` ou `/run/.containerenv` (fichier régulier appartenant à root) — pas de variable d’environnement. Allowlist Host/Origin exacte `127.0.0.1:8787` / `localhost:8787`. Hors conteneur, `0.0.0.0` est refusé (une variable d’environnement ne suffit pas) ; `::` est toujours refusé.
 - Conteneur `read_only`, `cap_drop: [ALL]` (aucune `cap_add`), `no-new-privileges`.
-- Isolation du client IA : voir [docs/isoler-coffre-client-ia.md](docs/isoler-coffre-client-ia.md).
+- Isolation du client IA : voir [docs/isoler-coffre-client-ia.md](docs/isoler-coffre-client-ia.md). Branchement Cursor / Claude Desktop : [docs/clients-ia.md](docs/clients-ia.md) (`npm run docker:prove-mcp`).
 
 Admin (jetons, audit) pendant que `serve` tourne — l’UID par défaut est déjà `10001` :
 

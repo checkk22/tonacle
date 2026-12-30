@@ -1,0 +1,9 @@
+# Generate (from docs/home-assistant-mqtt/), then chown to the container mosquitto user.
+# Image eclipse-mosquitto:2 → uid/gid 1883.
+#
+#   mosquitto_passwd -b -c mosquitto/passwd ha "$(openssl rand -base64 24)"
+#   mosquitto_passwd -b mosquitto/passwd tonacle "$(openssl rand -base64 24)"
+#   sudo chown 1883:1883 mosquitto/passwd
+#   sudo chmod 0640 mosquitto/passwd
+#
+# Do not commit real password files. Never keep example secrets.

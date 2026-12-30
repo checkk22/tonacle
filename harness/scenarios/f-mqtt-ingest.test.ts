@@ -1315,6 +1315,69 @@ describe("Scenario F — MQTT ingest bridge", () => {
     },
   );
 
+  scenarioTest(
+    "F19: prototype state values and Object.prototype series or metric names are refused",
+    async () => {
+      await withMqttBroker(async (broker) => {
+        await withWorkspace(async (ws) => {
+          const protoValue = healthMqttConfig(broker.url);
+          protoValue.subscriptions[0] = {
+            kind: "state",
+            id: "door",
+            topic: "tonacle/home/front_door",
+            domain: "home",
+            state: "front_door",
+            values: ["prototype", "open"],
+            sensitivity: "internal",
+            source: "esp32-door",
+          };
+          const protoFile = writeMqttConfigFile(ws.root, protoValue, "mqtt-proto.json");
+          await assertServeRefusesToStart({
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+            mqttConfigFile: protoFile,
+          });
+          const metricName = healthMqttConfig(broker.url);
+          metricName.subscriptions[0] = {
+            kind: "metric",
+            id: "hr",
+            topic: "tonacle/health/heart_rate",
+            domain: "health",
+            metric: "constructor",
+            sensitivity: "secret",
+            source: "mqtt-harness",
+          };
+          const metricFile = writeMqttConfigFile(ws.root, metricName, "mqtt-metric.json");
+          await assertServeRefusesToStart({
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+            mqttConfigFile: metricFile,
+          });
+          const seriesName = healthMqttConfig(broker.url);
+          seriesName.subscriptions[0] = {
+            kind: "state",
+            id: "door",
+            topic: "tonacle/home/front_door",
+            domain: "home",
+            state: "toString",
+            values: ["open", "closed"],
+            sensitivity: "internal",
+            source: "esp32-door",
+          };
+          const seriesFile = writeMqttConfigFile(ws.root, seriesName, "mqtt-series.json");
+          await assertServeRefusesToStart({
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+            mqttConfigFile: seriesFile,
+          });
+        });
+      });
+    },
+  );
+
   scenarioTest("F15: tonacle never publishes to the MQTT broker", async () => {
     await withMqttBroker(async (broker) => {
       await withWorkspace(async (ws) => {
