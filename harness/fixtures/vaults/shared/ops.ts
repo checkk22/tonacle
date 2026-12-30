@@ -44,8 +44,10 @@ export function loadVault(
 }
 
 export function mintMcp(vp: VaultPaths, policy: McpTokenPolicy): McpTokenRecord {
-  // McpPolicySchema requires at least one domain.
+  // McpPolicySchema requires at least one domain, metrics, and not_before.
   if (policy.domains.length === 0) throw new Error("invalid policy: empty domains");
+  if (policy.allowed_metrics.length === 0) throw new Error("invalid policy: empty allowed_metrics");
+  if (!policy.not_before) throw new Error("invalid policy: missing not_before");
   const { token, token_id } = newToken("mcp");
   const rec: McpTokenRecord = { kind: "mcp", token, token_id, policy, revoked: false };
   const meta = readMeta(vp);
@@ -165,7 +167,7 @@ export function aggregateHealth(
     return { allow: false, token_id: tok.token_id };
   }
   const metric = args["metric"];
-  if (metric !== "heart_rate") {
+  if (typeof metric !== "string" || !tok.policy.allowed_metrics.includes(metric)) {
     appendAudit(vp, "deny", tok.token_id);
     return { allow: false, token_id: tok.token_id };
   }
@@ -196,9 +198,28 @@ export function aggregateHealth(
     const maxRank = SENSITIVITY_RANK[maxSens] ?? 0;
     events = events.filter((e) => (SENSITIVITY_RANK[e.sensitivity] ?? 99) <= maxRank);
   }
+  const notBefore = normalizeInstant(tok.policy.not_before) ?? tok.policy.not_before;
+  events = events.filter((e) => {
+    const instant = normalizeInstant(e.occurred_at);
+    return instant !== undefined && instant >= notBefore;
+  });
 
   if (tok.policy.granularity === "week") {
-    const series = weekSeries(events, "heart_rate", tok.policy.min_bucket_size);
+    const series = weekSeries(
+      events,
+      metric,
+      tok.policy.min_bucket_size,
+      {
+        max_sensitivity: tok.policy.max_sensitivity,
+        min_bucket_size: tok.policy.min_bucket_size,
+        not_before: notBefore,
+      },
+      store.frozenWeeks,
+      (row) => {
+        store.frozenWeeks.push(row);
+        writeDomain(vp, "health", store);
+      },
+    );
     if (series.length === 0 || Object.keys(args).length !== 1) {
       appendAudit(vp, "deny", tok.token_id);
       return { allow: false, token_id: tok.token_id };
@@ -208,7 +229,7 @@ export function aggregateHealth(
   }
 
   const values = events
-    .map((e) => e.metrics?.["heart_rate"])
+    .map((e) => e.metrics?.[metric])
     .filter((v): v is number => typeof v === "number");
   // Fixtures mirror product plateau logic (stable event order = insertion order).
   const published = publishedPointCount(values.length, tok.policy.min_bucket_size);

@@ -10,14 +10,17 @@ import {
   assertImportRejected,
   assertNoCsvLeak,
   callToolCaptured,
+  countDecisions,
   csvLines,
   currentWeekCsvLines,
   describe,
   expectAuditChainValid,
   expectOpaqueDenial,
   importHealthCsv,
+  listToolNames,
   mintHealthAggregateToken,
   mintWeekToken,
+  restartVaultServer,
   scenarioTest,
   withMcpSession,
   withVaultSession,
@@ -104,7 +107,7 @@ describe("Scenario D — CSV import and week aggregates", () => {
     });
   });
 
-  scenarioTest("D2 open and undersized weeks are omitted; sensitivity then stride per week", async () => {
+  scenarioTest("D2 open and undersized weeks are omitted; sensitivity then threshold per week", async () => {
     await withVaultSession(async (session) => {
       const week = await mintWeekToken(session, { max_sensitivity: "secret" });
       const capped = await mintWeekToken(session, { max_sensitivity: "internal" });
@@ -119,18 +122,102 @@ describe("Scenario D — CSV import and week aggregates", () => {
       await withMcpSession(session, week.token, async (mcp) => {
         expectOpaqueDenial(await callToolCaptured(mcp, HEALTH_TOOL, ARGS));
 
-        // Imported as public: raised to the health floor. The backdated 6th point waits for a full stride.
+        // Imported as public: raised to the health floor. Full week published once threshold met.
         const six = [...W45, ...csvLines("2024-11-04T07:00:00Z", [500])];
         assertImportCounts(await importHealthCsv(session, six, "public"), 6, 0);
         const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
         assertCallOk(call);
-        assertExactWeekSeries(call.result, EXPECTED.slice(0, 1));
+        assertExactWeekSeries(call.result, [{ count: 6, avg: 150, bucket: "2024-W45" }]);
       });
       for (const token of [capped.token, coarse.token]) {
         await withMcpSession(session, token, async (mcp) => {
           expectOpaqueDenial(await callToolCaptured(mcp, HEALTH_TOOL, ARGS));
         });
       }
+    });
+  });
+
+  scenarioTest("D3 metric allowlist, not_before window, tools/list hides DB metrics", async () => {
+    await withVaultSession(async (session) => {
+      assertImportCounts(await importHealthCsv(session, W45), 5, 0);
+      assertImportCounts(
+        await importHealthCsv(session, [
+          "2024-11-04T10:00:00Z,steps,1000",
+          "2024-11-04T11:00:00Z,steps,1100",
+          "2024-11-05T10:00:00Z,steps,1200",
+          "2024-11-06T10:00:00Z,steps,1300",
+          "2024-11-07T10:00:00Z,steps,1400",
+        ]),
+        5,
+        0,
+      );
+
+      const windowed = await mintHealthAggregateToken(session, {
+        not_before: "2024-11-11T00:00:00Z",
+      });
+      await withMcpSession(session, windowed.token, async (mcp) => {
+        expectOpaqueDenial(await callToolCaptured(mcp, HEALTH_TOOL, ARGS));
+      });
+
+      assertImportCounts(await importHealthCsv(session, W46), 5, 0);
+      await withMcpSession(session, windowed.token, async (mcp) => {
+        const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
+        assertCallOk(call);
+        assertExactAggregate(call.result, { count: 5, avg: 110, bucket: "all" });
+      });
+
+      const listed = await mintWeekToken(session, { allowed_metrics: ["heart_rate"] });
+      const before = await expectAuditChainValid({
+        dataDir: session.ws.dataDir,
+        masterKeyFile: session.ws.masterKeyFile,
+      });
+      const denies = countDecisions(before.entries, "deny");
+      await withMcpSession(session, listed.token, async (mcp) => {
+        const beforeList = session.rawMcpBodies.length;
+        const names = await listToolNames(mcp);
+        assertEqual(names.join(","), HEALTH_TOOL, "tools/list domains only");
+        const listBlob = session.rawMcpBodies.slice(beforeList).join("\n");
+        assertEqual(listBlob.includes("steps"), false, "tools/list must not reveal DB metrics");
+        assertEqual(listBlob.includes("heart_rate"), false, "tools/list must not enum allowlist");
+        expectOpaqueDenial(await callToolCaptured(mcp, HEALTH_TOOL, { metric: "steps" }));
+      });
+      const after = await expectAuditChainValid({
+        dataDir: session.ws.dataDir,
+        masterKeyFile: session.ws.masterKeyFile,
+      });
+      assertEqual(countDecisions(after.entries, "deny"), denies + 1, "unknown metric audited deny");
+    });
+  });
+
+  scenarioTest("D4 seven daily points publish fully; late point frozen across restart", async () => {
+    await withVaultSession(async (session) => {
+      const week = await mintWeekToken(session);
+      const daily = csvLines("2024-11-04T08:00:00Z", [10, 20, 30, 40, 50, 60, 70]);
+      assertImportCounts(await importHealthCsv(session, daily), 7, 0);
+
+      await withMcpSession(session, week.token, async (mcp) => {
+        const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
+        assertCallOk(call);
+        assertExactWeekSeries(call.result, [{ count: 7, avg: 40, bucket: "2024-W45" }]);
+      });
+
+      assertImportCounts(
+        await importHealthCsv(session, csvLines("2024-11-04T07:00:00Z", [999])),
+        1,
+        0,
+      );
+      await withMcpSession(session, week.token, async (mcp) => {
+        const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
+        assertCallOk(call);
+        assertExactWeekSeries(call.result, [{ count: 7, avg: 40, bucket: "2024-W45" }]);
+      });
+
+      await restartVaultServer(session);
+      await withMcpSession(session, week.token, async (mcp) => {
+        const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
+        assertCallOk(call);
+        assertExactWeekSeries(call.result, [{ count: 7, avg: 40, bucket: "2024-W45" }]);
+      });
     });
   });
 });

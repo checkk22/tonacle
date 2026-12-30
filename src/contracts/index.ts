@@ -2,6 +2,7 @@ export * from "./domain.js";
 export type { DomainDb, DomainBoundOp } from "./domain-db.js";
 export * from "./aggregate.js";
 export * from "./denial.js";
+export * from "./metric-name.js";
 export * from "./sensitivity.js";
 export * from "./records.js";
 export * from "./policy.js";

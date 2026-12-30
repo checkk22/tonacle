@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AGGREGATE_FIELDS as ProductAgg,
   AGGREGATE_GRANULARITIES as ProductGran,
+  MAX_ALLOWED_METRICS as ProductMaxMetrics,
   MAX_WEEK_BUCKETS as ProductMaxWeeks,
   CLOSED_DOMAINS as ProductDomains,
   HKDF,
@@ -14,6 +15,7 @@ import {
   AGGREGATE_FIELDS as HarnessAgg,
   AGGREGATE_GRANULARITIES as HarnessGran,
   IMPORT_AUDIT_TOKEN_ID as HarnessImportId,
+  MAX_ALLOWED_METRICS as HarnessMaxMetrics,
   MAX_WEEK_BUCKETS as HarnessMaxWeeks,
   CLOSED_DOMAINS as HarnessDomains,
   CRYPTO,
@@ -32,9 +34,10 @@ describe("product contracts ≡ harness frozen contract", () => {
     expect([...ProductAgg]).toEqual([...HarnessAgg]);
   });
 
-  it("granularities, week cap and import audit id", () => {
+  it("granularities, week cap, metric allowlist bound and import audit id", () => {
     expect([...ProductGran]).toEqual([...HarnessGran]);
     expect(ProductMaxWeeks).toBe(HarnessMaxWeeks);
+    expect(ProductMaxMetrics).toBe(HarnessMaxMetrics);
     expect(ProductImportId).toBe(HarnessImportId);
   });
 

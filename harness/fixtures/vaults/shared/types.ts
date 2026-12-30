@@ -32,8 +32,20 @@ export type VaultMutations = {
 
 export type StoredEvent = IngestEvent & { id: string };
 
+export type FrozenWeekRow = {
+  metric: string;
+  week: string;
+  max_sensitivity: string;
+  min_bucket_size: number;
+  not_before: string;
+  count: number;
+  avg: number;
+  frozen_at: string;
+};
+
 export type DomainStore = {
   events: StoredEvent[];
+  frozenWeeks: FrozenWeekRow[];
 };
 
 export type AuditRow = {

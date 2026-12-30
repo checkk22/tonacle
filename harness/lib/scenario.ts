@@ -47,7 +47,11 @@ export {
 } from "./lifecycle.js";
 
 // Calls
-export { mintDomainIngestToken, mintHealthAggregateToken } from "./session.js";
+export {
+  mintDomainIngestToken,
+  mintHealthAggregateToken,
+  restartVaultServer,
+} from "./session.js";
 export { callToolCaptured, listToolNames, rawOpaqueErrorCanonical } from "./mcp.js";
 export { ingestEvent } from "./ingest.js";
 export { countDecisions, mutateAuditViaFile } from "./audit.js";

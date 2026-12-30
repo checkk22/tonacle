@@ -62,11 +62,42 @@ export const freshRequestId = () => Object.freeze(newRequestId<string>(randomUUI
 
 export type Vault = ReturnType<typeof openVault>;
 
-/** One stride-limited aggregate per closed ISO week; points arrive filtered, in insertion order. */
+type WeekFreezePort = {
+  getFrozenWeek(key: {
+    metric: string;
+    week: string;
+    max_sensitivity: string;
+    min_bucket_size: number;
+    not_before: string;
+  }): { count: number; avg: number } | undefined;
+  freezeWeek(row: {
+    metric: string;
+    week: string;
+    max_sensitivity: string;
+    min_bucket_size: number;
+    not_before: string;
+    count: number;
+    avg: number;
+    frozen_at: string;
+  }): void;
+};
+
+/**
+ * Closed ISO weeks: sensitivity + not_before already applied to `points`.
+ * Threshold uses the server stride; a week that qualifies is published in full
+ * then frozen under the policy key (max_sensitivity / min_bucket_size / not_before).
+ */
 function weekSeries(
   points: readonly { value: number; ts: string }[],
   floor: number,
   now: Date,
+  policyKey: {
+    metric: string;
+    max_sensitivity: string;
+    min_bucket_size: number;
+    not_before: string;
+  },
+  freeze: WeekFreezePort,
 ): AggregatePayload[] | null {
   const current = isoWeekUtc(now);
   const weeks = new Map<string, number[]>();
@@ -80,14 +111,28 @@ function weekSeries(
     else weeks.set(week, [value]);
   }
   const series: AggregatePayload[] = [];
+  const frozenAt = now.toISOString();
   for (const bucket of [...weeks.keys()].sort()) {
+    const key = { ...policyKey, week: bucket };
+    const frozen = freeze.getFrozenWeek(key);
+    if (frozen) {
+      const parsed = AggregatePayloadSchema.safeParse({
+        count: frozen.count,
+        avg: frozen.avg,
+        bucket,
+      });
+      if (parsed.success) series.push(parsed.data);
+      continue;
+    }
     const values = weeks.get(bucket) ?? [];
-    const count = publishedPointCount(values.length, floor);
-    if (!(count > 0)) continue;
-    const avg = values.slice(0, count).reduce((a, b) => a + b, 0) / count;
+    // Same threshold as before (stride grid); publish every visible point once met.
+    if (!(publishedPointCount(values.length, floor) > 0)) continue;
+    const count = values.length;
+    const avg = values.reduce((a, b) => a + b, 0) / count;
     const parsed = AggregatePayloadSchema.safeParse({ count, avg, bucket });
     // Non-finite avg (overflow) omits only this week; empty series → opaque deny.
     if (!parsed.success) continue;
+    freeze.freezeWeek({ ...key, count: parsed.data.count, avg: parsed.data.avg, frozen_at: frozenAt });
     series.push(parsed.data);
   }
   return series.length > 0 ? series.slice(-MAX_WEEK_BUCKETS) : null;
@@ -153,18 +198,35 @@ export function openVault(dataDir: string, master: Uint8Array) {
         now: new Date(),
       });
       if (!decision.allow) return null;
+      const metrics: readonly string[] = policy.allowed_metrics;
+      if (!metrics.includes(metric)) return null;
       const cap = SENSITIVITY_RANK[policy.max_sensitivity];
       const allowed = SENSITIVITY_LEVELS.filter((s) => SENSITIVITY_RANK[s] <= cap);
       const floor = Math.max(DEFAULT_MIN_BUCKET_SIZE, policy.min_bucket_size, min_bucket_size);
+      const notBefore = policy.not_before;
       if (policy.granularity === "week") {
-        return weekSeries(store.listMetricPoints(db, metric, allowed), floor, new Date());
+        return weekSeries(
+          store.listMetricPoints(db, metric, allowed, notBefore),
+          floor,
+          new Date(),
+          {
+            metric,
+            max_sensitivity: policy.max_sensitivity,
+            min_bucket_size: policy.min_bucket_size,
+            not_before: notBefore,
+          },
+          {
+            getFrozenWeek: (key) => store.getFrozenWeek(db, key),
+            freezeWeek: (row) => store.freezeWeek(db, row),
+          },
+        );
       }
       if (policy.granularity !== "all") return null;
-      const visible = store.metricStats(db, metric, allowed).count;
+      const visible = store.metricStats(db, metric, allowed, notBefore).count;
       // Publish only full strides of the common grid (anti-differentiation).
       const published = publishedPointCount(visible, floor);
       if (!(published > 0)) return null;
-      const stats = store.metricStats(db, metric, allowed, published);
+      const stats = store.metricStats(db, metric, allowed, notBefore, published);
       const payload = AggregatePayloadSchema.safeParse({
         count: stats.count,
         avg: stats.avg,

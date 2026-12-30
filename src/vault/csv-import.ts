@@ -3,6 +3,7 @@
  * Errors carry a line number and a fixed reason, never cell contents.
  */
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { METRIC_NAME_RE } from "../contracts/metric-name.js";
 import { normalizeInstant } from "../contracts/time.js";
 
 export const MAX_CSV_BYTES = 1_048_576;
@@ -10,7 +11,6 @@ export const MAX_CSV_ROWS = 10_000;
 export const IMPORT_AUDIT_TOKEN_ID = "admin:import-csv";
 
 const HEADER = "occurred_at,metric,value";
-const METRIC = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/;
 const DECIMAL = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 export type CsvMetricRow = {
@@ -71,7 +71,7 @@ export function parseMetricCsv(text: string): CsvMetricRow[] {
     }
     const occurred_at = normalizeInstant(ts);
     if (occurred_at === undefined) fail(line, "occurred_at must be ISO-8601 with timezone");
-    if (!METRIC.test(metric)) fail(line, "invalid metric name");
+    if (!METRIC_NAME_RE.test(metric)) fail(line, "invalid metric name");
     const value = DECIMAL.test(num) ? Number(num) : NaN;
     if (!Number.isFinite(value)) fail(line, "value must be a finite number");
     return { occurred_at, metric, value, line };

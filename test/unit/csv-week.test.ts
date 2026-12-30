@@ -26,7 +26,21 @@ function load(body: string) {
   writeFileSync(file, HEADER + body);
   return vault.importCsv({ domain: "health", source: "s", sensitivity: "secret", file });
 }
-const stored = () => vault.store.metricStats(vault.store.handle("health"), "m", ["secret"]).count;
+const NOT_BEFORE = "1970-01-01T00:00:00.000Z";
+const weekPolicy = {
+  domains: ["health"],
+  kinds: ["metric"],
+  allowed_fields: ["value"],
+  mode: "aggregate_only" as const,
+  min_bucket_size: 5,
+  max_sensitivity: "secret" as const,
+  granularity: "week" as const,
+  expires_at: "2099-01-01T00:00:00Z",
+  allowed_metrics: ["m"],
+  not_before: "1970-01-01T00:00:00Z",
+};
+const stored = () =>
+  vault.store.metricStats(vault.store.handle("health"), "m", ["secret"], NOT_BEFORE).count;
 
 describe("CSV import", () => {
   it("accepts only real instants with a timezone", () => {
@@ -73,10 +87,10 @@ describe("CSV import", () => {
     ).toThrow(/^line 2: conflicting/);
     expect(stored()).toBe(1);
     expect(
-      vault.store.metricStats(vault.store.handle("health"), "m", ["secret"]).count,
+      vault.store.metricStats(vault.store.handle("health"), "m", ["secret"], NOT_BEFORE).count,
     ).toBe(1);
     expect(
-      vault.store.metricStats(vault.store.handle("health"), "m", ["top_secret"]).count,
+      vault.store.metricStats(vault.store.handle("health"), "m", ["top_secret"], NOT_BEFORE).count,
     ).toBe(0);
   });
 });
@@ -106,9 +120,7 @@ describe("ingest occurred_at", () => {
         JSON.stringify({ ...base, occurred_at: "2024-03-01T00:30:00+01:00" }),
       ),
     ).toBe(true);
-    const points = vault.store.listMetricPoints(vault.store.handle("health"), "m", [
-      "secret",
-    ]);
+    const points = vault.store.listMetricPoints(vault.store.handle("health"), "m", ["secret"], NOT_BEFORE);
     expect(points).toEqual([{ value: 1, ts: "2024-02-29T23:30:00.000Z" }]);
   });
 });
@@ -126,10 +138,7 @@ describe("week aggregates", () => {
       return `${new Date(t).toISOString()},m,1\n`;
     });
     load(rows.join(""));
-    const { token } = vault.tokens.mintMcp({
-      domains: ["health"], kinds: ["metric"], allowed_fields: ["value"], mode: "aggregate_only",
-      min_bucket_size: 5, max_sensitivity: "secret", granularity: "week", expires_at: "2099-01-01T00:00:00Z",
-    });
+    const { token } = vault.tokens.mintMcp(weekPolicy);
     const requestId = freshRequestId();
     const verified = await vault.tokens.verifyMcpToken(token, new Date(), requestId);
     if (!verified) throw new Error("expected token");
@@ -148,10 +157,7 @@ describe("week aggregates", () => {
       (_, i) => `2024-01-08T0${i}:00:00Z,m,10\n`,
     ).join("");
     load(overflow + ok);
-    const { token } = vault.tokens.mintMcp({
-      domains: ["health"], kinds: ["metric"], allowed_fields: ["value"], mode: "aggregate_only",
-      min_bucket_size: 5, max_sensitivity: "secret", granularity: "week", expires_at: "2099-01-01T00:00:00Z",
-    });
+    const { token } = vault.tokens.mintMcp(weekPolicy);
     const requestId = freshRequestId();
     const verified = await vault.tokens.verifyMcpToken(token, new Date(), requestId);
     if (!verified) throw new Error("expected token");
@@ -173,10 +179,7 @@ describe("week aggregates", () => {
       sensitivity: "secret",
       file: onlyOverflow,
     });
-    const { token: t2 } = alone.tokens.mintMcp({
-      domains: ["health"], kinds: ["metric"], allowed_fields: ["value"], mode: "aggregate_only",
-      min_bucket_size: 5, max_sensitivity: "secret", granularity: "week", expires_at: "2099-01-01T00:00:00Z",
-    });
+    const { token: t2 } = alone.tokens.mintMcp(weekPolicy);
     const rid2 = freshRequestId();
     const v2 = await alone.tokens.verifyMcpToken(t2, new Date(), rid2);
     if (!v2) throw new Error("expected token");

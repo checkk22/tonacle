@@ -190,6 +190,19 @@ describe("leak hardening on the product binary", () => {
     await expectDenied(mcp);
   });
 
+  it("refuses sliding window fields at mint (not_before is absolute)", async () => {
+    const sliding = { ...healthAggregatePolicy(), window_weeks: 4 };
+    expect(McpPolicySchema.safeParse(sliding).success).toBe(false);
+    const { dataDir, masterKeyFile, root } = session.ws;
+    const file = writePolicyFile(root, sliding as never, "sliding-window.json");
+    const minted = await runTonacle([
+      "admin", "mint-mcp-token", "--data-dir", dataDir, "--master-key-file", masterKeyFile,
+      "--policy-file", file, "--json",
+    ]);
+    expect(minted.code).not.toBe(0);
+    expect(minted.stderr + minted.stdout).toContain("invalid MCP policy");
+  });
+
   it("audits every refusal of an identified token", async () => {
     const { token, token_id } = await mintHealthAggregateToken(session);
     const denies = async () => (await expectAuditChainValid(session.ws)).entries

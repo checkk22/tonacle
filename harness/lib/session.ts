@@ -1,3 +1,4 @@
+import { existsSync, unlinkSync } from "node:fs";
 import { createWorkspace, type HarnessWorkspace } from "./workspace.js";
 import { startServer, type RunningServer } from "./server.js";
 import { mintIngestToken, mintMcpToken } from "./cli.js";
@@ -90,6 +91,23 @@ export async function mintDomainIngestToken(
   });
   session.tokens.push(minted.token);
   return minted;
+}
+
+/** Stop and relaunch serve on the same data dir (proves freeze survives restart). */
+export async function restartVaultServer(session: VaultSession): Promise<void> {
+  await session.server.stop();
+  if (existsSync(session.ws.readyFile)) unlinkSync(session.ws.readyFile);
+  const server = await startServer({
+    dataDir: session.ws.dataDir,
+    masterKeyFile: session.ws.masterKeyFile,
+    readyFile: session.ws.readyFile,
+  });
+  session.server = server;
+  const cleanup = session.ws.cleanup;
+  session.stop = async () => {
+    await server.stop();
+    cleanup();
+  };
 }
 
 /** Internal: callers use `positiveWitnessHealthRead` from lifecycle.ts. */

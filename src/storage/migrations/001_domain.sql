@@ -40,6 +40,32 @@ CREATE TABLE IF NOT EXISTS tombstones (
   reason TEXT
 );
 
+-- Immutable week snapshots: once a closed week is published under a policy key,
+-- late points for that week are never included in later publishes of the same key.
+CREATE TABLE IF NOT EXISTS frozen_weeks (
+  metric TEXT NOT NULL,
+  week TEXT NOT NULL,
+  max_sensitivity TEXT NOT NULL,
+  min_bucket_size INTEGER NOT NULL,
+  not_before TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  avg REAL NOT NULL,
+  frozen_at TEXT NOT NULL,
+  PRIMARY KEY (metric, week, max_sensitivity, min_bucket_size, not_before)
+);
+
+CREATE TRIGGER IF NOT EXISTS frozen_weeks_no_update
+BEFORE UPDATE ON frozen_weeks
+BEGIN
+  SELECT RAISE(ABORT, 'frozen_weeks are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS frozen_weeks_no_delete
+BEFORE DELETE ON frozen_weeks
+BEGIN
+  SELECT RAISE(ABORT, 'frozen_weeks are immutable');
+END;
+
 CREATE TRIGGER IF NOT EXISTS records_no_delete
 BEFORE DELETE ON records
 BEGIN
