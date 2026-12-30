@@ -14,6 +14,6 @@ void canonical;
 const alphabet: RegExp = SOURCE_NAME_RE;
 void alphabet;
 
-// @ts-expect-error reserved source is a literal, not a free string
+// @ts-expect-error reserved Apple Health source is a literal, not a free string
 const widened: typeof RESERVED_APPLE_HEALTH_SOURCE = "Apple-Health";
 void widened;

@@ -37,6 +37,10 @@ const REQUIRED_PROOFS = [
     file: "verified-token-request.ts",
     needles: ["VerifiedToken for request A cannot be used with request B"],
   },
+  {
+    file: "apple-health-source.ts",
+    needles: ["reserved Apple Health source is a literal, not a free string"],
+  },
 ] as const;
 
 describe("@ts-expect-error type proofs inventory", () => {
