@@ -71,10 +71,22 @@ export type ImportCounts = {
    * any policy key. Admin-local only — not exposed on the MCP surface.
    */
   excluded_frozen: number;
+  /**
+   * Existing import keys whose value was updated because `replaceUnfrozen`
+   * was set and the ISO week is not frozen. Always 0 for CSV.
+   */
+  replaced: number;
 };
 export type ImportEntry = {
   row: RecordRow;
   point: { metric: string; value: number; ts: string };
+};
+export type ImportMetricOptions = {
+  /**
+   * When a key exists with a different value: if the metric+week is unfrozen,
+   * update the stored value in place and count `replaced`; if frozen, conflict.
+   */
+  readonly replaceUnfrozen?: boolean;
 };
 
 /** Owner-only DB file. SQLite gives new journal/WAL/shm files the same mode. */
@@ -143,6 +155,7 @@ export type SealedSqlCipherDb = {
     produce: (accept: (entry: ImportEntry) => void) => Promise<void>,
     onConflict: (index: number) => Error,
     beforeCommit: () => void,
+    opts?: ImportMetricOptions,
   ): Promise<ImportCounts>;
   /** Visible live points in insertion order (`ts >= notBefore`). */
   listMetricPoints(
@@ -222,6 +235,8 @@ function seal(raw: RawDb): SealedSqlCipherDb {
   let stmtFindImportKey: PositionalStmt | undefined;
   let stmtClaimImportKey: PositionalStmt | undefined;
   let stmtWeekFrozen: PositionalStmt | undefined;
+  let stmtUpdatePoint: PositionalStmt | undefined;
+  let stmtUpdatePayload: PositionalStmt | undefined;
 
   const insertRecordStmt = (): NamedStmt => {
     stmtInsertRecord ??= raw.prepare(
@@ -238,7 +253,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
   };
   const findImportKeyStmt = (): PositionalStmt => {
     stmtFindImportKey ??= raw.prepare(
-      `SELECT m.value AS value, r.sensitivity AS sensitivity FROM import_keys k
+      `SELECT k.record_id AS record_id, m.value AS value, r.sensitivity AS sensitivity FROM import_keys k
        JOIN metric_points m ON m.record_id = k.record_id
        JOIN records r ON r.id = k.record_id
        WHERE k.source = ? AND k.metric = ? AND k.occurred_at = ?`,
@@ -257,23 +272,47 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     ) as PositionalStmt;
     return stmtWeekFrozen;
   };
+  const updatePointStmt = (): PositionalStmt => {
+    stmtUpdatePoint ??= raw.prepare(
+      `UPDATE metric_points SET value = ? WHERE record_id = ?`,
+    ) as PositionalStmt;
+    return stmtUpdatePoint;
+  };
+  const updatePayloadStmt = (): PositionalStmt => {
+    stmtUpdatePayload ??= raw.prepare(
+      `UPDATE records SET payload_json = ? WHERE id = ?`,
+    ) as PositionalStmt;
+    return stmtUpdatePayload;
+  };
 
   const acceptImportEntry = (
     entry: ImportEntry,
     index: number,
     counts: ImportCounts,
     onConflict: (index: number) => Error,
+    replaceUnfrozen: boolean,
   ): void => {
     const { row, point } = entry;
     const known = findImportKeyStmt().get(row.source, point.metric, row.occurred_at) as
-      | { value: number; sensitivity: string }
+      | { record_id: string; value: number; sensitivity: string }
       | undefined;
     if (known) {
-      if (known.value !== point.value || known.sensitivity !== row.sensitivity) {
-        throw onConflict(index);
+      if (known.value === point.value && known.sensitivity === row.sensitivity) {
+        counts.skipped += 1;
+        return;
       }
-      counts.skipped += 1;
-      return;
+      const week = isoWeekUtc(new Date(point.ts));
+      if (
+        replaceUnfrozen &&
+        known.sensitivity === row.sensitivity &&
+        !weekFrozenStmt().get(point.metric, week)
+      ) {
+        updatePointStmt().run(point.value, known.record_id);
+        updatePayloadStmt().run(row.payload_json, known.record_id);
+        counts.replaced += 1;
+        return;
+      }
+      throw onConflict(index);
     }
     insertRecordStmt().run(row);
     insertMetricPointStmt().run({ record_id: row.id, ...point });
@@ -433,25 +472,26 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     importMetricRecords(entries, onConflict, beforeCommit): ImportCounts {
       return raw
         .transaction(() => {
-          const counts = { imported: 0, skipped: 0, excluded_frozen: 0 };
+          const counts = { imported: 0, skipped: 0, excluded_frozen: 0, replaced: 0 };
           entries.forEach((entry, index) => {
-            acceptImportEntry(entry, index, counts, onConflict);
+            acceptImportEntry(entry, index, counts, onConflict, false);
           });
           beforeCommit();
           return counts;
         })
         .immediate();
     },
-    async importMetricRecordsStreaming(produce, onConflict, beforeCommit): Promise<ImportCounts> {
+    async importMetricRecordsStreaming(produce, onConflict, beforeCommit, opts): Promise<ImportCounts> {
       // Explicit BEGIN so the async sax producer can accept() between ticks.
       raw.exec("BEGIN IMMEDIATE");
-      const counts = { imported: 0, skipped: 0, excluded_frozen: 0 };
+      const counts = { imported: 0, skipped: 0, excluded_frozen: 0, replaced: 0 };
+      const replaceUnfrozen = opts?.replaceUnfrozen === true;
       let index = 0;
       try {
         // Bound page cache during large streaming imports (keeps RSS predictable).
         raw.pragma("cache_size=-65536"); // 64 MiB
         await produce((entry) => {
-          acceptImportEntry(entry, index, counts, onConflict);
+          acceptImportEntry(entry, index, counts, onConflict, replaceUnfrozen);
           index += 1;
         });
         beforeCommit();

@@ -1,4 +1,4 @@
-/** Fixture double for Apple Health import (closed map, iOS DTD, Map counters). */
+/** Fixture double for Apple Health import (closed map, daily rollup, source dedupe). */
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { normalizeInstant, type Domain, type IngestEvent } from "../../../lib/contract.js";
@@ -14,31 +14,38 @@ const FLOOR: Record<Domain, IngestEvent["sensitivity"]> = {
   docs: "internal",
 };
 
+type Kind = "cumulative" | "point";
+
 const MAP: Record<
   string,
   {
     metric: string;
+    kind: Kind;
     allowNegative: boolean;
     toCanonical: (v: number, u: string) => number | undefined;
   }
 > = {
   HKQuantityTypeIdentifierHeartRate: {
     metric: "heart_rate",
+    kind: "point",
     allowNegative: false,
     toCanonical: (v, u) => (u === "count/min" ? v : undefined),
   },
   HKQuantityTypeIdentifierRestingHeartRate: {
     metric: "resting_heart_rate",
+    kind: "point",
     allowNegative: false,
     toCanonical: (v, u) => (u === "count/min" ? v : undefined),
   },
   HKQuantityTypeIdentifierStepCount: {
     metric: "steps",
+    kind: "cumulative",
     allowNegative: false,
     toCanonical: (v, u) => (u === "count" ? v : undefined),
   },
   HKQuantityTypeIdentifierBodyMass: {
     metric: "body_mass",
+    kind: "point",
     allowNegative: false,
     toCanonical: (v, u) => {
       if (u === "kg") return v;
@@ -49,17 +56,38 @@ const MAP: Record<
   },
   HKQuantityTypeIdentifierHeartRateVariabilitySDNN: {
     metric: "hrv_sdnn",
+    kind: "point",
     allowNegative: false,
     toCanonical: (v, u) => (u === "ms" ? v : undefined),
   },
+  HKQuantityTypeIdentifierActiveEnergyBurned: {
+    metric: "active_energy",
+    kind: "cumulative",
+    allowNegative: false,
+    toCanonical: (v, u) => (u === "kcal" || u === "Cal" ? v : u === "J" ? v / 4184 : undefined),
+  },
+  HKQuantityTypeIdentifierVO2Max: {
+    metric: "vo2_max",
+    kind: "point",
+    allowNegative: false,
+    toCanonical: (v, u) => (u === "ml/kg*min" || u === "mL/kg·min" ? v : undefined),
+  },
 };
+
+const SLEEP_ASLEEP = new Set([
+  "HKCategoryValueSleepAnalysisAsleep",
+  "HKCategoryValueSleepAnalysisAsleepUnspecified",
+  "HKCategoryValueSleepAnalysisAsleepCore",
+  "HKCategoryValueSleepAnalysisAsleepDeep",
+  "HKCategoryValueSleepAnalysisAsleepREM",
+]);
 
 const APPLE_DATE = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-])(\d{2})(\d{2})$/;
 const STRICT_DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 const MAX_ABS = 1e12;
 const MAX_KEYS = 256;
 
-function parseAppleDate(value: string): string | undefined {
+function parseApple(value: string): { utc: string; localDay: string } | undefined {
   const m = APPLE_DATE.exec(value);
   if (!m) return undefined;
   const day = m[1];
@@ -68,7 +96,9 @@ function parseAppleDate(value: string): string | undefined {
   const hh = m[4];
   const mm = m[5];
   if (!day || !time || !sign || !hh || !mm) return undefined;
-  return normalizeInstant(`${day}T${time}${sign}${hh}:${mm}`);
+  const utc = normalizeInstant(`${day}T${time}${sign}${hh}:${mm}`);
+  if (!utc) return undefined;
+  return { utc, localDay: day };
 }
 
 function attr(tag: string, name: string): string | undefined {
@@ -117,11 +147,51 @@ function isAllowedDtd(text: string): boolean {
   return true;
 }
 
+function classify(sourceName: string, device: string): "watch" | "phone" | "other" {
+  const blob = `${sourceName} ${device}`.toLowerCase();
+  if (blob.includes("watch")) return "watch";
+  if (blob.includes("iphone") || blob.includes("ipod")) return "phone";
+  return "other";
+}
+
+const TIER = { watch: 0, phone: 1, other: 2 } as const;
+
+type Sample = {
+  metric: string;
+  kind: Kind;
+  value: number;
+  occurred_at: string;
+  localDay: string;
+  sourceName: string;
+  device: string;
+};
+
+function pickWinner(group: Sample[]): string {
+  const byName = new Map<string, Sample[]>();
+  for (const s of group) {
+    const list = byName.get(s.sourceName);
+    if (list) list.push(s);
+    else byName.set(s.sourceName, [s]);
+  }
+  let best = "";
+  let bestTier = 99;
+  let bestCount = -1;
+  for (const [name, list] of [...byName.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+    const tier = TIER[classify(name, list[0]?.device ?? "")];
+    if (tier < bestTier || (tier === bestTier && list.length > bestCount)) {
+      bestTier = tier;
+      bestCount = list.length;
+      best = name;
+    }
+  }
+  return best;
+}
+
 export function importAppleHealth(
   vp: VaultPaths,
   source: string,
   file: string,
-  mutations: { skipPersistAppleHealth?: boolean } = {},
+  mutations: { skipPersistAppleHealth?: boolean; skipAppleHealthDedupe?: boolean } = {},
 ): {
   read: number;
   imported: number;
@@ -129,6 +199,9 @@ export function importAppleHealth(
   ignored_by_type: Record<string, number>;
   rejected_by_reason: Record<string, number>;
   excluded_frozen: number;
+  deduped: number;
+  replaced: number;
+  partial_day_excluded: number;
 } {
   const deny = (msg: string): never => {
     appendAudit(vp, "deny", APPLE_HEALTH_AUDIT_TOKEN_ID);
@@ -151,13 +224,12 @@ export function importAppleHealth(
   const rejected = new Map<string, number>();
   const ignoredOther = { n: 0 };
   const rejectedOther = { n: 0 };
-  const domain: Domain = "health";
-  const sensitivity = FLOOR[domain];
-  const store = readDomain(vp, domain);
+  let exportLocalDay: string | undefined;
+  const exportMatch = /<ExportDate\b[^>]*value="([^"]+)"/.exec(text);
+  if (exportMatch?.[1]) exportLocalDay = parseApple(exportMatch[1])?.localDay;
+
+  const samples: Sample[] = [];
   let read = 0;
-  let imported = 0;
-  let duplicates = 0;
-  let excluded_frozen = 0;
   const recordRe = /<Record\b[^>]*\/?>/g;
   let match: RegExpExecArray | null;
   while ((match = recordRe.exec(text)) !== null) {
@@ -168,14 +240,44 @@ export function importAppleHealth(
       bumpMap(rejected, rejectedOther, "missing_type");
       continue;
     }
+    if (type === "HKCategoryTypeIdentifierSleepAnalysis") {
+      const category = attr(tag, "value") ?? "";
+      if (!SLEEP_ASLEEP.has(category)) {
+        bumpMap(ignored, ignoredOther, type);
+        continue;
+      }
+      const start = attr(tag, "startDate");
+      const end = attr(tag, "endDate");
+      const s = start ? parseApple(start) : undefined;
+      const e = end ? parseApple(end) : undefined;
+      if (!s || !e) {
+        bumpMap(rejected, rejectedOther, "invalid_date");
+        continue;
+      }
+      const minutes = (Date.parse(e.utc) - Date.parse(s.utc)) / 60_000;
+      if (!Number.isFinite(minutes) || minutes < 0) {
+        bumpMap(rejected, rejectedOther, "non_finite_value");
+        continue;
+      }
+      samples.push({
+        metric: "sleep_minutes",
+        kind: "cumulative",
+        value: minutes,
+        occurred_at: s.utc,
+        localDay: e.localDay,
+        sourceName: attr(tag, "sourceName") ?? "",
+        device: attr(tag, "device") ?? "",
+      });
+      continue;
+    }
     const mapped = MAP[type];
     if (!mapped) {
       bumpMap(ignored, ignoredOther, type);
       continue;
     }
     const start = attr(tag, "startDate");
-    const occurred_at = start ? parseAppleDate(start) : undefined;
-    if (!occurred_at) {
+    const instant = start ? parseApple(start) : undefined;
+    if (!instant) {
       bumpMap(rejected, rejectedOther, "invalid_date");
       continue;
     }
@@ -199,35 +301,132 @@ export function importAppleHealth(
       bumpMap(ignored, ignoredOther, type);
       continue;
     }
-    if (mutations.skipPersistAppleHealth) {
-      imported += 1;
-      continue;
+    samples.push({
+      metric: mapped.metric,
+      kind: mapped.kind,
+      value,
+      occurred_at: instant.utc,
+      localDay: instant.localDay,
+      sourceName: attr(tag, "sourceName") ?? "",
+      device: attr(tag, "device") ?? "",
+    });
+  }
+
+  let cutoff = exportLocalDay;
+  if (cutoff === undefined) {
+    for (const s of samples) {
+      if (cutoff === undefined || s.localDay > cutoff) cutoff = s.localDay;
     }
-    const id = `csv:${JSON.stringify([source, mapped.metric, occurred_at])}`;
+  }
+
+  let partial_day_excluded = 0;
+  let deduped = 0;
+  const closed = samples.filter((s) => {
+    if (cutoff !== undefined && s.localDay >= cutoff) {
+      partial_day_excluded += 1;
+      return false;
+    }
+    return true;
+  });
+
+  const groups = new Map<string, Sample[]>();
+  for (const s of closed) {
+    const key = `${s.metric}\0${s.localDay}`;
+    const list = groups.get(key);
+    if (list) list.push(s);
+    else groups.set(key, [s]);
+  }
+
+  type Point = { metric: string; value: number; occurred_at: string };
+  const points: Point[] = [];
+  for (const group of groups.values()) {
+    const first = group[0];
+    if (!first) continue;
+    let kept: Sample[];
+    if (mutations.skipAppleHealthDedupe) {
+      kept = group;
+    } else {
+      const winner = pickWinner(group);
+      kept = [];
+      for (const s of group) {
+        if (s.sourceName === winner) kept.push(s);
+        else deduped += 1;
+      }
+    }
+    if (kept.length === 0) continue;
+    if (first.kind === "cumulative") {
+      points.push({
+        metric: first.metric,
+        value: kept.reduce((a, s) => a + s.value, 0),
+        occurred_at: `${first.localDay}T12:00:00.000Z`,
+      });
+    } else {
+      for (const s of kept) {
+        points.push({ metric: s.metric, value: s.value, occurred_at: s.occurred_at });
+      }
+    }
+  }
+
+  if (mutations.skipPersistAppleHealth) {
+    appendAudit(vp, "allow", APPLE_HEALTH_AUDIT_TOKEN_ID);
+    return {
+      read,
+      imported: points.length,
+      duplicates: 0,
+      ignored_by_type: mapToObject(ignored, ignoredOther.n),
+      rejected_by_reason: mapToObject(rejected, rejectedOther.n),
+      excluded_frozen: 0,
+      deduped,
+      replaced: 0,
+      partial_day_excluded,
+    };
+  }
+
+  const domain: Domain = "health";
+  const sensitivity = FLOOR[domain];
+  const store = readDomain(vp, domain);
+  let imported = 0;
+  let duplicates = 0;
+  let excluded_frozen = 0;
+  let replaced = 0;
+
+  for (const point of points) {
+    const id = `csv:${JSON.stringify([source, point.metric, point.occurred_at])}`;
     const known = store.events.find((e) => e.id === id);
     if (known) {
-      if (known.metrics?.[mapped.metric] !== value || known.sensitivity !== sensitivity) {
-        deny("conflicting value for an existing point");
+      const same =
+        known.metrics?.[point.metric] === point.value && known.sensitivity === sensitivity;
+      if (same) {
+        duplicates += 1;
+        continue;
       }
-      duplicates += 1;
-      continue;
+      const week = isoWeek(Date.parse(point.occurred_at));
+      const frozen = store.frozenWeeks.some((f) => f.metric === point.metric && f.week === week);
+      if (!frozen && known.sensitivity === sensitivity) {
+        known.metrics = { [point.metric]: point.value };
+        known.occurred_at = point.occurred_at;
+        replaced += 1;
+        continue;
+      }
+      deny("conflicting value for an existing point (frozen week or sensitivity mismatch)");
     }
     store.events.push({
       id,
       domain,
       source,
       sensitivity,
-      occurred_at,
-      metrics: { [mapped.metric]: value },
+      occurred_at: point.occurred_at,
+      metrics: { [point.metric]: point.value },
     });
     imported += 1;
-    const week = isoWeek(Date.parse(occurred_at));
-    if (store.frozenWeeks.some((f) => f.metric === mapped.metric && f.week === week)) {
+    const week = isoWeek(Date.parse(point.occurred_at));
+    if (store.frozenWeeks.some((f) => f.metric === point.metric && f.week === week)) {
       excluded_frozen += 1;
     }
   }
+
   appendAudit(vp, "allow", APPLE_HEALTH_AUDIT_TOKEN_ID);
-  if (!mutations.skipPersistAppleHealth) writeDomain(vp, domain, store);
+  writeDomain(vp, domain, store);
   return {
     read,
     imported,
@@ -235,5 +434,8 @@ export function importAppleHealth(
     ignored_by_type: mapToObject(ignored, ignoredOther.n),
     rejected_by_reason: mapToObject(rejected, rejectedOther.n),
     excluded_frozen,
+    deduped,
+    replaced,
+    partial_day_excluded,
   };
 }

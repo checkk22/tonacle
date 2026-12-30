@@ -8,12 +8,13 @@
 - Strict decimal values; non-negative unless the map allows; absolute magnitude bound
 - Zip only `export.xml` or `apple_health_export/export.xml` (single match, entry cap)
 - Cap is on **retained** mapped records (1e6); ignored tags do not consume the cap
-- Atomic import via the same `import_keys` path as CSV; reimport is idempotent
-- Structured report: read / imported / duplicates / ignored_by_type / rejected_by_reason / excluded_frozen (same storage counter as CSV)
-- Scenario E drives the product binary with a real iOS-style DTD header: import → week aggregate on a single-metric allowlist → opaque deny off-list → verify-audit → reimport
+- Cumulative metrics (`steps`, `sleep_minutes`, `active_energy`) stored as one noon-UTC point per closed local day; sleep uses the wake day
+- Source dedupe: Watch, else Phone, else most samples that day; memory is groups `(metric, local day, source)`, never a record list
+- Two streaming passes; reimport is idempotent; a richer unfrozen day may `replace`; a frozen week conflicts and rolls back
+- Report includes `deduped`, `replaced`, `partial_day_excluded`
+- Scenario E1: DTD iOS + HR week aggregate; E2: overlapping Watch/iPhone steps (avg 5000), midnight sleep (avg 480), partial ExportDate day
 - Unit test: 1M retained rows under a fixed RSS budget (<512 MiB peak delta)
 
 ## Not this feature
 
 - Brand-specific CSV remapping, full HealthKit coverage, sleep stage analytics beyond asleep duration
-- Daily rollup / source dedupe (follow-up PR)

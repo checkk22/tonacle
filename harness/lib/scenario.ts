@@ -37,9 +37,11 @@ export {
 
 // Apple Health import
 export {
+  assertAppleHealthImported,
   assertAppleHealthReport,
   importAppleHealthExport,
   writeSyntheticAppleHealth,
+  writeSyntheticAppleHealthDedupe,
 } from "./apple-health.js";
 export { APPLE_HEALTH_AUDIT_TOKEN_ID } from "./contract.js";
 

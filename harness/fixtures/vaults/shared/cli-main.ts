@@ -223,12 +223,10 @@ function cmdAdmin(argv: string[], mutations: VaultMutations): void {
     const positional = [...rest].reverse().find((a) => !a.startsWith("--") && !taken.has(a));
     const file = positional ?? fileFlag;
     if (!file) throw new Error("import-apple-health requires an export path");
-    const result = importAppleHealth(
-      vp,
-      source,
-      file,
-      vp.mutations.skipPersistAppleHealth ? { skipPersistAppleHealth: true } : {},
-    );
+    const result = importAppleHealth(vp, source, file, {
+      skipPersistAppleHealth: vp.mutations.skipPersistAppleHealth === true,
+      skipAppleHealthDedupe: vp.mutations.skipAppleHealthDedupe === true,
+    });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
