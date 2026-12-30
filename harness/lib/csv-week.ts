@@ -4,7 +4,11 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseAggregatePayload } from "./aggregate.js";
 import { runTonacle, type CliResult } from "./cli.js";
-import { MAX_WEEK_BUCKETS, type AggregatePayload, type McpTokenPolicy } from "./contract.js";
+import {
+  MAX_WEEK_BUCKETS,
+  type AggregatePayload,
+  type McpTokenPolicy,
+} from "./contract.js";
 import { mintHealthAggregateToken, type VaultSession } from "./session.js";
 
 const HEADER = "occurred_at,metric,value";
@@ -44,7 +48,7 @@ export function importHealthCsv(
 
 export function mintWeekToken(
   session: VaultSession,
-  overrides: Partial<McpTokenPolicy> = {},
+  overrides: Record<string, unknown> = {},
 ): Promise<{ token: string; token_id: string }> {
   return mintHealthAggregateToken(session, { granularity: "week", ...overrides });
 }

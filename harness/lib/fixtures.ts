@@ -12,7 +12,7 @@ import {
 
 export function writePolicyFile(
   dir: string,
-  policy: McpTokenPolicy,
+  policy: McpTokenPolicy | Record<string, unknown>,
   name = "policy.json",
 ): string {
   const p = path.join(dir, name);
@@ -21,7 +21,7 @@ export function writePolicyFile(
 }
 
 export function healthAggregatePolicy(
-  overrides: Partial<McpTokenPolicy> = {},
+  overrides: Record<string, unknown> = {},
 ): McpTokenPolicy {
   const expires = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   return {
@@ -38,7 +38,7 @@ export function healthAggregatePolicy(
     // Monday UTC midnight of the ISO week containing the Unix epoch.
     not_before: "1969-12-29T00:00:00.000Z",
     ...overrides,
-  };
+  } as McpTokenPolicy;
 }
 
 /**

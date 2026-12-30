@@ -28,7 +28,13 @@ export type ScenarioId =
   | "F8"
   | "F9"
   | "F10"
-  | "F11";
+  | "F11"
+  | "G1"
+  | "G2"
+  | "G3"
+  | "G4"
+  | "G5"
+  | "G6";
 
 export type Mutant = {
   readonly id: string;

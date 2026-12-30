@@ -102,6 +102,32 @@ export async function revokeToken(opts: {
   ]);
 }
 
+export async function rotateToken(opts: {
+  dataDir: string;
+  masterKeyFile: string;
+  tokenId: string;
+  policyFile: string;
+}): Promise<{ token: string; token_id: string; raw: CliResult }> {
+  const result = await runTonacle([
+    "admin",
+    "rotate-token",
+    "--data-dir",
+    opts.dataDir,
+    "--master-key-file",
+    opts.masterKeyFile,
+    "--token-id",
+    opts.tokenId,
+    "--policy-file",
+    opts.policyFile,
+    "--json",
+  ]);
+  if (result.code !== 0) {
+    throw new Error(`rotate-token failed (${result.code}): ${result.stderr || result.stdout}`);
+  }
+  const parsed = JSON.parse(result.stdout) as { token: string; token_id: string };
+  return { token: parsed.token, token_id: parsed.token_id, raw: result };
+}
+
 export async function mintIngestToken(opts: {
   dataDir: string;
   masterKeyFile: string;

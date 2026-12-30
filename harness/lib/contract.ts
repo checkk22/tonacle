@@ -129,7 +129,12 @@ export const WITNESS_EXPECTED_AGGREGATE: AggregatePayload = {
   bucket: "all",
 };
 
-export type McpTokenPolicy = {
+export type SlidingWeeksWindow = {
+  kind: "sliding_weeks";
+  weeks: number;
+};
+
+type McpTokenPolicyBase = {
   domains: Domain[];
   /** Non-empty kind allowlist — aligned with product McpPolicyGrammar.kinds. */
   kinds: Array<"metric">;
@@ -143,13 +148,28 @@ export type McpTokenPolicy = {
   expires_at: string;
   /** Required observation cap (B6 public-token proof uses `"public"`). */
   max_sensitivity: "public" | "internal" | "secret" | "top_secret";
-  /** One token sees either the total or the weeks, never both. */
-  granularity: AggregateGranularity;
   /** Non-empty metric allowlist; unknown metrics → opaque deny. */
   allowed_metrics: string[];
   /** Absolute lower bound on visible points (`ts >= not_before`). */
   not_before: string;
+  /** Optional absolute exclusive upper bound (`ts < not_after`), Monday UTC midnight. */
+  not_after?: string;
 };
+
+/** Absolute (non-sliding) policy — no `window` key. */
+export type AbsoluteMcpTokenPolicy = McpTokenPolicyBase & {
+  /** One token sees either the total or the weeks, never both. */
+  granularity: AggregateGranularity;
+  window?: never;
+};
+
+/** Sliding closed-week window — week granularity only. */
+export type SlidingWeekMcpTokenPolicy = McpTokenPolicyBase & {
+  granularity: "week";
+  window: SlidingWeeksWindow;
+};
+
+export type McpTokenPolicy = AbsoluteMcpTokenPolicy | SlidingWeekMcpTokenPolicy;
 
 export type IngestEvent = {
   domain: Domain;
@@ -185,7 +205,7 @@ export const CRYPTO = {
  *     --http-host 127.0.0.1 --http-port 0 --ready-file <path>
  *   Forbidden: --master-key <value>, TONACLE_MASTER_KEY / MASTER_KEY env.
  *
- *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit|import-csv|import-apple-health|reset-audit
+ *   tonacle admin mint-mcp-token|rotate-token|revoke-token|mint-ingest-token|verify-audit|import-csv|import-apple-health|reset-audit
  *
  *   Audit tamper for B5 is performed by the harness via direct SQLCipher file access
  *   with the HKDF-derived audit key (test-only). No product admin mutate subcommand.

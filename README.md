@@ -6,7 +6,7 @@ Coffre de données personnelles souverain et local-first (AGPL-3.0-only).
 
 - **Tranche 1** : binaire `tonacle` (`serve` / `admin`), ingestion HTTP, import CSV et import Apple Health, passerelle MCP Streamable HTTP en lecture agrégée (globale ou hebdomadaire), jetons hachés dans `control.db`, audit chaîné HMAC, révocation.
 - **Tranche 2** : pont MQTT d’ingestion (`serve --mqtt-config`), client vers un broker externe, même chemin de stockage que l’import CSV (`import_keys` + audit dans la même transaction).
-- Harnais boîte noire (scénarios A–F) + matrice de mutants.
+- Harnais boîte noire (scénarios A–G) + matrice de mutants.
 
 ### Pont MQTT — modèle de confiance
 
@@ -134,19 +134,43 @@ Correspondance fermée (extrait) : `HeartRate` → `heart_rate` (count/min), `Re
 
 Les métriques cumulatives (`steps`, `sleep_minutes`, `active_energy`) sont **sommées par jour local** après dédoublonnage des sources (Apple Watch, sinon toute source non-téléphone telle que Garmin/Oura/Whoop en prenant celle qui a le plus d’échantillons, sinon iPhone). Le sommeil est attribué au jour local du réveil. Un point dérivé est horodaté à **midi UTC** de ce jour local, pour que la semaine ISO suive le jour local. Seuls les jours **clos** sont publiés : jour local strictement avant `min(ExportDate, aujourd’hui UTC)` ; `ExportDate` est obligatoire (refus + audit) ; le dernier jour avant `ExportDate` n’est clos que si `ExportDate` est postérieure à la fin de ce jour dans le fuseau de l’enregistrement. La source `apple-health` est réservée (CSV, `/ingest`, MQTT). Les métriques ponctuelles restent un point par échantillon de la source gagnante. Le regroupement est `(métrique, jour, source)` — pas de liste de records. Réimport idempotent ; seuls les totaux journaliers origin-tagués (`derived_daily_points`) encore non gelés peuvent être remplacés par un `ExportDate` plus récent (`replaced`, audit dédié `replaced=N`) ; un export plus ancien ou égal est ignoré (`stale_export_skipped`) ; une métrique ponctuelle ou un point brut CSV/MQTT refuse tout conflit de valeur. `partial_day_excluded` compte des jours distincts. Bornes : fichier ≤ 2 GiB, ≤ 1 000 000 records **retenus**. Zip : uniquement `export.xml` ou `apple_health_export/export.xml`. DTD interne HealthData iOS accepté ; ENTITY / SYSTEM / PUBLIC / `%` refusés. Audit : `admin:import-apple-health`.
 
+## Permissions des jetons MCP
+
+La politique fixe la granularité, la liste `allowed_metrics`, et un début absolu `not_before` qui doit être un lundi à `00:00:00.000` UTC. Une borne exclusive optionnelle `not_after` suit la même règle (lundi UTC) et doit être strictement postérieure à `not_before` : aucun point avec `ts >= not_after` n'est visible. Une borne en milieu de semaine est refusée à la création (elle permettrait d'isoler des jours sous le palier). L'appelant ne choisit que `metric`.
+
+Fenêtre glissante : variante typée distincte `window: { kind: "sliding_weeks", weeks: N }` avec `1 ≤ N ≤ 52`, acceptée **uniquement** en granularité `week` (refusée par le type et à la validation en `all` : deux lectures `all` à une semaine d'écart permettraient de retrouver chaque semaine par différence). La fenêtre ne couvre que des semaines closes, exclusive de `not_after` (ou du lundi de la semaine ISO courante si `not_after` est omis) ; `not_before` reste le plancher absolu.
+
+`expires_at` est vérifié à chaque requête : une lecture après expiration donne le refus opaque `PERMISSION_DENIED` et une entrée d'audit `deny`. `tonacle admin rotate-token --token-id … --policy-file …` crée le nouveau jeton et révoque l'ancien dans la même transaction `control.db`, avec une seule entrée d'audit `admin:rotate-token:{"from":…,"to":…}` ; un jeton déjà révoqué ou expiré est refusé.
+
+```bash
+# Janvier → mars 2025 (bornes absolues, semaines closes)
+jq -n '{domains:["health"],kinds:["metric"],allowed_fields:["value"],mode:"aggregate_only",
+        min_bucket_size:5,max_sensitivity:"secret",granularity:"week",
+        allowed_metrics:["heart_rate"],
+        not_before:"2024-12-30T00:00:00.000Z",not_after:"2025-03-31T00:00:00.000Z",
+        expires_at:(now+3600|todate)}' > "$D/jan-mar.json"
+tonacle admin mint-mcp-token "${V[@]}" --policy-file "$D/jan-mar.json"
+
+# 12 dernières semaines closes (fenêtre glissante)
+jq -n '{domains:["health"],kinds:["metric"],allowed_fields:["value"],mode:"aggregate_only",
+        min_bucket_size:5,max_sensitivity:"secret",granularity:"week",
+        allowed_metrics:["heart_rate"],not_before:"1969-12-29T00:00:00.000Z",
+        window:{kind:"sliding_weeks",weeks:12},expires_at:(now+3600|todate)}' > "$D/last12.json"
+PREV=$(tonacle admin mint-mcp-token "${V[@]}" --policy-file "$D/last12.json")
+tonacle admin rotate-token "${V[@]}" --token-id "$(jq -r .token_id <<<"$PREV")" --policy-file "$D/last12.json"
+```
+
 ## Limites des agrégats
 
-La politique fixe la granularité, la liste `allowed_metrics`, et un début absolu `not_before` qui doit être un lundi à `00:00:00.000` UTC (pas de fenêtre glissante ni de borne en milieu de semaine : celle-ci permettrait d'isoler des jours sous le palier). L'appelant ne choisit que `metric`.
+En mode `all`, l'agrégat porte sur les premiers points visibles (`ts >= not_before` et `ts < not_after` si présent), dans leur ordre d'insertion. Le palier vaut `min_bucket_size` arrondi au multiple de 5 supérieur, et la réponse ne change qu'à chaque palier complet.
 
-En mode `all`, l'agrégat porte sur les premiers points visibles (`ts >= not_before`), dans leur ordre d'insertion. Le palier vaut `min_bucket_size` arrondi au multiple de 5 supérieur, et la réponse ne change qu'à chaque palier complet.
-
-En mode `week`, après filtrage de sensibilité et `not_before`, une semaine ISO UTC close qui atteint le seuil est publiée **en entier** (tous ses points visibles), puis figée sous la clé `(metric, semaine, max_sensitivity, min_bucket_size, not_before)`. Un point tardif n'y entre jamais. La réponse liste au plus les 52 dernières semaines publiables ; la semaine en cours, les semaines sous le seuil et celles dont la moyenne n'est pas finie sont omises ; l'absence de toute semaine donne un refus opaque.
+En mode `week`, après filtrage de sensibilité, `not_before` / `not_after` et éventuelle fenêtre glissante, une semaine ISO UTC close qui atteint le seuil est publiée **en entier** (tous ses points visibles), puis figée sous la clé `(metric, semaine, max_sensitivity, min_bucket_size, not_before)`. Un point tardif n'y entre jamais. La réponse liste au plus les 52 dernières semaines publiables (ou `N` si `sliding_weeks`) ; la semaine en cours, les semaines sous le seuil et celles dont la moyenne n'est pas finie sont omises ; l'absence de toute semaine donne un refus opaque.
 
 Ces protections laissent plusieurs fuites possibles :
 
 - **Premier écrivain sur une clé** : la clé `(source, metric, occurred_at)` est occupée par le premier point écrit, quelle que soit la voie (`/ingest`, MQTT, CSV, Apple Health). Un rejeu identique ne compte plus ; une valeur différente est refusée. La seule barrière MQTT reste l’ACL d’écriture par topic côté broker.
 - **Suppression d'enregistrements** : un enregistrement supprimé (tombstone) ou dont la sensibilité est relevée décale les points suivants en mode `all`. En mode `week`, un tombstone après gel peut faire disparaître la semaine du parcours des points vivants alors que le snapshot existe encore (ou l'inverse selon le parcours) — le gel ne couvre pas encore la suppression.
-- **Recoupement entre plusieurs jetons** : deux jetons aux `max_sensitivity` (ou `not_before` / palier) différents voient des ensembles distincts et des gels distincts. Ne confiez pas plusieurs jetons à un même lecteur.
+- **Recoupement entre plusieurs jetons** : deux jetons aux `max_sensitivity` (ou `not_before` / `not_after` / palier) différents voient des ensembles distincts et des gels distincts. Ne confiez pas plusieurs jetons à un même lecteur. Des `not_after` décalés d'une semaine isolent au mieux une semaine close entière (jamais moins que le palier).
 - **Deux jetons de granularités différentes** : un jeton donné ne voit que le total ou que les semaines. Un agent qui détient un jeton `all` et un jeton `week` peut retrancher les semaines du total et retrouver le nombre et la moyenne des points restants (semaine en cours, semaines sous le seuil, reliquats de palier), parfois un seul point.
 
 ## Audit et ancre

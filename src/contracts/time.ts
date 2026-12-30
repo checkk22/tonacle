@@ -64,3 +64,27 @@ export function nextUtcMondayMidnight(isoCanonical: string): string | undefined 
   const iso = next.toISOString();
   return /^\d{4}-/.test(iso) ? iso : undefined;
 }
+
+/**
+ * Monday 00:00:00.000 UTC of the ISO week that contains `date`.
+ * Used as the exclusive upper bound when a sliding window has no `not_after`.
+ */
+export function utcMondayOfIsoWeekContaining(date: Date): string {
+  const midnight = new Date(0);
+  midnight.setUTCFullYear(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+  midnight.setUTCHours(0, 0, 0, 0);
+  const day = midnight.getUTCDay();
+  const back = day === 0 ? 6 : day - 1;
+  midnight.setUTCDate(midnight.getUTCDate() - back);
+  return midnight.toISOString();
+}
+
+/**
+ * Shift a canonical Monday midnight by `weeks` ISO weeks (negative = earlier).
+ * Input must already be Monday 00:00:00.000 UTC.
+ */
+export function shiftUtcMondays(mondayIso: string, weeks: number): string {
+  const d = new Date(mondayIso);
+  d.setUTCDate(d.getUTCDate() + weeks * 7);
+  return d.toISOString();
+}

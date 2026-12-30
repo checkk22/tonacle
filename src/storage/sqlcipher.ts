@@ -185,17 +185,19 @@ export type SealedSqlCipherDb = {
     onConflict: (index: number) => Error,
     beforeCommit: (counts: ImportCounts) => void,
   ): Promise<ImportCounts>;
-  /** Visible live points in insertion order (`ts >= notBefore`). */
+  /** Visible live points in insertion order (`ts >= notBefore` and `ts < notAfter` when set). */
   listMetricPoints(
     metric: string,
     sensitivities: readonly string[],
     notBefore: string,
+    notAfter?: string,
   ): { value: number; ts: string }[];
   tombstoneRecord(marker: Tombstone): void;
   metricStats(
     metric: string,
     sensitivities: readonly string[],
     notBefore: string,
+    notAfter?: string,
     limit?: number,
   ): MetricStats;
   getFrozenWeek(key: FrozenWeekKey): { count: number; avg: number } | undefined;
@@ -212,7 +214,10 @@ export type SealedSqlCipherDb = {
   tryDeleteFrozenWeek(key: FrozenWeekKey): void;
   insertToken(row: TokenRow): void;
   findTokenByHash(tokenHash: string): TokenRow | undefined;
+  findTokenById(tokenId: string): TokenRow | undefined;
   revokeToken(tokenId: string): boolean;
+  /** Run `fn` inside a single SQLite transaction on this sealed handle. */
+  transaction<T>(fn: () => T): T;
   tableInfo(table: string): { name: string }[];
   /** User objects from sqlite_schema (tables, indexes, triggers, views). */
   schemaObjects(): { type: string; name: string; tbl_name: string; sql: string | null }[];
@@ -644,7 +649,23 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         throw err;
       }
     },
-    listMetricPoints(metric, sensitivities, notBefore) {
+    listMetricPoints(metric, sensitivities, notBefore, notAfter) {
+      if (notAfter === undefined) {
+        return raw
+          .prepare(
+            `SELECT m.value AS value, m.ts AS ts
+             FROM metric_points m JOIN records r ON r.id = m.record_id
+             WHERE m.metric = ? AND r.kind = 'metric' AND r.tombstoned_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
+               AND r.sensitivity IN (SELECT value FROM json_each(?))
+               AND m.ts >= ?
+             ORDER BY m.rowid ASC`,
+          )
+          .all(metric, JSON.stringify(sensitivities), notBefore) as {
+          value: number;
+          ts: string;
+        }[];
+      }
       return raw
         .prepare(
           `SELECT m.value AS value, m.ts AS ts
@@ -652,10 +673,10 @@ function seal(raw: RawDb): SealedSqlCipherDb {
            WHERE m.metric = ? AND r.kind = 'metric' AND r.tombstoned_at IS NULL
              AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
              AND r.sensitivity IN (SELECT value FROM json_each(?))
-             AND m.ts >= ?
+             AND m.ts >= ? AND m.ts < ?
            ORDER BY m.rowid ASC`,
         )
-        .all(metric, JSON.stringify(sensitivities), notBefore) as {
+        .all(metric, JSON.stringify(sensitivities), notBefore, notAfter) as {
         value: number;
         ts: string;
       }[];
@@ -672,25 +693,48 @@ function seal(raw: RawDb): SealedSqlCipherDb {
           .run(marker.tombstoned_at, marker.record_id);
       })();
     },
-    metricStats(metric, sensitivities, notBefore, limit): MetricStats {
+    metricStats(metric, sensitivities, notBefore, notAfter, limit): MetricStats {
+      const upper = notAfter === undefined ? "" : " AND m.ts < ?";
       const filter = `FROM metric_points m JOIN records r ON r.id = m.record_id
            WHERE m.metric = ? AND r.kind = 'metric' AND r.tombstoned_at IS NULL
              AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
              AND r.sensitivity IN (SELECT value FROM json_each(?))
-             AND m.ts >= ?`;
+             AND m.ts >= ?${upper}`;
+      const sens = JSON.stringify(sensitivities);
       if (limit === undefined) {
-        return raw
-          .prepare(`SELECT COUNT(*) AS count, AVG(m.value) AS avg ${filter}`)
-          .get(metric, JSON.stringify(sensitivities), notBefore) as MetricStats;
+        return (
+          notAfter === undefined
+            ? raw.prepare(`SELECT COUNT(*) AS count, AVG(m.value) AS avg ${filter}`).get(
+                metric,
+                sens,
+                notBefore,
+              )
+            : raw.prepare(`SELECT COUNT(*) AS count, AVG(m.value) AS avg ${filter}`).get(
+                metric,
+                sens,
+                notBefore,
+                notAfter,
+              )
+        ) as MetricStats;
       }
       // Prefix in stable insertion order (metric_points.rowid).
-      return raw
-        .prepare(
-          `SELECT COUNT(*) AS count, AVG(v) AS avg FROM (
+      return (
+        notAfter === undefined
+          ? raw
+              .prepare(
+                `SELECT COUNT(*) AS count, AVG(v) AS avg FROM (
              SELECT m.value AS v ${filter} ORDER BY m.rowid ASC LIMIT ?
            )`,
-        )
-        .get(metric, JSON.stringify(sensitivities), notBefore, limit) as MetricStats;
+              )
+              .get(metric, sens, notBefore, limit)
+          : raw
+              .prepare(
+                `SELECT COUNT(*) AS count, AVG(v) AS avg FROM (
+             SELECT m.value AS v ${filter} ORDER BY m.rowid ASC LIMIT ?
+           )`,
+              )
+              .get(metric, sens, notBefore, notAfter, limit)
+      ) as MetricStats;
     },
     getFrozenWeek(key) {
       return raw
@@ -802,11 +846,22 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         )
         .get(tokenHash) as TokenRow | undefined;
     },
+    findTokenById(tokenId): TokenRow | undefined {
+      return raw
+        .prepare(
+          `SELECT token_id, token_hash, kind, grant_json, expires_at, revoked
+           FROM tokens WHERE token_id = ?`,
+        )
+        .get(tokenId) as TokenRow | undefined;
+    },
     revokeToken(tokenId): boolean {
       return (
         raw.prepare(`UPDATE tokens SET revoked = 1 WHERE token_id = ?`).run(tokenId)
           .changes === 1
       );
+    },
+    transaction(fn) {
+      return raw.transaction(fn)();
     },
     tableInfo(table): { name: string }[] {
       if (!/^[a-z_][a-z0-9_]*$/i.test(table)) {

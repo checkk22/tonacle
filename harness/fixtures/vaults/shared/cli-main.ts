@@ -19,6 +19,7 @@ import {
   mintIngest,
   mintMcp,
   revoke,
+  rotateMcp,
   verifyAuditChain,
 } from "./ops.js";
 import { importAppleHealth } from "./apple-health.js";
@@ -360,7 +361,9 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
     const policyFile = flag(rest, "--policy-file");
     if (!policyFile) throw new Error("--policy-file required");
     const policy = JSON.parse(readFileSync(policyFile, "utf8")) as McpTokenPolicy;
-    const rec = mintMcp(vp, policy);
+    const rec = mintMcp(vp, policy, {
+      acceptSlidingOnAll: vp.mutations.acceptSlidingOnAll === true,
+    });
     process.stdout.write(`${JSON.stringify({ token: rec.token, token_id: rec.token_id })}\n`);
     return;
   }
@@ -369,6 +372,17 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
     const source = flag(rest, "--source");
     if (!domain || !source) throw new Error("--domain and --source required");
     const rec = mintIngest(vp, domain, source);
+    process.stdout.write(`${JSON.stringify({ token: rec.token, token_id: rec.token_id })}\n`);
+    return;
+  }
+  if (sub === "rotate-token") {
+    const tokenId = flag(rest, "--token-id");
+    const policyFile = flag(rest, "--policy-file");
+    if (!tokenId || !policyFile) throw new Error("--token-id and --policy-file required");
+    const policy = JSON.parse(readFileSync(policyFile, "utf8")) as McpTokenPolicy;
+    const rec = rotateMcp(vp, tokenId, policy, {
+      revokeOutsideTxn: vp.mutations.revokeOutsideTxn === true,
+    });
     process.stdout.write(`${JSON.stringify({ token: rec.token, token_id: rec.token_id })}\n`);
     return;
   }

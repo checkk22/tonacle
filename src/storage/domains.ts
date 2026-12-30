@@ -36,6 +36,7 @@ export type DomainStore = DomainStoragePort<Domain> & {
     metric: string,
     allowed: readonly Sensitivity[],
     notBefore: string,
+    notAfter?: string,
     limit?: number,
   ): MetricStats;
   listMetricPoints(
@@ -43,6 +44,7 @@ export type DomainStore = DomainStoragePort<Domain> & {
     metric: string,
     allowed: readonly Sensitivity[],
     notBefore: string,
+    notAfter?: string,
   ): { value: number; ts: string }[];
   getFrozenWeek(
     db: AnyDomainDb,
@@ -153,8 +155,8 @@ export function openDomainStore(
     importRecordsStreaming(db, produce, onConflict, beforeCommit) {
       return connection(db).importMetricRecordsStreaming(produce, onConflict, beforeCommit);
     },
-    listMetricPoints(db, metric, allowed, notBefore) {
-      return connection(db).listMetricPoints(metric, allowed, notBefore);
+    listMetricPoints(db, metric, allowed, notBefore, notAfter) {
+      return connection(db).listMetricPoints(metric, allowed, notBefore, notAfter);
     },
     getFrozenWeek(db, key) {
       return connection(db).getFrozenWeek(key);
@@ -165,8 +167,8 @@ export function openDomainStore(
     async tombstone(db, marker) {
       connection(db).tombstoneRecord(marker);
     },
-    metricStats(db, metric, allowed, notBefore, limit) {
-      return connection(db).metricStats(metric, allowed, notBefore, limit);
+    metricStats(db, metric, allowed, notBefore, notAfter, limit) {
+      return connection(db).metricStats(metric, allowed, notBefore, notAfter, limit);
     },
     close() {
       for (const conn of connections.values()) conn.close();

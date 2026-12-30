@@ -3,10 +3,7 @@ import { createWorkspace, type HarnessWorkspace } from "./workspace.js";
 import { startServer, type RunningServer } from "./server.js";
 import { mintIngestToken, mintMcpToken } from "./cli.js";
 import { writePolicyFile, healthAggregatePolicy, witnessHealthEvents } from "./fixtures.js";
-import {
-  HEALTH_TOOL,
-  type McpTokenPolicy,
-} from "./contract.js";
+import { HEALTH_TOOL } from "./contract.js";
 import { connectMcp, callToolCaptured, type McpSession } from "./mcp.js";
 import { assertNoCanaryLeaks } from "./canary.js";
 import { ingestEvent } from "./ingest.js";
@@ -65,7 +62,7 @@ export function assertRawMcpBodiesClean(
 
 export async function mintHealthAggregateToken(
   session: VaultSession,
-  overrides: Partial<McpTokenPolicy> = {},
+  overrides: Record<string, unknown> = {},
 ): Promise<{ token: string; token_id: string; policyFile: string }> {
   const policy = healthAggregatePolicy(overrides);
   const policyFile = writePolicyFile(session.ws.root, policy);

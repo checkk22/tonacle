@@ -92,6 +92,15 @@ export type VaultMutations = {
    * /ingest: write allow audit even when every metric was an identical duplicate (targets F11).
    */
   ingestAllowOnSkip?: boolean;
+  /** Ignore policy `not_after` on aggregate reads (targets G not_after). */
+  ignoreNotAfter?: boolean;
+  /** Accept `window: sliding_weeks` with granularity `all` at mint (targets G). */
+  acceptSlidingOnAll?: boolean;
+  /**
+   * rotate-token revokes the old token before minting (outside one atomic step),
+   * so a failed mint leaves the old token revoked (targets G rotate).
+   */
+  revokeOutsideTxn?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {

@@ -25,6 +25,11 @@ import type { SealedSqlCipherDb, TokenRow } from "../storage/sqlcipher.js";
 
 const INGEST_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
+/** Audit id for a successful atomic rotate (links previous and next token ids). */
+export function rotateAuditTokenId(fromId: string, toId: string): string {
+  return `admin:rotate-token:${JSON.stringify({ from: fromId, to: toId })}`;
+}
+
 /** Only objects minted here by a live verification are accepted by the ports. */
 const issued = new WeakSet<object>();
 
@@ -39,11 +44,11 @@ export function isBoundToRequest(
   );
 }
 
-function notBeforeHint(input: unknown): string | undefined {
-  if (input === null || typeof input !== "object" || !("not_before" in input)) {
+function mondayBoundHint(input: unknown, field: "not_before" | "not_after"): string | undefined {
+  if (input === null || typeof input !== "object" || !(field in input)) {
     return undefined;
   }
-  const raw = (input as { not_before: unknown }).not_before;
+  const raw = (input as Record<string, unknown>)[field];
   if (typeof raw !== "string") return undefined;
   const canonical = normalizeInstant(raw);
   if (canonical === undefined || isUtcMondayMidnight(canonical)) return undefined;
@@ -53,12 +58,19 @@ function notBeforeHint(input: unknown): string | undefined {
 export function parseAggregatePolicy(input: unknown): AggregateOnlyPolicy {
   const parsed = McpPolicySchema.safeParse(input);
   if (!parsed.success) {
-    const hint = notBeforeHint(input);
-    throw new Error(
-      hint === undefined
-        ? "invalid MCP policy"
-        : `invalid MCP policy: not_before must be Monday 00:00:00.000 UTC; use ${hint}`,
-    );
+    const beforeHint = mondayBoundHint(input, "not_before");
+    if (beforeHint !== undefined) {
+      throw new Error(
+        `invalid MCP policy: not_before must be Monday 00:00:00.000 UTC; use ${beforeHint}`,
+      );
+    }
+    const afterHint = mondayBoundHint(input, "not_after");
+    if (afterHint !== undefined) {
+      throw new Error(
+        `invalid MCP policy: not_after must be Monday 00:00:00.000 UTC; use ${afterHint}`,
+      );
+    }
+    throw new Error("invalid MCP policy");
   }
   if (parsed.data.mode !== "aggregate_only") {
     throw new Error("filtered policy is not supported; use aggregate_only");
@@ -83,12 +95,23 @@ export type TokenService = CapabilityTokenPort & {
   mintMcp(policy: unknown): MintedToken;
   mintIngest(domain: string, source: string, expiresAt?: string): MintedToken;
   revoke(tokenId: string): void;
+  /**
+   * Mint a replacement MCP token and revoke `tokenId` in one control.db
+   * transaction. `beforeCommit` runs inside that transaction (audit); if it
+   * throws, both the insert and the revoke roll back.
+   */
+  rotateMcp(
+    tokenId: string,
+    policy: unknown,
+    now: Date,
+    beforeCommit: (fromId: string, toId: string) => void,
+  ): MintedToken;
   /** Attribution only, so a denied expired or revoked token is auditable. */
   auditIdOf(raw: string): string;
 };
 
 export function createTokenService(db: SealedSqlCipherDb): TokenService {
-  const mint = (
+  const mintRow = (
     kind: TokenRow["kind"],
     grant: unknown,
     expires_at: string,
@@ -139,7 +162,7 @@ export function createTokenService(db: SealedSqlCipherDb): TokenService {
     hashToken,
     mintMcp(input) {
       const policy = parseAggregatePolicy(input);
-      return mint("mcp", policy, policy.expires_at);
+      return mintRow("mcp", policy, policy.expires_at);
     },
     mintIngest(domain, source, expiresAt) {
       if (isReservedAppleHealthSource(source)) {
@@ -157,10 +180,40 @@ export function createTokenService(db: SealedSqlCipherDb): TokenService {
       if (!grant.success || !expiry.success) {
         throw new Error("invalid ingest token parameters");
       }
-      return mint("ingest", grant.data, expiry.data);
+      return mintRow("ingest", grant.data, expiry.data);
     },
     revoke(tokenId) {
       if (!db.revokeToken(tokenId)) throw new Error("unknown token id");
+    },
+    rotateMcp(tokenId, input, now, beforeCommit) {
+      const policy = parseAggregatePolicy(input);
+      const existing = db.findTokenById(tokenId);
+      if (!existing || existing.kind !== "mcp") {
+        throw new Error("unknown token id");
+      }
+      if (existing.revoked !== 0) {
+        throw new Error("token is revoked");
+      }
+      if (!(now.getTime() < Date.parse(existing.expires_at))) {
+        throw new Error("token is expired");
+      }
+      const token = `tnc_${randomBytes(32).toString("base64url")}`;
+      const token_id = randomUUID();
+      db.transaction(() => {
+        db.insertToken({
+          token_id,
+          token_hash: hashToken(token),
+          kind: "mcp",
+          grant_json: JSON.stringify(policy),
+          expires_at: policy.expires_at,
+          revoked: 0,
+        });
+        if (!db.revokeToken(tokenId)) {
+          throw new Error("unknown token id");
+        }
+        beforeCommit(tokenId, token_id);
+      });
+      return { token, token_id };
     },
     auditIdOf: (raw) => db.findTokenByHash(hashToken(raw))?.token_id ?? "unknown",
     async verifyMcpToken(raw, now, requestId) {

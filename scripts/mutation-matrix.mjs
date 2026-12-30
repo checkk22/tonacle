@@ -40,6 +40,12 @@ export const SCENARIO_IDS = Object.freeze([
   "F9",
   "F10",
   "F11",
+  "G1",
+  "G2",
+  "G3",
+  "G4",
+  "G5",
+  "G6",
 ]);
 
 /**
@@ -221,7 +227,26 @@ export const MUTANTS = Object.freeze([
     bin: "dist/harness/fixtures/vaults/mutants/ingest-allow-on-skip/cli.js",
     scenarios: ["F11"],
     reason: "assertEqual failed: actual=3 expected=1 (duplicate replay must not re-audit allow)",
-  }
+  },
+  {
+    id: "ignore-not-after",
+    bin: "dist/harness/fixtures/vaults/mutants/ignore-not-after/cli.js",
+    scenarios: ["G3"],
+    reason:
+      'week series mismatch: got [{"count":5,"avg":80,"bucket":"2024-W45"},{"count":5,"avg":110,"bucket":"2024-W46"},{"count":5,"avg":50,"bucket":"2024-W47"}] expected [{"count":5,"avg":80,"bucket":"2024-W45"}]',
+  },
+  {
+    id: "accept-sliding-on-all",
+    bin: "dist/harness/fixtures/vaults/mutants/accept-sliding-on-all/cli.js",
+    scenarios: ["G2"],
+    reason: "sliding_weeks on all must be refused at mint",
+  },
+  {
+    id: "rotate-revoke-outside-txn",
+    bin: "dist/harness/fixtures/vaults/mutants/rotate-revoke-outside-txn/cli.js",
+    scenarios: ["G5"],
+    reason: "MCP call expected success; got denial",
+  },
 ]);
 
 /** CI shard count — keep in sync with .github/workflows/verify.yml matrix.shard. */
@@ -234,6 +259,7 @@ const SCENARIO_FILE_BY_LETTER = Object.freeze({
   D: "harness/scenarios/d-csv-week.test.ts",
   E: "harness/scenarios/e-apple-health.test.ts",
   F: "harness/scenarios/f-mqtt-ingest.test.ts",
+  G: "harness/scenarios/g-access-periods.test.ts",
 });
 
 /**
