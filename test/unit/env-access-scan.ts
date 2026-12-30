@@ -83,16 +83,19 @@ function isGlobalObjectId(node: ts.Node): boolean {
 
 /** Skip type-only mentions (`type X = typeof process`). */
 function isTypeContext(node: ts.Node): boolean {
-  let cur: ts.Node | undefined = node;
+  let cur: ts.Node = node;
   while (cur.parent) {
-    const p = cur.parent;
-    if (ts.isTypeQueryNode(p) && p.exprName === cur) return true;
-    if (ts.isTypeNode(p)) return true;
-    if (ts.isImportDeclaration(p) && p.importClause?.isTypeOnly) return true;
-    if (ts.isImportSpecifier(p) && (p.isTypeOnly || p.parent.parent.parent.importClause?.isTypeOnly)) {
+    const parent: ts.Node = cur.parent;
+    if (ts.isTypeQueryNode(parent) && parent.exprName === cur) return true;
+    if (ts.isTypeNode(parent)) return true;
+    if (ts.isImportDeclaration(parent) && parent.importClause?.isTypeOnly) return true;
+    if (
+      ts.isImportSpecifier(parent) &&
+      (parent.isTypeOnly || parent.parent.parent.parent.importClause?.isTypeOnly)
+    ) {
       return true;
     }
-    cur = p;
+    cur = parent;
   }
   return false;
 }
