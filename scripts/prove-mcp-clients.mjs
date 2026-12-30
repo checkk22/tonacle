@@ -13,7 +13,6 @@
  * the default `tonacle` project. Master key lives only under the proof temp dir
  * (O_EXCL), mounted via docker-compose.prove-mcp.yml — never under secrets/.
  */
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -21,7 +20,6 @@ import {
   constants,
   existsSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -104,9 +102,22 @@ const headerFile = path.join(work, "tonacle.headers");
 const transcriptFile = path.join(work, "transcript.json");
 const MASTER_KEY = `prove-${Date.now()}-${Math.random().toString(16).slice(2)}-${"y".repeat(24)}`;
 
-/** @type {{ hash: string, ino: number, size: number } | null} */
-let witnessSnap = null;
-let witnessCreatedByUs = false;
+/**
+ * B1 witness: lstat metadata only (never open/read/chmod/create under secrets/).
+ * @typedef {{ ino: string, dev: string, mode: string, uid: string, gid: string, size: string, mtimeNs: string }} LstatMeta
+ * @type {{
+ *   keyExisted: boolean,
+ *   dirExisted: boolean,
+ *   key: LstatMeta | null,
+ *   dir: LstatMeta | null,
+ * }}
+ */
+let witnessSnap = {
+  keyExisted: false,
+  dirExisted: false,
+  key: null,
+  dir: null,
+};
 
 const transcript = [];
 let failed = false;
@@ -200,85 +211,101 @@ function packageVersion(name) {
   }
 }
 
-function fileSha256(filePath) {
-  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+/** lstat without following symlinks; null on ENOENT. Never opens file content. */
+function tryLstatMeta(filePath) {
+  try {
+    const st = lstatSync(filePath, { bigint: true });
+    return {
+      ino: st.ino.toString(),
+      dev: st.dev.toString(),
+      mode: st.mode.toString(),
+      uid: st.uid.toString(),
+      gid: st.gid.toString(),
+      size: st.size.toString(),
+      mtimeNs: st.mtimeNs.toString(),
+    };
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
+      return null;
+    }
+    throw err;
+  }
 }
 
-function snapshotPath(filePath) {
-  const st = lstatSync(filePath);
-  return { hash: fileSha256(filePath), ino: st.ino, size: st.size };
+function metaEqual(a, b) {
+  if (a === null || b === null) return a === b;
+  return (
+    a.ino === b.ino &&
+    a.dev === b.dev &&
+    a.mode === b.mode &&
+    a.uid === b.uid &&
+    a.gid === b.gid &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs
+  );
 }
 
 /**
- * Non-regression witness under secrets/: create only if missing (CI or empty tree).
- * Never overwrite or delete an existing key. Snapshot hash+inode for later check.
+ * B1: snapshot secrets/ via lstat only. Never create/chmod/open/read under secrets/.
+ * The proof never plants a witness — harness/CI does that when a positive test needs one.
  */
-function ensureWitnessAndSnapshot() {
-  const inCi = process.env.GITHUB_ACTIONS === "true" || process.env.CI === "true";
-  if (!existsSync(REPO_SECRETS_KEY)) {
-    if (!inCi && existsSync(REPO_SECRETS_DIR)) {
-      // Local with secrets/ but no key: still create a throwaway witness so the
-      // integrity assertion runs (content is not a real vault key).
-    }
-    mkdirSync(REPO_SECRETS_DIR, { recursive: true, mode: 0o700 });
-    try {
-      chmodSync(REPO_SECRETS_DIR, 0o700);
-    } catch {
-      // best-effort
-    }
-    const witness =
-      `witness-prove-mcp-${Date.now()}-${Math.random().toString(16).slice(2)}\n`;
-    const fd = openSync(
-      REPO_SECRETS_KEY,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
-      0o400,
-    );
-    try {
-      writeSync(fd, witness);
-    } finally {
-      closeSync(fd);
-    }
-    chmodSync(REPO_SECRETS_KEY, 0o400);
-    witnessCreatedByUs = true;
-    log(`witness: created ${REPO_SECRETS_KEY} (exclusive wx; integrity probe only)`);
-  } else {
-    log(`witness: reusing existing ${REPO_SECRETS_KEY} (will not modify)`);
-  }
-  witnessSnap = snapshotPath(REPO_SECRETS_KEY);
+function snapshotSecretsWitness() {
+  const key = tryLstatMeta(REPO_SECRETS_KEY);
+  const dir = tryLstatMeta(REPO_SECRETS_DIR);
+  witnessSnap = {
+    keyExisted: key !== null,
+    dirExisted: dir !== null,
+    key,
+    dir,
+  };
   note("witness/before", {
-    path: "secrets/master.key",
-    hash: witnessSnap.hash,
-    ino: witnessSnap.ino,
-    size: witnessSnap.size,
-    createdByProof: witnessCreatedByUs,
+    keyExisted: witnessSnap.keyExisted,
+    dirExisted: witnessSnap.dirExisted,
+    // Metadata only — never hash or key bytes.
+    keyMeta: key,
+    dirMeta: dir,
   });
 }
 
-function assertWitnessIntact() {
-  if (!witnessSnap) {
-    fail("witness snapshot missing");
+function assertSecretsWitnessIntact() {
+  const keyAfter = tryLstatMeta(REPO_SECRETS_KEY);
+  const dirAfter = tryLstatMeta(REPO_SECRETS_DIR);
+  note("witness/after", {
+    keyExisted: keyAfter !== null,
+    dirExisted: dirAfter !== null,
+    keyMeta: keyAfter,
+    dirMeta: dirAfter,
+  });
+
+  if (!witnessSnap.keyExisted) {
+    if (keyAfter !== null) {
+      fail("B1: secrets/master.key appeared during proof — must not create under secrets/");
+    }
+    if (!witnessSnap.dirExisted && dirAfter !== null) {
+      fail("B1: secrets/ directory appeared during proof — must not create secrets/");
+    }
+    if (witnessSnap.dirExisted && !metaEqual(witnessSnap.dir, dirAfter)) {
+      fail("B1: secrets/ lstat metadata changed while key was absent");
+    }
     return;
   }
-  if (!existsSync(REPO_SECRETS_KEY)) {
+
+  // Key existed at start: must still exist with identical lstat metadata.
+  if (keyAfter === null) {
     fail("B1: secrets/master.key missing after proof — must not delete repo secrets");
     return;
   }
-  const after = snapshotPath(REPO_SECRETS_KEY);
-  note("witness/after", {
-    path: "secrets/master.key",
-    hash: after.hash,
-    ino: after.ino,
-    size: after.size,
-  });
-  if (after.hash !== witnessSnap.hash) {
-    fail(
-      `B1: secrets/master.key hash changed (${witnessSnap.hash} → ${after.hash}) — proof must not alter it`,
-    );
+  if (!metaEqual(witnessSnap.key, keyAfter)) {
+    fail("B1: secrets/master.key lstat metadata changed (ino/dev/mode/uid/gid/size/mtimeNs)");
   }
-  if (after.ino !== witnessSnap.ino) {
-    fail(
-      `B1: secrets/master.key inode changed (${witnessSnap.ino} → ${after.ino}) — proof must not replace it`,
-    );
+  if (witnessSnap.dirExisted) {
+    if (dirAfter === null) {
+      fail("B1: secrets/ directory missing after proof");
+      return;
+    }
+    if (!metaEqual(witnessSnap.dir, dirAfter)) {
+      fail("B1: secrets/ directory lstat metadata changed");
+    }
   }
 }
 
@@ -802,7 +829,7 @@ async function main() {
     throw new Error(`missing compose override ${COMPOSE_OVERRIDE}`);
   }
 
-  ensureWitnessAndSnapshot();
+  snapshotSecretsWitness();
   prepareProveKey();
   process.env.TONACLE_PROVE_MASTER_KEY_FILE = proveKeyFile;
 
@@ -829,7 +856,7 @@ async function main() {
     await runMcpRemoteClient(minted.token);
     verifyAudit(minted.token_id);
     printVersions();
-    assertWitnessIntact();
+    assertSecretsWitnessIntact();
 
     writeFileSync(transcriptFile, `${JSON.stringify(transcript, null, 2)}\n`, {
       mode: 0o600,

@@ -142,51 +142,47 @@ Faire tourner le coffre sur un Mac ou un Windows à côté de Claude Desktop est
 
 **Ne pas** mettre le jeton dans `--header "Authorization: Bearer …"` : tout compte local peut le lire via `ps -ww`. Exemple principal = `--header-file` (fichier `0600`).
 
-`npx -y mcp-remote@0.21.1` résout ses dépendances transitives **sans lockfile**. N’utilisez pas `npm install` / `npm install --save-exact` au quotidien : ils **re-résolvent** le graphe. Procédure honnête :
-
-1. Dossier dédié avec un `package.json` et un `package-lock.json` **déjà figés** (produits une fois hors machine de prod, puis copiés tels quels — par ex. en extrayant la version `0.21.1` depuis un lock de confiance).
-2. Ensuite **uniquement** `npm ci` dans ce dossier (installe exactement le lock ; ne le régénère pas).
-3. Pointez Claude vers le binaire absolu `…/node_modules/.bin/mcp-remote`.
+`npx -y mcp-remote@0.21.1` résout ses dépendances **sans** le lockfile du dépôt. Utilisez le binaire installé par `npm ci` dans un **clone tonacle** (lockfile du dépôt, `mcp-remote@0.21.1` épinglé en `devDependency`) :
 
 ```bash
-mkdir -p ~/tonacle-mcp-remote && cd ~/tonacle-mcp-remote
-# Placez ici package.json + package-lock.json figés (mcp-remote@0.21.1).
-# Ne lancez PAS npm install ici sur la machine qui détient le jeton.
-npm ci
-BIN="$HOME/tonacle-mcp-remote/node_modules/.bin/mcp-remote"
-
-# Fichier d’en-têtes (0600) — chemin absolu
-(
-  set -C
-  umask 077
-  if [ -e "$HOME/tonacle.headers" ]; then
-    echo "refuse: ~/tonacle.headers existe — éditez à la main" >&2
-  else
-    cat > "$HOME/tonacle.headers" <<EOF
+TONACLE_CLONE="$HOME/src/tonacle" && \
+  git -C "$TONACLE_CLONE" rev-parse --is-inside-work-tree >/dev/null && \
+  cd "$TONACLE_CLONE" && \
+  npm ci && \
+  BIN="$TONACLE_CLONE/node_modules/.bin/mcp-remote" && \
+  test -x "$BIN" && \
+  (
+    set -C
+    umask 077
+    if [ -e "$HOME/tonacle.headers" ]; then
+      echo "refuse: ~/tonacle.headers existe — éditez à la main" >&2
+    else
+      cat > "$HOME/tonacle.headers" <<EOF
 Authorization: Bearer REMPLACER_PAR_LE_JETON
 EOF
-    chmod 0600 "$HOME/tonacle.headers"
-  fi
-)
+      chmod 0600 "$HOME/tonacle.headers"
+    fi
+  )
 ```
 
 Fichier typique (macOS) : `~/Library/Application Support/Claude/claude_desktop_config.json`
 
 ```bash
-CFG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
-# Windows : %APPDATA%\Claude\claude_desktop_config.json
-mkdir -p "$(dirname "$CFG")"
-(
-  set -C
-  umask 077
-  if [ -e "$CFG" ]; then
-    echo "refuse: $CFG existe déjà — fusionnez à la main, ne pas écraser" >&2
-  else
-    cat > "$CFG" <<EOF
+TONACLE_CLONE="$HOME/src/tonacle" && \
+  BIN="$TONACLE_CLONE/node_modules/.bin/mcp-remote" && \
+  CFG="$HOME/Library/Application Support/Claude/claude_desktop_config.json" && \
+  mkdir -p "$(dirname "$CFG")" && \
+  (
+    set -C
+    umask 077
+    if [ -e "$CFG" ]; then
+      echo "refuse: $CFG existe déjà — fusionnez à la main, ne pas écraser" >&2
+    else
+      cat > "$CFG" <<EOF
 {
   "mcpServers": {
     "tonacle": {
-      "command": "$HOME/tonacle-mcp-remote/node_modules/.bin/mcp-remote",
+      "command": "$BIN",
       "args": [
         "http://127.0.0.1:8787/mcp",
         "--header-file",
@@ -197,9 +193,9 @@ mkdir -p "$(dirname "$CFG")"
   }
 }
 EOF
-    chmod 0600 "$CFG"
-  fi
-)
+      chmod 0600 "$CFG"
+    fi
+  )
 ```
 
 - `--no-oauth` : le coffre s’authentifie par Bearer, pas par OAuth navigateur.
