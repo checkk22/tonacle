@@ -118,7 +118,9 @@ async function main(argv: string[]): Promise<void> {
   assertLoopback(host);
   const port = integer(flags["http-port"] ?? "0", "http-port", 65535);
 
-  const vault = openVault(dataDir, await keyProvider.resolveMasterKey(source));
+  const vault = openVault(dataDir, await keyProvider.resolveMasterKey(source), {
+    auditChainVerify: sub === "verify-audit",
+  });
   if (!serving && run) {
     try {
       process.stdout.write(`${JSON.stringify(await run(vault, flags))}\n`);

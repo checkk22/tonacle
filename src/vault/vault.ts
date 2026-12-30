@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
   type AggregatePayload,
@@ -32,7 +32,13 @@ import { normalizeInstant } from "../contracts/time.js";
 import { newRequestId } from "../contracts/tokens.js";
 import { openDomainStore } from "../storage/domains.js";
 import { applyAuditMigration, applyControlMigration } from "../storage/migrate.js";
-import { assertAuditSchema, assertControlSchema } from "../storage/schema-check.js";
+import {
+  assertAuditSchema,
+  assertControlSchema,
+  assertDomainSchema,
+  precheckExistingSchema,
+  schemaIsEmpty,
+} from "../storage/schema-check.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { openAuditLog } from "./audit.js";
 import {
@@ -149,7 +155,41 @@ function weekSeries(
   return series.length > 0 ? series.slice(-MAX_WEEK_BUCKETS) : null;
 }
 
-export function openVault(dataDir: string, master: Uint8Array) {
+function precheckVaultFiles(
+  dataDir: string,
+  master: Uint8Array,
+  opts: { auditChainVerify?: boolean },
+): void {
+  if (!existsSync(dataDir)) return;
+  for (const domain of CLOSED_DOMAINS) {
+    precheckExistingSchema(
+      path.join(dataDir, DATA_FILES[domain]),
+      keyProvider.deriveKeys(master, domain).domainKey,
+      assertDomainSchema,
+    );
+  }
+  // verify-audit must still read a tampered chain after a key holder dropped
+  // append-only triggers (harness B5). It does not recreate those triggers.
+  if (!opts.auditChainVerify) {
+    precheckExistingSchema(
+      path.join(dataDir, DATA_FILES.audit),
+      keyProvider.deriveKeys(master, "health").auditDbKey,
+      assertAuditSchema,
+    );
+  }
+  precheckExistingSchema(
+    path.join(dataDir, CONTROL_DB_FILE),
+    deriveControlKey(master),
+    assertControlSchema,
+  );
+}
+
+export function openVault(
+  dataDir: string,
+  master: Uint8Array,
+  opts: { auditChainVerify?: boolean } = {},
+) {
+  precheckVaultFiles(dataDir, master, opts);
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   chmodSync(dataDir, 0o700);
   const keys = keyProvider.deriveKeys(master, "health");
@@ -157,15 +197,15 @@ export function openVault(dataDir: string, master: Uint8Array) {
     dataDir,
     (domain) => keyProvider.deriveKeys(master, domain).domainKey,
   );
-  const auditDb = openSqlCipher(path.join(dataDir, DATA_FILES.audit), keys.auditDbKey);
-  applyAuditMigration(auditDb);
-  const controlDb = openSqlCipher(
-    path.join(dataDir, CONTROL_DB_FILE),
-    deriveControlKey(master),
-  );
-  applyControlMigration(controlDb);
+  const auditPath = path.join(dataDir, DATA_FILES.audit);
+  const auditDb = openSqlCipher(auditPath, keys.auditDbKey);
+  const controlPath = path.join(dataDir, CONTROL_DB_FILE);
+  const controlDb = openSqlCipher(controlPath, deriveControlKey(master));
   try {
-    assertAuditSchema(auditDb);
+    const auditWasEmpty = schemaIsEmpty(auditDb);
+    if (auditWasEmpty) applyAuditMigration(auditDb);
+    if (schemaIsEmpty(controlDb)) applyControlMigration(controlDb);
+    if (!opts.auditChainVerify || auditWasEmpty) assertAuditSchema(auditDb);
     assertControlSchema(controlDb);
   } catch (err) {
     store.close();
