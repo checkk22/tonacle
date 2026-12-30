@@ -49,7 +49,11 @@ const ExactTopicSchema = z
   .refine((t) => !t.includes("+") && !t.includes("#"), {
     message: "MQTT topic must be exact (no + or # wildcards)",
   })
-  .refine((t) => !t.includes("\0"), { message: "MQTT topic must not contain NUL" });
+  .refine((t) => !t.includes("\0"), { message: "MQTT topic must not contain NUL" })
+  // Cc/Cf: newlines, ESC, bidi; Zl/Zp (U+2028/U+2029) — JSON.stringify leaves those raw.
+  .refine((t) => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(t), {
+    message: "MQTT topic must not contain control, format, or line/paragraph separators",
+  });
 
 const MetricNameSchema = z
   .string()
@@ -78,7 +82,7 @@ export const MqttSubscriptionSchema = z
       }),
     max_rejects_per_window: RateBoundSchema.optional(),
     max_accepts_per_window: RateBoundSchema.optional(),
-    window_ms: z.number().int().min(100).max(3_600_000).optional(),
+    window_ms: z.number().int().min(1_000).max(3_600_000).optional(),
   })
   .strict();
 

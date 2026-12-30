@@ -847,7 +847,7 @@ describe("Apple Health vault import", () => {
           metrics: { steps: 1 },
         }),
       ),
-    ).toBe(false);
+    ).toEqual({ ok: false, status: 403 });
   });
 });
 

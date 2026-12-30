@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import type { MasterKeySource } from "./contracts/keys.js";
-import { MqttConfigSchema, type MqttConfig } from "./contracts/mqtt.js";
 import { assertLoopback, startServer } from "./vault/http.js";
 import { keyProvider } from "./vault/keys.js";
 import { startMqttBridge, type MqttBridge } from "./vault/mqtt-bridge.js";
+import { readMqttConfigFile } from "./vault/mqtt-config-file.js";
 import {
   createServeLifecycle,
   mqttStopDelayMs,
@@ -96,24 +96,6 @@ function readPolicy(file: string): unknown {
   } catch {
     throw new Error("policy file is not valid JSON");
   }
-}
-
-function readMqttConfig(file: string): MqttConfig {
-  const mode = statSync(file).mode;
-  if ((mode & 0o077) !== 0) {
-    throw new Error("mqtt config file mode must deny group/other (e.g. 0600)");
-  }
-  let json: unknown;
-  try {
-    json = JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    throw new Error("mqtt config is not valid JSON");
-  }
-  const parsed = MqttConfigSchema.safeParse(json);
-  if (!parsed.success) {
-    throw new Error(`invalid mqtt config: ${parsed.error.issues[0]?.message ?? "rejected"}`);
-  }
-  return parsed.data;
 }
 
 type AdminFn = (vault: Vault, flags: Flags, positionalFile?: string) => unknown | Promise<unknown>;
@@ -242,9 +224,9 @@ async function main(argv: string[]): Promise<void> {
   try {
     const mqttConfigPath = flags["mqtt-config"];
     if (mqttConfigPath !== undefined) {
-      const mqttConfig = readMqttConfig(mqttConfigPath);
+      const mqttConfig = readMqttConfigFile(mqttConfigPath);
       mqttBridge = startMqttBridge(mqttConfig, {
-        ingestPoint: (topic, occurred_at, value) => vault.ingestMqttPoint(topic, occurred_at, value),
+        ingestPoint: (sub, occurred_at, value) => vault.ingestMqttPoint(sub, occurred_at, value),
         audit: (decision, token_id) => {
           vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
         },

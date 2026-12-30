@@ -3,7 +3,7 @@
  * Product modules are never imported.
  */
 import { createServer, type Server, type Socket } from "node:net";
-import { writeFileSync } from "node:fs";
+import { symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Aedes } from "aedes";
 import mqtt from "mqtt";
@@ -54,6 +54,17 @@ export function writeMqttConfigFile(
   const file = path.join(dir, name);
   writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, { mode });
   return file;
+}
+
+/** Symlink to a 0600 mqtt-config; serve must refuse O_NOFOLLOW. */
+export function writeMqttConfigSymlink(
+  dir: string,
+  config: HarnessMqttConfig,
+): string {
+  const target = writeMqttConfigFile(dir, config, "mqtt-target.json", 0o600);
+  const link = path.join(dir, "mqtt-link.json");
+  symlinkSync(target, link);
+  return link;
 }
 
 export function healthMqttConfig(brokerUrl: string): HarnessMqttConfig {

@@ -161,9 +161,56 @@ export function mutateAuditViaFile(
   });
 }
 
+function withAuditDb(
+  opts: { dataDir: string; masterKeyFile: string },
+  body: (db: SqlDb) => void,
+): void {
+  const master = readFileSync(opts.masterKeyFile, "utf8").trim();
+  const key = deriveAuditKey(master);
+  const file = dbPath(opts.dataDir, "audit");
+  const db = openSqlCipher(file, key);
+  runWithCleanupSync(
+    () => {
+      body(db);
+    },
+    () => {
+      db.close();
+    },
+  );
+}
+
+/** Install BEFORE INSERT RAISE(ABORT) on audit_entries (key-holder, while serve runs). */
+export function installAuditInsertAbort(opts: {
+  dataDir: string;
+  masterKeyFile: string;
+}): void {
+  withAuditDb(opts, (db) => {
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS audit_entries_harness_abort
+      BEFORE INSERT ON audit_entries
+      BEGIN
+        SELECT RAISE(ABORT, 'audit blocked');
+      END;
+    `);
+  });
+}
+
+export function dropAuditInsertAbort(opts: {
+  dataDir: string;
+  masterKeyFile: string;
+}): void {
+  withAuditDb(opts, (db) => {
+    db.exec("DROP TRIGGER IF EXISTS audit_entries_harness_abort");
+  });
+}
+
 export function countDecisions(
   entries: AuditEntryView[],
   decision: "allow" | "deny",
 ): number {
   return entries.filter((e) => e.decision === decision).length;
+}
+
+export function countTokenId(entries: AuditEntryView[], tokenId: string): number {
+  return entries.filter((e) => e.token_id === tokenId).length;
 }

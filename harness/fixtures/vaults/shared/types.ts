@@ -61,6 +61,37 @@ export type VaultMutations = {
    * (targets scenario F5).
    */
   serveReleaseFlockFirst?: boolean;
+  /**
+   * MQTT: reject/flushWindow audit failure calls process.exit(1)
+   * (targets scenario F6).
+   */
+  mqttCrashOnAuditFail?: boolean;
+  /**
+   * MQTT: write an allow audit even when import_keys skipped a duplicate
+   * (targets scenario F7).
+   */
+  mqttAllowOnSkip?: boolean;
+  /**
+   * /ingest: persist metrics then write allow audit after commit
+   * (targets scenario F9 — fail-closed regression).
+   */
+  ingestAuditAfterCommit?: boolean;
+  /**
+   * /ingest: never rate-limit conflict oracles (targets scenario F10).
+   */
+  skipIngestConflictRateLimit?: boolean;
+  /**
+   * /ingest: conflict budget per token instead of (domain, source) (targets F10).
+   */
+  ingestConflictLimitPerToken?: boolean;
+  /**
+   * /ingest: count 1 hit per rejected batch instead of every existing-key touch (targets F10).
+   */
+  ingestConflictCountOnePerBatch?: boolean;
+  /**
+   * /ingest: write allow audit even when every metric was an identical duplicate (targets F11).
+   */
+  ingestAllowOnSkip?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {

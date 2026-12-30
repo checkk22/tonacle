@@ -79,6 +79,7 @@ export {
   waitUntil,
   withMqttBroker,
   writeMqttConfigFile,
+  writeMqttConfigSymlink,
 } from "./mqtt-harness.js";
 export { startServer } from "./server.js";
 export { createWorkspace } from "./workspace.js";
@@ -93,7 +94,14 @@ export {
 } from "./session.js";
 export { callToolCaptured, listToolNames, rawOpaqueErrorCanonical } from "./mcp.js";
 export { ingestEvent } from "./ingest.js";
-export { countDecisions, mutateAuditViaFile } from "./audit.js";
+export { mintIngestToken } from "./cli.js";
+export {
+  countDecisions,
+  countTokenId,
+  dropAuditInsertAbort,
+  installAuditInsertAbort,
+  mutateAuditViaFile,
+} from "./audit.js";
 export { mintMcpToken, revokeToken, runTonacle } from "./cli.js";
 export { dbPath, readDbBytes } from "./disk.js";
 
@@ -118,6 +126,7 @@ export {
   FINANCE_TOOL,
   HEALTH_TOOL,
   IMPORT_AUDIT_TOKEN_ID,
+  INGEST_CONFLICT_LIMIT,
   OPAQUE_PERMISSION_DENIED,
   TEST_MASTER_PASSPHRASE,
   WITNESS_EXPECTED_AGGREGATE,

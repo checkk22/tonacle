@@ -114,14 +114,14 @@ describe("ingest occurred_at", () => {
       expect(IngestEventSchema.safeParse({ ...base, occurred_at }).success).toBe(false);
       expect(
         await vault.ingestEvent(token, JSON.stringify({ ...base, occurred_at })),
-      ).toBe(false);
+      ).toEqual({ ok: false, status: 403 });
     }
     expect(
       await vault.ingestEvent(
         token,
         JSON.stringify({ ...base, occurred_at: "2024-03-01T00:30:00+01:00" }),
       ),
-    ).toBe(true);
+    ).toEqual({ ok: true });
     const points = vault.store.listMetricPoints(vault.store.handle("health"), "m", ["secret"], NOT_BEFORE);
     expect(points).toEqual([{ value: 1, ts: "2024-02-29T23:30:00.000Z" }]);
   });
@@ -142,14 +142,17 @@ describe("ingest occurred_at", () => {
       expect(IngestEventSchema.safeParse({ ...base, metrics }).success, JSON.stringify(metrics)).toBe(
         false,
       );
-      expect(await vault.ingestEvent(token, JSON.stringify({ ...base, metrics }))).toBe(false);
+      expect(await vault.ingestEvent(token, JSON.stringify({ ...base, metrics }))).toEqual({
+        ok: false,
+        status: 403,
+      });
     }
     expect(
       await vault.ingestEvent(
         token,
         JSON.stringify({ ...base, metrics: { heart_rate: 72 } }),
       ),
-    ).toBe(true);
+    ).toEqual({ ok: true });
   });
 });
 

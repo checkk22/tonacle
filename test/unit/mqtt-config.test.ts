@@ -1,7 +1,18 @@
-import { chmodSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { readMqttConfigFile } from "../../src/vault/mqtt-config-file.js";
+import {
+  createMqttStderrGate,
+  escapeMqttTopicForStderr,
+} from "../../src/vault/mqtt-stderr.js";
 import { auditChainPayload } from "../../src/contracts/audit.js";
 import {
   assertBrokerTlsPolicy,
@@ -92,6 +103,39 @@ describe("MqttConfigSchema", () => {
         password: "p",
       },
       subscriptions: [{ ...baseSub, topic: "health/#" }],
+    });
+    expect(parsed.success).toBe(false);
+  });
+
+  it("rejects Cc/Cf/Zl/Zp in subscription topic (newline, ESC, bidi, LS/PS)", () => {
+    const broker = {
+      url: "mqtt://127.0.0.1:1883",
+      username: "u",
+      password: "p",
+    };
+    for (const topic of [
+      "t/a\nFAKE",
+      "t/a\u001bFAKE",
+      "t/\u202Eevil",
+      "rt/\u2028ls",
+      "rt/\u2029ps",
+    ]) {
+      const parsed = MqttConfigSchema.safeParse({
+        broker,
+        subscriptions: [{ ...baseSub, topic }],
+      });
+      expect(parsed.success, topic).toBe(false);
+    }
+  });
+
+  it("rejects window_ms below 1000", () => {
+    const parsed = MqttConfigSchema.safeParse({
+      broker: {
+        url: "mqtt://127.0.0.1:1883",
+        username: "u",
+        password: "p",
+      },
+      subscriptions: [{ ...baseSub, window_ms: 999 }],
     });
     expect(parsed.success).toBe(false);
   });
@@ -247,12 +291,118 @@ describe("auditChainPayload canonicalization", () => {
   });
 });
 
-describe("mqtt-config file mode", () => {
-  it("group/other bits are detectable for the cli gate", () => {
+const mqttConfigJson = JSON.stringify({
+  broker: {
+    url: "mqtt://127.0.0.1:1883",
+    username: "u",
+    password: "p",
+  },
+  subscriptions: [
+    {
+      id: "hr",
+      topic: "health/heart_rate",
+      domain: "health",
+      metric: "heart_rate",
+      sensitivity: "secret",
+      source: "watch",
+    },
+  ],
+});
+
+describe("readMqttConfigFile", () => {
+  it("loads a 0600 regular file owned by the current user", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-mode-"));
     const file = path.join(dir, "mqtt.json");
-    writeFileSync(file, "{}", { mode: 0o600 });
+    writeFileSync(file, mqttConfigJson, { mode: 0o600 });
+    expect(readMqttConfigFile(file).subscriptions[0]?.id).toBe("hr");
+  });
+
+  it("refuses group/other mode bits via fstat on the open fd", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-mode-"));
+    const file = path.join(dir, "mqtt.json");
+    writeFileSync(file, mqttConfigJson, { mode: 0o600 });
     chmodSync(file, 0o644);
-    expect((statSync(file).mode & 0o077) !== 0).toBe(true);
+    expect(() => readMqttConfigFile(file)).toThrow(/mode must deny group\/other/);
+  });
+
+  it("refuses a symlink even when the target is 0600", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-link-"));
+    const target = path.join(dir, "mqtt.json");
+    const link = path.join(dir, "mqtt-link.json");
+    writeFileSync(target, mqttConfigJson, { mode: 0o600 });
+    symlinkSync(target, link);
+    expect(() => readMqttConfigFile(link)).toThrow(/regular file|symlinks refused/);
+  });
+
+  it("refuses a file whose owner is not the expected uid", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-uid-"));
+    const file = path.join(dir, "mqtt.json");
+    writeFileSync(file, mqttConfigJson, { mode: 0o600 });
+    const uid = process.getuid?.();
+    expect(uid).toBeTypeOf("number");
+    expect(() => readMqttConfigFile(file, (uid ?? 0) + 1)).toThrow(/owned by the current user/);
+  });
+
+  it("refuses a FIFO via fstat S_ISREG", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-fifo-"));
+    const fifo = path.join(dir, "mqtt.fifo");
+    execFileSync("mkfifo", [fifo], { stdio: "ignore" });
+    expect(() => readMqttConfigFile(fifo)).toThrow(/regular file/);
+  });
+
+  it("distinguishes EACCES (not readable) from ELOOP (symlink)", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-eacces-"));
+    const file = path.join(dir, "mqtt.json");
+    writeFileSync(file, mqttConfigJson, { mode: 0o600 });
+    chmodSync(file, 0o000);
+    try {
+      expect(() => readMqttConfigFile(file)).toThrow(/config not readable/);
+    } finally {
+      chmodSync(file, 0o600);
+    }
+    const link = path.join(dir, "mqtt-link.json");
+    symlinkSync(file, link);
+    expect(() => readMqttConfigFile(link)).toThrow(/symlinks refused/);
+  });
+});
+
+describe("createMqttStderrGate", () => {
+  it("escapes topic control characters and U+2028/U+2029 on stderr", () => {
+    const lines: string[] = [];
+    const gate = createMqttStderrGate(1_000, (line) => lines.push(line));
+    gate.note("t/a\nFAKE", "retained", "s1", 1_000);
+    gate.note("t/a\u001bFAKE", "retained", "s2", 1_000);
+    gate.flush();
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain(JSON.stringify("t/a\nFAKE"));
+    expect(lines[0]).toContain("+0 supprimés");
+    expect(lines[1]).toContain("summary");
+    expect(lines[1]).toMatch(/\+1 supprimés/);
+    expect(lines.every((l) => !l.includes("\nFAKE"))).toBe(true);
+
+    const ls = "rt/\u2028ls";
+    const ps = "rt/\u2029ps";
+    expect(JSON.stringify(ls)).toContain("\u2028");
+    expect(escapeMqttTopicForStderr(ls)).toBe('"rt/\\u2028ls"');
+    expect(escapeMqttTopicForStderr(ps)).toBe('"rt/\\u2029ps"');
+    const zlLines: string[] = [];
+    const zlGate = createMqttStderrGate(1_000, (line) => zlLines.push(line));
+    zlGate.note(ls, "retained", "s1", 2_000);
+    expect(zlLines[0]).toContain("\\u2028");
+    expect(zlLines[0]?.includes("\u2028")).toBe(false);
+  });
+
+  it("bounds stderr lines across 64 flooded subscriptions", () => {
+    const lines: string[] = [];
+    const gate = createMqttStderrGate(1_000, (line) => lines.push(line));
+    const t0 = 5_000;
+    for (let i = 0; i < 64; i++) {
+      gate.note(`t/${i}`, "rate_limited", `s${i}`, t0);
+    }
+    gate.flush();
+    expect(lines.length).toBeLessThanOrEqual(3);
+    expect(lines.some((l) => l.includes("rate_limited"))).toBe(true);
+    expect(lines.some((l) => l.includes("summary"))).toBe(true);
+    expect(lines.at(-1)).toMatch(/\+63 supprimés/);
   });
 });

@@ -1,6 +1,7 @@
 import {
   DEFAULT_MIN_BUCKET_SIZE,
   HEALTH_TOOL,
+  INGEST_CONFLICT_LIMIT,
   WITNESS_EXPECTED_AGGREGATE,
   assertAtLeast,
   assertCallOk,
@@ -14,6 +15,7 @@ import {
   assertServeRefusesToStart,
   callToolCaptured,
   countDecisions,
+  countTokenId,
   dbByteLength,
   delay,
   describe,
@@ -21,8 +23,13 @@ import {
   expectOpaqueDenial,
   healthAggregatePolicy,
   healthMqttConfig,
+  HARNESS_MQTT_SOURCE,
   HARNESS_MQTT_SUB_ID,
   HARNESS_MQTT_TOPIC,
+  ingestEvent,
+  installAuditInsertAbort,
+  dropAuditInsertAbort,
+  mintIngestToken,
   mintMcpToken,
   mqttAllowAuditId,
   mqttRateLimitedAuditId,
@@ -38,6 +45,7 @@ import {
   withTempServer,
   withWorkspace,
   writeMqttConfigFile,
+  writeMqttConfigSymlink,
   writePolicyFile,
 } from "../lib/scenario.js";
 
@@ -342,6 +350,235 @@ describe("Scenario F — MQTT ingest bridge", () => {
           readyFile: ws.readyFile,
           mqttConfigFile: mqttFile,
         });
+        const link = writeMqttConfigSymlink(ws.root, config);
+        await assertServeRefusesToStart({
+          dataDir: ws.dataDir,
+          masterKeyFile: ws.masterKeyFile,
+          readyFile: ws.readyFile,
+          mqttConfigFile: link,
+        });
+      });
+    });
+  });
+
+  scenarioTest(
+    "F6: audit abort on reject leaves serve alive and stores nothing",
+    async () => {
+      await withMqttBroker(async (broker) => {
+        await withWorkspace(async (ws) => {
+          const config = healthMqttConfig(broker.url);
+          const mqttFile = writeMqttConfigFile(ws.root, config);
+          await withTempServer(
+            {
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              readyFile: ws.readyFile,
+              mqttConfigFile: mqttFile,
+            },
+            async (server) => {
+              const auth = {
+                username: config.broker.username,
+                password: config.broker.password,
+              };
+              await broker.waitForSubscriber();
+              installAuditInsertAbort({
+                dataDir: ws.dataDir,
+                masterKeyFile: ws.masterKeyFile,
+              });
+              await publishMqttRaw(broker.url, HARNESS_MQTT_TOPIC, "not-json", auth);
+              await delay(1_000);
+              assertEqual(
+                server.process.exitCode,
+                null,
+                "serve must survive reject audit abort",
+              );
+              dropAuditInsertAbort({
+                dataDir: ws.dataDir,
+                masterKeyFile: ws.masterKeyFile,
+              });
+              const policy = healthAggregatePolicy();
+              const policyFile = writePolicyFile(ws.root, policy);
+              const minted = await mintMcpToken({
+                dataDir: ws.dataDir,
+                masterKeyFile: ws.masterKeyFile,
+                policyFile,
+              });
+              const session = {
+                ws,
+                server,
+                tokens: [minted.token],
+                rawMcpBodies: [] as string[],
+                stop: async () => undefined,
+                canaryCheck: () => undefined,
+              };
+              await withMcpSession(session, minted.token, async (mcp) => {
+                const healthCall = await callToolCaptured(mcp, HEALTH_TOOL, {
+                  metric: "heart_rate",
+                });
+                expectOpaqueDenial(healthCall);
+              });
+            },
+          );
+        });
+      });
+    },
+  );
+
+  scenarioTest("F7: three duplicate MQTT points yield one allow audit", async () => {
+    await withMqttBroker(async (broker) => {
+      await withWorkspace(async (ws) => {
+        const config = healthMqttConfig(broker.url);
+        const mqttFile = writeMqttConfigFile(ws.root, config);
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+            mqttConfigFile: mqttFile,
+          },
+          async (server) => {
+            const auth = {
+              username: config.broker.username,
+              password: config.broker.password,
+            };
+            await broker.waitForSubscriber();
+            const body = { occurred_at: "2026-01-04T00:00:00.000Z", value: 55 };
+            await publishMqttJson(broker.url, HARNESS_MQTT_TOPIC, body, auth);
+            await publishMqttJson(broker.url, HARNESS_MQTT_TOPIC, body, auth);
+            await publishMqttJson(broker.url, HARNESS_MQTT_TOPIC, body, auth);
+            await delay(1_000);
+            const after = await expectAuditChainValid({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+            });
+            assertEqual(
+              countTokenId(after.entries, mqttAllowAuditId(HARNESS_MQTT_SUB_ID)),
+              1,
+              "duplicate MQTT points must not re-audit allow",
+            );
+            const policy = healthAggregatePolicy();
+            const policyFile = writePolicyFile(ws.root, policy);
+            const minted = await mintMcpToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              policyFile,
+            });
+            const session = {
+              ws,
+              server,
+              tokens: [minted.token],
+              rawMcpBodies: [] as string[],
+              stop: async () => undefined,
+              canaryCheck: () => undefined,
+            };
+            await withMcpSession(session, minted.token, async (mcp) => {
+              const healthCall = await callToolCaptured(mcp, HEALTH_TOOL, {
+                metric: "heart_rate",
+              });
+              expectOpaqueDenial(healthCall);
+            });
+            assertEqual(server.process.exitCode, null);
+          },
+        );
+      });
+    });
+  });
+
+  scenarioTest("F8: /ingest and MQTT share import_keys in both orders", async () => {
+    await withMqttBroker(async (broker) => {
+      await withWorkspace(async (ws) => {
+        const config = healthMqttConfig(broker.url);
+        const mqttFile = writeMqttConfigFile(ws.root, config);
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+            mqttConfigFile: mqttFile,
+          },
+          async (server) => {
+            const auth = {
+              username: config.broker.username,
+              password: config.broker.password,
+            };
+            await broker.waitForSubscriber();
+            const ingestTok = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: HARNESS_MQTT_SOURCE,
+            });
+            const first = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: HARNESS_MQTT_SOURCE,
+              sensitivity: "secret",
+              occurred_at: "2026-01-01T00:00:00.000Z",
+              metrics: { heart_rate: 60 },
+            });
+            assertEqual(first.status, 200);
+            await publishMqttJson(
+              broker.url,
+              HARNESS_MQTT_TOPIC,
+              { occurred_at: "2026-01-01T00:00:00.000Z", value: 60 },
+              auth,
+            );
+            await publishMqttJson(
+              broker.url,
+              HARNESS_MQTT_TOPIC,
+              { occurred_at: "2026-01-01T00:00:01.000Z", value: 70 },
+              auth,
+            );
+            const second = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: HARNESS_MQTT_SOURCE,
+              sensitivity: "secret",
+              occurred_at: "2026-01-01T00:00:01.000Z",
+              metrics: { heart_rate: 70 },
+            });
+            assertEqual(second.status, 200);
+            await publishMqttJson(
+              broker.url,
+              HARNESS_MQTT_TOPIC,
+              { occurred_at: "2026-01-01T00:00:02.000Z", value: 80 },
+              auth,
+            );
+            await publishMqttJson(
+              broker.url,
+              HARNESS_MQTT_TOPIC,
+              { occurred_at: "2026-01-01T00:00:03.000Z", value: 90 },
+              auth,
+            );
+            await publishMqttJson(
+              broker.url,
+              HARNESS_MQTT_TOPIC,
+              { occurred_at: "2026-01-01T00:00:04.000Z", value: 100 },
+              auth,
+            );
+            await delay(1_200);
+            const policy = healthAggregatePolicy();
+            const policyFile = writePolicyFile(ws.root, policy);
+            const minted = await mintMcpToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              policyFile,
+            });
+            const session = {
+              ws,
+              server,
+              tokens: [minted.token],
+              rawMcpBodies: [] as string[],
+              stop: async () => undefined,
+              canaryCheck: () => undefined,
+            };
+            await withMcpSession(session, minted.token, async (mcp) => {
+              const healthCall = await callToolCaptured(mcp, HEALTH_TOOL, {
+                metric: "heart_rate",
+              });
+              assertCallOk(healthCall);
+              assertExactAggregate(healthCall.result, WITNESS_EXPECTED_AGGREGATE);
+            });
+          },
+        );
       });
     });
   });
@@ -388,4 +625,259 @@ describe("Scenario F — MQTT ingest bridge", () => {
       });
     },
   );
+
+  scenarioTest(
+    "F9: /ingest audit abort returns 500 and stores nothing",
+    async () => {
+      await withWorkspace(async (ws) => {
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async (server) => {
+            const ingestTok = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: "watch",
+            });
+            installAuditInsertAbort({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+            });
+            const res = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: "watch",
+              sensitivity: "secret",
+              occurred_at: "2026-01-10T00:00:00.000Z",
+              metrics: { heart_rate: 72 },
+            });
+            assertEqual(res.status, 500, "audit abort must yield HTTP 500");
+            dropAuditInsertAbort({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+            });
+            // Fill to just under the publish grid when the aborted row was rolled
+            // back (4 points). A mutant that stored before audit would reach 5 and
+            // publish — expectOpaqueDenial below catches that fail-open.
+            let i = 1;
+            while (i < DEFAULT_MIN_BUCKET_SIZE) {
+              const fill = await ingestEvent(server.baseUrl, ingestTok.token, {
+                domain: "health",
+                source: "watch",
+                sensitivity: "secret",
+                occurred_at: `2026-01-10T00:00:0${i}.000Z`,
+                metrics: { heart_rate: 70 + i },
+              });
+              assertEqual(fill.status, 200, "post-abort fill ingest");
+              i = i + 1;
+            }
+            const policy = healthAggregatePolicy();
+            const policyFile = writePolicyFile(ws.root, policy);
+            const minted = await mintMcpToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              policyFile,
+            });
+            const session = {
+              ws,
+              server,
+              tokens: [minted.token],
+              rawMcpBodies: [] as string[],
+              stop: async () => undefined,
+              canaryCheck: () => undefined,
+            };
+            await withMcpSession(session, minted.token, async (mcp) => {
+              const healthCall = await callToolCaptured(mcp, HEALTH_TOOL, {
+                metric: "heart_rate",
+              });
+              expectOpaqueDenial(healthCall);
+            });
+          },
+        );
+      });
+    },
+  );
+
+  scenarioTest(
+    "F10: /ingest conflict is 409; shared (domain,source) budget; batch hits; clean 429",
+    async () => {
+      await withWorkspace(async (ws) => {
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async (server) => {
+            const sourceA1 = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: "source-a",
+            });
+            const sourceA2 = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: "source-a",
+            });
+            const sourceB = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: "source-b",
+            });
+            const seed = await ingestEvent(server.baseUrl, sourceA1.token, {
+              domain: "health",
+              source: "source-a",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { heart_rate: 70, steps: 100 },
+            });
+            assertEqual(seed.status, 200, "seed source-a");
+
+            const conflict = await ingestEvent(server.baseUrl, sourceA1.token, {
+              domain: "health",
+              source: "source-a",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { heart_rate: 71 },
+            });
+            assertEqual(conflict.status, 409, "same-source conflict is 409");
+            assertEqual(
+              JSON.stringify(conflict.json),
+              JSON.stringify({ error: "CONFLICT", index: 0, metric: "heart_rate" }),
+              "409 body shape",
+            );
+            assertExcludes(conflict.bodyText, "70", "409 must not leak stored value");
+            assertExcludes(conflict.bodyText, "71", "409 must not echo submitted value");
+
+            const otherSource = await ingestEvent(server.baseUrl, sourceB.token, {
+              domain: "health",
+              source: "source-b",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { heart_rate: 99 },
+            });
+            assertEqual(
+              otherSource.status,
+              200,
+              "other source must not collide with source-a key",
+            );
+
+            const absent = await ingestEvent(server.baseUrl, sourceB.token, {
+              domain: "health",
+              source: "source-b",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:01.000Z",
+              metrics: { heart_rate: 99 },
+            });
+            assertEqual(
+              absent.status,
+              otherSource.status,
+              "source-b cannot distinguish foreign occupied key from absent via status",
+            );
+
+            // 1 hit already from the first conflict. Drive to 9 with single conflicts.
+            let n = 1;
+            while (n < INGEST_CONFLICT_LIMIT - 1) {
+              const again = await ingestEvent(server.baseUrl, sourceA1.token, {
+                domain: "health",
+                source: "source-a",
+                sensitivity: "secret",
+                occurred_at: "2026-03-01T00:00:00.000Z",
+                metrics: { heart_rate: 80 + n },
+              });
+              assertEqual(again.status, 409, "conflict inside budget");
+              n = n + 1;
+            }
+            // count=9. Batch: same-value steps (hit) + conflicting heart_rate (hit) = +2 → 11 → 429.
+            // Mutant that counts 1/batch stays at 10 and would still return 409.
+            const batch = await ingestEvent(server.baseUrl, sourceA1.token, {
+              domain: "health",
+              source: "source-a",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { steps: 100, heart_rate: 999 },
+            });
+            assertEqual(batch.status, 429, "batch existing-key hits must trip 429");
+
+            // Second token of the same source: clean write still 429 (per-token mutant would allow).
+            const shared = await ingestEvent(server.baseUrl, sourceA2.token, {
+              domain: "health",
+              source: "source-a",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:09.000Z",
+              metrics: { heart_rate: 1 },
+            });
+            assertEqual(
+              shared.status,
+              429,
+              "shared source second token clean write must be 429",
+            );
+          },
+        );
+      });
+    },
+  );
+
+  scenarioTest(
+    "F11: /ingest identical duplicate replay does not re-audit allow",
+    async () => {
+      await withWorkspace(async (ws) => {
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async (server) => {
+            const ingestTok = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: "watch",
+            });
+            const first = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: "watch",
+              sensitivity: "secret",
+              occurred_at: "2026-04-01T00:00:00.000Z",
+              metrics: { heart_rate: 60 },
+            });
+            assertEqual(first.status, 200, "first ingest");
+            const second = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: "watch",
+              sensitivity: "secret",
+              occurred_at: "2026-04-01T00:00:00.000Z",
+              metrics: { heart_rate: 60 },
+            });
+            assertEqual(second.status, 200, "duplicate ingest");
+            const third = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: "watch",
+              sensitivity: "secret",
+              occurred_at: "2026-04-01T00:00:00.000Z",
+              metrics: { heart_rate: 60 },
+            });
+            assertEqual(third.status, 200, "second duplicate ingest");
+            const audit = await expectAuditChainValid({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+            });
+            assertEqual(
+              countTokenId(audit.entries, ingestTok.token_id),
+              1,
+              "duplicate replay must not re-audit allow",
+            );
+          },
+        );
+      });
+    },
+  );
 });
+
