@@ -61,7 +61,7 @@ Product types live under `src/contracts/`. Module boundaries:
 | Audit REPLACE bypassing DELETE trigger | `recursive_triggers=ON` + BEFORE INSERT exists-id abort |
 | Sensitivity downgrade via UPDATE / below-floor INSERT | SQL triggers + `SENSITIVITY_FLOOR` + FlooredSensitivity brand |
 | Cross-domain module import / eslint-disable | Merged domain rules + `noInlineConfig` + fixtures |
-| Mutation suite-fail without hitting target | `verify.mjs` parses vitest JSON; each mutant must fail its target scenario for one complete expected reason |
+| Mutation suite-fail without hitting target | `scripts/mutation-matrix.mjs` declares each mutant’s detecting scenarios; `run-mutants.mjs` / CI shards parse vitest JSON and require the expected reason |
 | Hardcoding a binary in CI over `TONACLE_BIN` | `verify.yml` leaves `TONACLE_BIN` unset; `verify.mjs` defaults to product `dist/src/cli.js` |
 
 ## Closed scenario surface
