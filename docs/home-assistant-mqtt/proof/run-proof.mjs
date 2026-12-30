@@ -400,6 +400,51 @@ async function main() {
     }
   }
 
+  {
+    const seen = await mqttOnce(
+      { username: TONACLE_USER, password: TONACLE_PASS, clientId: "proof-sub-presence" },
+      (sub) =>
+        new Promise((resolve) => {
+          const got = [];
+          sub.subscribe(TOPIC_PRESENCE, { qos: 0 }, async (err) => {
+            if (err) throw err;
+            sub.on("message", (t, p) => got.push({ t, p: p.toString() }));
+            await mqttOnce(
+              { username: TONACLE_USER, password: TONACLE_PASS, clientId: "proof-tonacle-pub-presence" },
+              (pub) =>
+                new Promise((res, rej) =>
+                  pub.publish(TOPIC_PRESENCE, "FROM_TONACLE", { qos: 0 }, (e) => (e ? rej(e) : res())),
+                ),
+            );
+            await sleep(400);
+            await mqttOnce(
+              { username: HA_USER, password: HA_PASS, clientId: "proof-ha-pub-presence" },
+              (pub) =>
+                new Promise((res, rej) =>
+                  pub.publish(TOPIC_PRESENCE, "FROM_HA", { qos: 0 }, (e) => (e ? rej(e) : res())),
+                ),
+            );
+            await sleep(400);
+            resolve(got);
+          });
+        }),
+    );
+    evidence.aclPresenceMessages = seen;
+    evidence.tonaclePresencePublishDenied = !seen.some((m) => m.p === "FROM_TONACLE");
+    evidence.haPresencePublishAllowed = seen.some((m) => m.p === "FROM_HA");
+    note("ACL presence subscriber", {
+      tonaclePresencePublishDenied: evidence.tonaclePresencePublishDenied,
+      haPresencePublishAllowed: evidence.haPresencePublishAllowed,
+      seen,
+    });
+    if (!evidence.tonaclePresencePublishDenied) {
+      throw new Error("tonacle publish to presence was delivered — ACL write deny failed");
+    }
+    if (!evidence.haPresencePublishAllowed) {
+      throw new Error("ha publish to presence topic was not delivered");
+    }
+  }
+
   // --- ACL: ha cannot publish other topics (probe subscriber) ---
   {
     const other = "tonacle/home/other_sensor";
