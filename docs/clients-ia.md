@@ -103,13 +103,14 @@ Parcours B : fichier sous le home de `tonacle-client` (ou équivalent), pas sous
 Fichier : `~/.cursor/mcp.json`.
 
 ```bash
-umask 077
 mkdir -p ~/.cursor
-if [ -e ~/.cursor/mcp.json ]; then
-  echo "refuse: ~/.cursor/mcp.json existe déjà — fusionnez à la main, ne pas écraser" >&2
-  exit 1
-fi
-cat > ~/.cursor/mcp.json <<'EOF'
+(
+  set -C
+  umask 077
+  if [ -e "$HOME/.cursor/mcp.json" ]; then
+    echo "refuse: ~/.cursor/mcp.json existe déjà — fusionnez à la main, ne pas écraser" >&2
+  else
+    cat > "$HOME/.cursor/mcp.json" <<'EOF'
 {
   "mcpServers": {
     "tonacle": {
@@ -121,7 +122,9 @@ cat > ~/.cursor/mcp.json <<'EOF'
   }
 }
 EOF
-chmod 0600 ~/.cursor/mcp.json
+    chmod 0600 "$HOME/.cursor/mcp.json"
+  fi
+)
 ```
 
 - **Oui** : `~/.cursor/mcp.json` en mode `0600`.
@@ -139,35 +142,47 @@ Faire tourner le coffre sur un Mac ou un Windows à côté de Claude Desktop est
 
 **Ne pas** mettre le jeton dans `--header "Authorization: Bearer …"` : tout compte local peut le lire via `ps -ww`. Exemple principal = `--header-file` (fichier `0600`).
 
-`npx -y mcp-remote@0.21.1` résout ses dépendances transitives **sans lockfile**, avec le jeton éventuellement visible selon la façon dont vous lancez le processus. Installez depuis un lockfile :
+`npx -y mcp-remote@0.21.1` résout ses dépendances transitives **sans lockfile**. N’utilisez pas `npm install` / `npm install --save-exact` au quotidien : ils **re-résolvent** le graphe. Procédure honnête :
+
+1. Dossier dédié avec un `package.json` et un `package-lock.json` **déjà figés** (produits une fois hors machine de prod, puis copiés tels quels — par ex. en extrayant la version `0.21.1` depuis un lock de confiance).
+2. Ensuite **uniquement** `npm ci` dans ce dossier (installe exactement le lock ; ne le régénère pas).
+3. Pointez Claude vers le binaire absolu `…/node_modules/.bin/mcp-remote`.
 
 ```bash
-# Une fois, dans un dossier dédié (hors dépôts partagés)
 mkdir -p ~/tonacle-mcp-remote && cd ~/tonacle-mcp-remote
-npm init -y
-npm install --save-exact mcp-remote@0.21.1
-# committez package.json + package-lock.json de CE dossier si vous le versionnez chez vous
-# mises à jour ultérieures : npm ci  (jamais npm install à l’aveugle)
+# Placez ici package.json + package-lock.json figés (mcp-remote@0.21.1).
+# Ne lancez PAS npm install ici sur la machine qui détient le jeton.
+npm ci
+BIN="$HOME/tonacle-mcp-remote/node_modules/.bin/mcp-remote"
 
 # Fichier d’en-têtes (0600) — chemin absolu
-umask 077
-cat > "$HOME/tonacle.headers" <<EOF
+(
+  set -C
+  umask 077
+  if [ -e "$HOME/tonacle.headers" ]; then
+    echo "refuse: ~/tonacle.headers existe — éditez à la main" >&2
+  else
+    cat > "$HOME/tonacle.headers" <<EOF
 Authorization: Bearer REMPLACER_PAR_LE_JETON
 EOF
-chmod 0600 "$HOME/tonacle.headers"
-
-BIN="$HOME/tonacle-mcp-remote/node_modules/.bin/mcp-remote"
-# vérifiez : "$BIN" --help
+    chmod 0600 "$HOME/tonacle.headers"
+  fi
+)
 ```
 
 Fichier typique (macOS) : `~/Library/Application Support/Claude/claude_desktop_config.json`
 
 ```bash
-umask 077
 CFG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
 # Windows : %APPDATA%\Claude\claude_desktop_config.json
 mkdir -p "$(dirname "$CFG")"
-cat > "$CFG" <<EOF
+(
+  set -C
+  umask 077
+  if [ -e "$CFG" ]; then
+    echo "refuse: $CFG existe déjà — fusionnez à la main, ne pas écraser" >&2
+  else
+    cat > "$CFG" <<EOF
 {
   "mcpServers": {
     "tonacle": {
@@ -182,7 +197,9 @@ cat > "$CFG" <<EOF
   }
 }
 EOF
-chmod 0600 "$CFG"
+    chmod 0600 "$CFG"
+  fi
+)
 ```
 
 - `--no-oauth` : le coffre s’authentifie par Bearer, pas par OAuth navigateur.
@@ -236,7 +253,7 @@ Si la **clé maître** a pu fuir : nouvelle clé + nouveau volume (l’ancien vo
 - [ ] `docker ps` / `docker compose exec` échouent sous ce compte
 - [ ] Cursor lancé **uniquement** depuis ce compte ; `mcp.json` global `0600` sous son home
 - [ ] Même checklist fonctionnelle que A (ingest 405, agrégats, deny opaque)
-- [ ] (Optionnel) Claude Desktop **seulement** si coffre + appli sur la **même** machine macOS/Windows — hors essai Linux v0.1 ; `claude_desktop_config.json` et `tonacle.headers` en `0600` ; jeton via `--header-file` (absent de `ps -ww`)
+- [ ] (Optionnel) Claude Desktop **seulement** si coffre + appli sur la **même** machine macOS/Windows — hors essai Linux v0.1 ; `mkdir -p` du dossier config ; **pas d’écrasement** si le fichier existe (fusion manuelle) ; `claude_desktop_config.json` et `tonacle.headers` en `0600` ; jeton via `--header-file` (absent de `ps -ww`)
 
 ## 6. Ce qui est prouvé en CI vs ce qui reste à vous
 

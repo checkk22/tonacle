@@ -8,20 +8,26 @@
  *
  * Flags:
  *   --mutant-broad-token  mint allowed_metrics ["heart_rate","steps"] — must exit 1
- *                         once synthetic steps rows are imported (R2).
  *
  * Compose project is isolated (`tonacle-prove-<pid>`) so `down -v` never touches
- * the default `tonacle` project (D6).
+ * the default `tonacle` project. Master key lives only under the proof temp dir
+ * (O_EXCL), mounted via docker-compose.prove-mcp.yml — never under secrets/.
  */
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -35,7 +41,17 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PROJECT = `tonacle-prove-${process.pid}`;
-const COMPOSE = ["compose", "-p", PROJECT, "-f", path.join(ROOT, "docker-compose.yml")];
+const COMPOSE_BASE = path.join(ROOT, "docker-compose.yml");
+const COMPOSE_OVERRIDE = path.join(ROOT, "docker-compose.prove-mcp.yml");
+const COMPOSE = [
+  "compose",
+  "-p",
+  PROJECT,
+  "-f",
+  COMPOSE_BASE,
+  "-f",
+  COMPOSE_OVERRIDE,
+];
 const IMAGE = "tonacle:local";
 const SERVICE = "tonacle";
 const PORT = 8787;
@@ -44,11 +60,16 @@ const MCP_URL = `http://127.0.0.1:${PORT}${MCP_PATH}`;
 const UID = "10001";
 const CSV_HOST = path.join(ROOT, "examples/heart-rate-weeks.csv");
 const MCP_REMOTE = path.join(ROOT, "node_modules/mcp-remote/dist/proxy.js");
+const REPO_SECRETS_DIR = path.join(ROOT, "secrets");
+const REPO_SECRETS_KEY = path.join(REPO_SECRETS_DIR, "master.key");
 
 /** 17 heart_rate rows from examples/ + 15 synthetic steps (5×3 weeks). */
 const EXPECTED_HEART_RATE_ROWS = 17;
 const EXPECTED_STEPS_ROWS = 15;
 const EXPECTED_IMPORTED = EXPECTED_HEART_RATE_ROWS + EXPECTED_STEPS_ROWS;
+/** MCP token audit shape after evil-Host + 2×(heart_rate allow, steps deny) + mitm heart_rate. */
+const EXPECTED_TOKEN_ALLOWS = 3;
+const EXPECTED_TOKEN_DENIES = 3;
 
 const EXPECTED_WEEKS = [
   { count: 5, avg: 69.2, bucket: "2024-W45" },
@@ -56,7 +77,6 @@ const EXPECTED_WEEKS = [
   { count: 5, avg: 80, bucket: "2024-W47" },
 ];
 
-/** Synthetic steps: 5 points per closed ISO week W45–W47 (min_bucket_size 5). */
 const SYNTHETIC_STEPS_LINES = [
   "2024-11-04T09:00:00Z,steps,1000",
   "2024-11-04T13:00:00Z,steps,1200",
@@ -78,14 +98,18 @@ const SYNTHETIC_STEPS_LINES = [
 const MUTANT_BROAD = process.argv.includes("--mutant-broad-token");
 
 const work = mkdtempSync(path.join(tmpdir(), "tonacle-prove-mcp-"));
-const secretsDir = path.join(ROOT, "secrets");
-const keyFile = path.join(secretsDir, "master.key");
+chmodSync(work, 0o700);
+const proveKeyFile = path.join(work, "master.key");
 const headerFile = path.join(work, "tonacle.headers");
+const transcriptFile = path.join(work, "transcript.json");
 const MASTER_KEY = `prove-${Date.now()}-${Math.random().toString(16).slice(2)}-${"y".repeat(24)}`;
+
+/** @type {{ hash: string, ino: number, size: number } | null} */
+let witnessSnap = null;
+let witnessCreatedByUs = false;
 
 const transcript = [];
 let failed = false;
-let ownedKey = false;
 
 function log(msg) {
   process.stdout.write(`[prove-mcp] ${msg}\n`);
@@ -108,6 +132,7 @@ function sh(args, opts = {}) {
   const r = spawnSync(args[0], args.slice(1), {
     encoding: "utf8",
     cwd: ROOT,
+    env: { ...process.env, ...opts.env },
     ...opts,
   });
   if (opts.allowFail) return r;
@@ -120,7 +145,14 @@ function sh(args, opts = {}) {
 }
 
 function docker(args, opts = {}) {
-  return sh(["docker", ...args], opts);
+  return sh(["docker", ...args], {
+    ...opts,
+    env: {
+      ...process.env,
+      TONACLE_PROVE_MASTER_KEY_FILE: proveKeyFile,
+      ...opts.env,
+    },
+  });
 }
 
 function compose(args, opts = {}) {
@@ -168,6 +200,123 @@ function packageVersion(name) {
   }
 }
 
+function fileSha256(filePath) {
+  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+}
+
+function snapshotPath(filePath) {
+  const st = lstatSync(filePath);
+  return { hash: fileSha256(filePath), ino: st.ino, size: st.size };
+}
+
+/**
+ * Non-regression witness under secrets/: create only if missing (CI or empty tree).
+ * Never overwrite or delete an existing key. Snapshot hash+inode for later check.
+ */
+function ensureWitnessAndSnapshot() {
+  const inCi = process.env.GITHUB_ACTIONS === "true" || process.env.CI === "true";
+  if (!existsSync(REPO_SECRETS_KEY)) {
+    if (!inCi && existsSync(REPO_SECRETS_DIR)) {
+      // Local with secrets/ but no key: still create a throwaway witness so the
+      // integrity assertion runs (content is not a real vault key).
+    }
+    mkdirSync(REPO_SECRETS_DIR, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(REPO_SECRETS_DIR, 0o700);
+    } catch {
+      // best-effort
+    }
+    const witness =
+      `witness-prove-mcp-${Date.now()}-${Math.random().toString(16).slice(2)}\n`;
+    const fd = openSync(
+      REPO_SECRETS_KEY,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+      0o400,
+    );
+    try {
+      writeSync(fd, witness);
+    } finally {
+      closeSync(fd);
+    }
+    chmodSync(REPO_SECRETS_KEY, 0o400);
+    witnessCreatedByUs = true;
+    log(`witness: created ${REPO_SECRETS_KEY} (exclusive wx; integrity probe only)`);
+  } else {
+    log(`witness: reusing existing ${REPO_SECRETS_KEY} (will not modify)`);
+  }
+  witnessSnap = snapshotPath(REPO_SECRETS_KEY);
+  note("witness/before", {
+    path: "secrets/master.key",
+    hash: witnessSnap.hash,
+    ino: witnessSnap.ino,
+    size: witnessSnap.size,
+    createdByProof: witnessCreatedByUs,
+  });
+}
+
+function assertWitnessIntact() {
+  if (!witnessSnap) {
+    fail("witness snapshot missing");
+    return;
+  }
+  if (!existsSync(REPO_SECRETS_KEY)) {
+    fail("B1: secrets/master.key missing after proof — must not delete repo secrets");
+    return;
+  }
+  const after = snapshotPath(REPO_SECRETS_KEY);
+  note("witness/after", {
+    path: "secrets/master.key",
+    hash: after.hash,
+    ino: after.ino,
+    size: after.size,
+  });
+  if (after.hash !== witnessSnap.hash) {
+    fail(
+      `B1: secrets/master.key hash changed (${witnessSnap.hash} → ${after.hash}) — proof must not alter it`,
+    );
+  }
+  if (after.ino !== witnessSnap.ino) {
+    fail(
+      `B1: secrets/master.key inode changed (${witnessSnap.ino} → ${after.ino}) — proof must not replace it`,
+    );
+  }
+}
+
+/** Exclusive temp master key for the compose secret mount (never under secrets/). */
+function prepareProveKey() {
+  const getent = sh(["getent", "passwd", UID], { allowFail: true });
+  if (getent.status === 0) {
+    throw new Error(
+      `getent passwd ${UID} is non-empty — refuse colliding with image USER:\n${getent.stdout}`,
+    );
+  }
+  if (existsSync(proveKeyFile)) {
+    throw new Error(`prove key already exists: ${proveKeyFile}`);
+  }
+  const fd = openSync(
+    proveKeyFile,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+    0o400,
+  );
+  try {
+    writeSync(fd, `${MASTER_KEY}\n`);
+  } finally {
+    closeSync(fd);
+  }
+  chmodSync(proveKeyFile, 0o400);
+  const chown = sh(["sudo", "-n", "chown", `${UID}:${UID}`, proveKeyFile], { allowFail: true });
+  if (chown.status !== 0) {
+    throw new Error(
+      `could not chown prove key to ${UID}:${UID}: ${chown.stderr || chown.stdout}`,
+    );
+  }
+  const keyStat = sh(["stat", "-c", "%a %u:%g", proveKeyFile]).stdout.trim();
+  if (keyStat !== `400 ${UID}:${UID}`) {
+    throw new Error(`expected prove key 400 ${UID}:${UID}, got ${keyStat}`);
+  }
+  note("prove-key", { path: proveKeyFile, modeOwner: keyStat });
+}
+
 function buildDemoCsv() {
   if (!existsSync(CSV_HOST)) throw new Error(`missing ${CSV_HOST}`);
   const hr = readFileSync(CSV_HOST, "utf8").trimEnd();
@@ -190,6 +339,10 @@ function writeHeaderFile(token) {
   if (mode !== "600") fail(`header-file mode ${mode}, want 600`);
 }
 
+function redactToken(text, token) {
+  return text.split(token).join("***");
+}
+
 function assertTokenAbsentFromPs(pid, token, label) {
   if (pid == null) {
     fail(`${label}: mcp-remote pid missing — cannot assert ps -ww`);
@@ -197,7 +350,8 @@ function assertTokenAbsentFromPs(pid, token, label) {
   }
   const ps = sh(["ps", "-ww", "-p", String(pid), "-o", "args="], { allowFail: true });
   const argsLine = (ps.stdout ?? "").trim();
-  note(`${label}/ps`, { pid, argsPreview: argsLine.slice(0, 200) });
+  const redacted = redactToken(argsLine, token);
+  note(`${label}/ps`, { pid, argsPreview: redacted.slice(0, 200) });
   if (!argsLine) {
     fail(`${label}: ps -ww empty for pid ${pid}`);
     return;
@@ -206,7 +360,7 @@ function assertTokenAbsentFromPs(pid, token, label) {
     fail(`${label}: token still visible in ps -ww (use --header-file, not --header)`);
   }
   if (!argsLine.includes(headerFile)) {
-    fail(`${label}: expected header-file path in argv, got ${argsLine.slice(0, 240)}`);
+    fail(`${label}: expected header-file path in argv, got ${redacted.slice(0, 240)}`);
   }
 }
 
@@ -497,7 +651,12 @@ function importCsv() {
   const write = spawnSync(
     "docker",
     [...COMPOSE, "exec", "-T", "-u", UID, SERVICE, "sh", "-c", "cat > /tmp/prove-mcp-demo.csv"],
-    { cwd: ROOT, encoding: "utf8", input: csv },
+    {
+      cwd: ROOT,
+      encoding: "utf8",
+      input: csv,
+      env: { ...process.env, TONACLE_PROVE_MASTER_KEY_FILE: proveKeyFile },
+    },
   );
   if (write.status !== 0) {
     throw new Error(`csv pipe failed: ${write.stderr || write.stdout}`);
@@ -575,42 +734,28 @@ function verifyAudit(tokenId) {
   const entries = body.entries ?? [];
   const allows = entries.filter((e) => e.decision === "allow" && e.token_id === tokenId);
   const denials = entries.filter((e) => e.decision === "deny" && e.token_id === tokenId);
+  const otherForToken = entries.filter(
+    (e) => e.token_id === tokenId && e.decision !== "allow" && e.decision !== "deny",
+  );
   note("verify-audit", {
     ok: body.ok,
     resets: body.resets,
     allowCount: allows.length,
     denyCount: denials.length,
-    sample: entries.slice(-6),
+    sample: entries.slice(-8),
   });
-  if (allows.length < 1) fail("verify-audit: expected ≥1 allow for MCP token");
-  if (denials.length < 1) fail("verify-audit: expected ≥1 deny for MCP token (steps)");
-}
-
-function prepareSecrets() {
-  mkdirSync(secretsDir, { recursive: true });
-  chmodSync(secretsDir, 0o700);
-  const getent = sh(["getent", "passwd", UID], { allowFail: true });
-  if (getent.status === 0) {
-    throw new Error(
-      `getent passwd ${UID} is non-empty — refuse colliding with image USER:\n${getent.stdout}`,
+  if (allows.length !== EXPECTED_TOKEN_ALLOWS) {
+    fail(
+      `verify-audit: expected exactly ${EXPECTED_TOKEN_ALLOWS} allow for MCP token, got ${allows.length}`,
     );
   }
-  if (existsSync(keyFile)) {
-    sh(["sudo", "-n", "rm", "-f", keyFile], { allowFail: true });
-    rmSync(keyFile, { force: true });
-  }
-  writeFileSync(keyFile, `${MASTER_KEY}\n`, { mode: 0o400 });
-  chmodSync(keyFile, 0o400);
-  ownedKey = true;
-  const chown = sh(["sudo", "-n", "chown", `${UID}:${UID}`, keyFile], { allowFail: true });
-  if (chown.status !== 0) {
-    throw new Error(
-      `could not chown master key to ${UID}:${UID}: ${chown.stderr || chown.stdout}`,
+  if (denials.length !== EXPECTED_TOKEN_DENIES) {
+    fail(
+      `verify-audit: expected exactly ${EXPECTED_TOKEN_DENIES} deny for MCP token, got ${denials.length}`,
     );
   }
-  const keyStat = sh(["stat", "-c", "%a %u:%g", keyFile]).stdout.trim();
-  if (keyStat !== `400 ${UID}:${UID}`) {
-    throw new Error(`expected master key 400 ${UID}:${UID}, got ${keyStat}`);
+  if (otherForToken.length !== 0) {
+    fail(`verify-audit: unexpected decisions for MCP token: ${JSON.stringify(otherForToken)}`);
   }
 }
 
@@ -645,10 +790,7 @@ function printVersions() {
 
 function cleanup() {
   compose(["down", "-v"], { allowFail: true });
-  if (ownedKey && existsSync(keyFile)) {
-    sh(["sudo", "-n", "rm", "-f", keyFile], { allowFail: true });
-    rmSync(keyFile, { force: true });
-  }
+  // Only the proof temp dir — never secrets/ or repo data dirs.
   rmSync(work, { recursive: true, force: true });
 }
 
@@ -656,9 +798,17 @@ async function main() {
   if (!existsSync(MCP_REMOTE)) {
     throw new Error("mcp-remote not installed — run npm ci (pinned in package-lock)");
   }
-  prepareSecrets();
-  log(`work=${work}`);
+  if (!existsSync(COMPOSE_OVERRIDE)) {
+    throw new Error(`missing compose override ${COMPOSE_OVERRIDE}`);
+  }
+
+  ensureWitnessAndSnapshot();
+  prepareProveKey();
+  process.env.TONACLE_PROVE_MASTER_KEY_FILE = proveKeyFile;
+
+  log(`work=${work} (0700)`);
   log(`compose project=${PROJECT} (isolated; down -v will not touch project "tonacle")`);
+  log(`prove master key=${proveKeyFile} (not under secrets/)`);
   log("building image (local only, no registry push)");
   compose(["build", SERVICE]);
   compose(["down", "-v"], { allowFail: true });
@@ -679,15 +829,12 @@ async function main() {
     await runMcpRemoteClient(minted.token);
     verifyAudit(minted.token_id);
     printVersions();
+    assertWitnessIntact();
 
-    writeFileSync(
-      path.join(work, "transcript.json"),
-      `${JSON.stringify(transcript, null, 2)}\n`,
-    );
-    writeFileSync(
-      "/tmp/tonacle-prove-mcp-transcript.json",
-      `${JSON.stringify(transcript, null, 2)}\n`,
-    );
+    writeFileSync(transcriptFile, `${JSON.stringify(transcript, null, 2)}\n`, {
+      mode: 0o600,
+    });
+    note("transcript", { path: transcriptFile });
   } finally {
     const logs = compose(["logs", "--no-color", "--tail", "80", SERVICE], { allowFail: true });
     log("--- compose logs (tail) ---");
