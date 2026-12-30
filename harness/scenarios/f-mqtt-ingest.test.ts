@@ -658,6 +658,21 @@ describe("Scenario F — MQTT ingest bridge", () => {
               dataDir: ws.dataDir,
               masterKeyFile: ws.masterKeyFile,
             });
+            // Fill to just under the publish grid when the aborted row was rolled
+            // back (4 points). A mutant that stored before audit would reach 5 and
+            // publish — expectOpaqueDenial below catches that fail-open.
+            let i = 1;
+            while (i < DEFAULT_MIN_BUCKET_SIZE) {
+              const fill = await ingestEvent(server.baseUrl, ingestTok.token, {
+                domain: "health",
+                source: "watch",
+                sensitivity: "secret",
+                occurred_at: `2026-01-10T00:00:0${i}.000Z`,
+                metrics: { heart_rate: 70 + i },
+              });
+              assertEqual(fill.status, 200, "post-abort fill ingest");
+              i = i + 1;
+            }
             const policy = healthAggregatePolicy();
             const policyFile = writePolicyFile(ws.root, policy);
             const minted = await mintMcpToken({
