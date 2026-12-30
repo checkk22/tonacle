@@ -32,6 +32,7 @@ import { normalizeInstant } from "../contracts/time.js";
 import { newRequestId } from "../contracts/tokens.js";
 import { openDomainStore } from "../storage/domains.js";
 import { applyAuditMigration, applyControlMigration } from "../storage/migrate.js";
+import { assertAuditSchema, assertControlSchema } from "../storage/schema-check.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { openAuditLog } from "./audit.js";
 import {
@@ -163,6 +164,15 @@ export function openVault(dataDir: string, master: Uint8Array) {
     deriveControlKey(master),
   );
   applyControlMigration(controlDb);
+  try {
+    assertAuditSchema(auditDb);
+    assertControlSchema(controlDb);
+  } catch (err) {
+    store.close();
+    auditDb.close();
+    controlDb.close();
+    throw err;
+  }
 
   const audit = openAuditLog(auditDb, keys.auditChainHmacKey);
   const tokens = createTokenService(controlDb);

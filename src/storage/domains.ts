@@ -10,6 +10,7 @@ import {
 } from "../contracts/sensitivity.js";
 import { openDomainDb } from "./domain-db.js";
 import { applyDomainMigration } from "./migrate.js";
+import { assertDomainSchema } from "./schema-check.js";
 import {
   openSqlCipher,
   type FrozenWeekKey,
@@ -58,14 +59,22 @@ export function openDomainStore(
   const handles = new Map<Domain, AnyDomainDb>();
   const connections = new Map<object, SealedSqlCipherDb>();
 
-  for (const domain of CLOSED_DOMAINS) {
-    const file = path.join(dataDir, DATA_FILES[domain]);
-    const conn = openSqlCipher(file, keyFor(domain));
-    applyDomainMigration(conn);
-    conn.installSensitivityFloor(SENSITIVITY_FLOOR[domain]);
-    const handle = Object.freeze(openDomainDb(domain, file)) as AnyDomainDb;
-    handles.set(domain, handle);
-    connections.set(handle, conn);
+  const opened: SealedSqlCipherDb[] = [];
+  try {
+    for (const domain of CLOSED_DOMAINS) {
+      const file = path.join(dataDir, DATA_FILES[domain]);
+      const conn = openSqlCipher(file, keyFor(domain));
+      opened.push(conn);
+      applyDomainMigration(conn);
+      conn.installSensitivityFloor(SENSITIVITY_FLOOR[domain]);
+      assertDomainSchema(conn);
+      const handle = Object.freeze(openDomainDb(domain, file)) as AnyDomainDb;
+      handles.set(domain, handle);
+      connections.set(handle, conn);
+    }
+  } catch (err) {
+    for (const conn of opened) conn.close();
+    throw err;
   }
 
   const connection = (db: object) => {
