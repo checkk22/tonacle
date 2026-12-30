@@ -66,15 +66,11 @@ describe("MQTT states", () => {
   });
 
   it("publishes closed-week counts only, never timestamps or the current week", async () => {
-    const stamps = [
-      "2024-11-04T08:00:00.000Z",
-      "2024-11-05T08:00:00.000Z",
-      "2024-11-06T08:00:00.000Z",
-      "2024-11-07T08:00:00.000Z",
-      "2024-11-08T08:00:00.000Z",
-    ];
-    for (const [i, ts] of stamps.entries()) {
-      await vault.ingestMqttState(doorSub, ts, i < 3 ? "open" : "closed");
+    for (let i = 0; i < 5; i++) {
+      await vault.ingestMqttState(doorSub, `2024-11-0${4 + i}T08:00:00.000Z`, "open");
+    }
+    for (let i = 0; i < 5; i++) {
+      await vault.ingestMqttState(doorSub, `2024-11-0${4 + i}T09:00:00.000Z`, "closed");
     }
     await vault.ingestMqttState(doorSub, new Date().toISOString(), "open");
     const minted = vault.tokens.mintMcp({
@@ -101,10 +97,110 @@ describe("MQTT states", () => {
       min_bucket_size: 5,
     });
     expect(result).toEqual([
-      { value: "closed", count: 2, bucket: "2024-W45" },
-      { value: "open", count: 3, bucket: "2024-W45" },
+      { value: "closed", count: 5, bucket: "2024-W45" },
+      { value: "open", count: 5, bucket: "2024-W45" },
     ]);
     expect(JSON.stringify(result)).not.toMatch(/2024-11-/);
+  });
+
+  it("omits a week when any value is under the stride (4+1)", async () => {
+    for (let i = 0; i < 4; i++) {
+      await vault.ingestMqttState(doorSub, `2024-11-0${4 + i}T08:00:00.000Z`, "closed");
+    }
+    await vault.ingestMqttState(doorSub, "2024-11-08T08:00:00.000Z", "open");
+    const minted = vault.tokens.mintMcp({
+      domains: ["home"],
+      kinds: ["state"],
+      allowed_fields: ["value"],
+      mode: "aggregate_only",
+      min_bucket_size: 5,
+      max_sensitivity: "internal",
+      granularity: "week",
+      allowed_metrics: ["front_door"],
+      not_before: "1969-12-29T00:00:00.000Z",
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    const requestId = freshRequestId();
+    const verified = await vault.tokens.verifyMcpToken(minted.token, new Date(), requestId);
+    expect(verified).toBeTruthy();
+    if (!verified) return;
+    expect(
+      await vault.aggregate.aggregate({
+        requestId,
+        verified,
+        db: vault.store.handle("home"),
+        metric: "front_door",
+        min_bucket_size: 5,
+      }),
+    ).toBeNull();
+  });
+
+  it("omits a week when a rare sensitivity band is present (4 internal + 1 secret)", async () => {
+    const secretDoor = { ...doorSub, id: "door-secret", sensitivity: "secret" as const };
+    for (let i = 0; i < 4; i++) {
+      await vault.ingestMqttState(doorSub, `2024-11-0${4 + i}T08:00:00.000Z`, "open");
+    }
+    await vault.ingestMqttState(secretDoor, "2024-11-08T08:00:00.000Z", "open");
+    for (const max_sensitivity of ["internal", "secret"] as const) {
+      const minted = vault.tokens.mintMcp({
+        domains: ["home"],
+        kinds: ["state"],
+        allowed_fields: ["value"],
+        mode: "aggregate_only",
+        min_bucket_size: 5,
+        max_sensitivity,
+        granularity: "week",
+        allowed_metrics: ["front_door"],
+        not_before: "1969-12-29T00:00:00.000Z",
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      });
+      const requestId = freshRequestId();
+      const verified = await vault.tokens.verifyMcpToken(minted.token, new Date(), requestId);
+      expect(verified).toBeTruthy();
+      if (!verified) return;
+      expect(
+        await vault.aggregate.aggregate({
+          requestId,
+          verified,
+          db: vault.store.handle("home"),
+          metric: "front_door",
+          min_bucket_size: 5,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it("omits a week with 167 closed + 1 open", async () => {
+    const base = Date.UTC(2024, 10, 4, 8, 0, 0, 0);
+    for (let i = 0; i < 167; i++) {
+      await vault.ingestMqttState(doorSub, new Date(base + i).toISOString(), "closed");
+    }
+    await vault.ingestMqttState(doorSub, new Date(base + 167).toISOString(), "open");
+    const minted = vault.tokens.mintMcp({
+      domains: ["home"],
+      kinds: ["state"],
+      allowed_fields: ["value"],
+      mode: "aggregate_only",
+      min_bucket_size: 5,
+      max_sensitivity: "internal",
+      granularity: "week",
+      allowed_metrics: ["front_door"],
+      not_before: "1969-12-29T00:00:00.000Z",
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    const requestId = freshRequestId();
+    const verified = await vault.tokens.verifyMcpToken(minted.token, new Date(), requestId);
+    expect(verified).toBeTruthy();
+    if (!verified) return;
+    expect(
+      await vault.aggregate.aggregate({
+        requestId,
+        verified,
+        db: vault.store.handle("home"),
+        metric: "front_door",
+        min_bucket_size: 5,
+      }),
+    ).toBeNull();
   });
 
   it("omits a closed week under min_bucket_size", async () => {

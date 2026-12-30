@@ -9,6 +9,10 @@ import {
   publishedPointCount,
   type StateCountPayload,
 } from "../contracts/aggregate.js";
+import {
+  stateWeekPublishableCounts,
+  type StateWeekPoint,
+} from "../contracts/state-week.js";
 import type { AuditDecision } from "../contracts/audit.js";
 import { RESERVED_APPLE_HEALTH_SOURCE, isReservedAppleHealthSource } from "../contracts/apple-health-source.js";
 import { CLOSED_DOMAINS, DATA_FILES } from "../contracts/domain.js";
@@ -33,6 +37,7 @@ import {
   SENSITIVITY_LEVELS,
   SENSITIVITY_RANK,
   SensitivitySchema,
+  type Sensitivity,
 } from "../contracts/sensitivity.js";
 import { normalizeInstant } from "../contracts/time.js";
 import { newRequestId } from "../contracts/tokens.js";
@@ -249,7 +254,7 @@ function parseFrozenCounts(raw: string): Record<string, number> | undefined {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return undefined;
   }
-  const out: Record<string, number> = {};
+  const out: Record<string, number> = Object.create(null);
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
     if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
       return undefined;
@@ -275,10 +280,10 @@ function countsToPayloads(
 
 /**
  * Closed ISO weeks of state samples: only counts per declared value.
- * A week whose total is under the stride is omitted (never a partial histogram).
+ * A week is omitted when any value (or sensitivity band) is under the stride.
  */
 function stateWeekSeries(
-  points: readonly { value: string; ts: string }[],
+  points: readonly { value: string; ts: string; sensitivity: Sensitivity }[],
   floor: number,
   now: Date,
   policyKey: {
@@ -288,17 +293,18 @@ function stateWeekSeries(
     not_before: string;
   },
   freeze: StateWeekFreezePort,
+  publishSensitivities: readonly Sensitivity[],
 ): StateCountPayload[] | null {
   const current = isoWeekUtc(now);
-  const weeks = new Map<string, string[]>();
-  for (const { value, ts } of points) {
+  const weeks = new Map<string, StateWeekPoint[]>();
+  for (const { value, ts, sensitivity } of points) {
     const instant = normalizeInstant(ts);
     if (instant === undefined) continue;
     const week = isoWeekUtc(new Date(instant));
     if (week >= current) continue;
     const values = weeks.get(week);
-    if (values) values.push(value);
-    else weeks.set(week, [value]);
+    if (values) values.push({ value, sensitivity });
+    else weeks.set(week, [{ value, sensitivity }]);
   }
   const series: StateCountPayload[] = [];
   const frozenAt = now.toISOString();
@@ -310,12 +316,9 @@ function stateWeekSeries(
       if (counts) series.push(...countsToPayloads(counts, bucket));
       continue;
     }
-    const values = weeks.get(bucket) ?? [];
-    if (!(publishedPointCount(values.length, floor) > 0)) continue;
-    const counts: Record<string, number> = {};
-    for (const value of values) {
-      counts[value] = (counts[value] ?? 0) + 1;
-    }
+    const weekPoints = weeks.get(bucket) ?? [];
+    const counts = stateWeekPublishableCounts(weekPoints, floor, publishSensitivities);
+    if (counts === null) continue;
     const stored = freeze.freezeStateWeek({
       ...key,
       counts_json: JSON.stringify(counts),
@@ -633,7 +636,8 @@ export function openVault(
         if (!decision.allow) return null;
         if (policy.granularity !== "week") return null;
         const series = stateWeekSeries(
-          store.listStatePoints(db, metric, allowed, notBefore, notAfter),
+          // All sensitivity bands for eligibility; publish only `allowed`.
+          store.listStatePoints(db, metric, SENSITIVITY_LEVELS, notBefore, notAfter),
           floor,
           now,
           {
@@ -647,6 +651,7 @@ export function openVault(
             getFrozenStateWeek: (key) => store.getFrozenStateWeek(db, key),
             freezeStateWeek: (row) => store.freezeStateWeek(db, row),
           },
+          allowed,
         );
         if (series === null) return null;
         if (policy.window !== undefined) {

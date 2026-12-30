@@ -82,10 +82,11 @@ export {
   writeMqttConfigSymlink,
 } from "./mqtt-harness.js";
 export type { HarnessMqttConfig } from "./mqtt-harness.js";
+export { seedHomeStatePoints } from "./state-seed.js";
 export { startServer } from "./server.js";
 export { createWorkspace } from "./workspace.js";
 export { connectMcp } from "./mcp.js";
-export { dbByteLength } from "./disk.js";
+export { clearReadyFile, dbByteLength } from "./disk.js";
 
 // Calls
 export {

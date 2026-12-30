@@ -8,11 +8,18 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { readMqttConfigFile } from "../../src/vault/mqtt-config-file.js";
+import {
+  readMqttCaFile,
+  readMqttConfigFile,
+} from "../../src/vault/mqtt-config-file.js";
 import {
   createMqttStderrGate,
   escapeMqttTopicForStderr,
 } from "../../src/vault/mqtt-stderr.js";
+import {
+  noteConflictBlockStderr,
+  resetConflictBlockStderrForTests,
+} from "../../src/vault/ingest-conflict-limit.js";
 import { auditChainPayload } from "../../src/contracts/audit.js";
 import {
   assertBrokerTlsPolicy,
@@ -303,6 +310,45 @@ describe("MqttMetricPayloadSchema", () => {
       kind: "unknown_state",
     });
   });
+
+  it("refuses Object.prototype names in field paths and ignores inherited keys", () => {
+    expect(
+      MqttConfigSchema.safeParse({
+        broker: { url: "mqtt://127.0.0.1:1883", username: "u", password: "p" },
+        subscriptions: [
+          {
+            kind: "metric",
+            id: "hr",
+            topic: "health/hr",
+            domain: "health",
+            metric: "heart_rate",
+            sensitivity: "secret",
+            source: "watch",
+            field: "constructor.hr",
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    const polluted = JSON.parse('{"sensors":{"hr":81}}') as {
+      sensors: { hr: number };
+    };
+    Object.setPrototypeOf(polluted, { leaked: 99 });
+    expect(
+      parseMqttSubscriptionPayload(
+        {
+          kind: "metric",
+          id: "hr",
+          topic: "health/heart_rate",
+          domain: "health",
+          metric: "heart_rate",
+          sensitivity: "secret",
+          source: "watch",
+          field: "leaked",
+        },
+        polluted,
+      ),
+    ).toEqual({ kind: "invalid" });
+  });
 });
 
 describe("createMqttReceptionClock", () => {
@@ -362,6 +408,33 @@ const mqttConfigJson = JSON.stringify({
       source: "watch",
     },
   ],
+});
+
+describe("readMqttCaFile", () => {
+  it("loads broker.ca once with the same path trust as the config", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-ca-"));
+    const file = path.join(dir, "ca.pem");
+    writeFileSync(file, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", {
+      mode: 0o600,
+    });
+    expect(readMqttCaFile(file).toString("utf8")).toContain("BEGIN CERTIFICATE");
+    chmodSync(file, 0o644);
+    expect(() => readMqttCaFile(file)).toThrow(/mode must deny group\/other/);
+  });
+});
+
+describe("noteConflictBlockStderr", () => {
+  it("escapes U+2028/U+2029 in domain and source", () => {
+    resetConflictBlockStderrForTests();
+    const lines: string[] = [];
+    noteConflictBlockStderr("home\u2028x", "src\u2029y", "2026-01-01T00:00:00.000Z", Date.now(), (line) =>
+      lines.push(line),
+    );
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("\\u2028");
+    expect(lines[0]).toContain("\\u2029");
+    expect(lines[0]?.includes("\u2028")).toBe(false);
+  });
 });
 
 describe("readMqttConfigFile", () => {

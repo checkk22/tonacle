@@ -472,7 +472,12 @@ export function startFixtureMqttBridge(
   };
 }
 
-export function parseFixtureMqttConfig(raw: string): FixtureMqttConfig {
+const OBJECT_PROTOTYPE_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
+
+export function parseFixtureMqttConfig(
+  raw: string,
+  mutations: VaultMutations = {},
+): FixtureMqttConfig {
   const json = JSON.parse(raw) as FixtureMqttConfig;
   if (!json.broker?.url || !Array.isArray(json.subscriptions) || json.subscriptions.length === 0) {
     throw new Error("invalid mqtt config");
@@ -500,12 +505,26 @@ export function parseFixtureMqttConfig(raw: string): FixtureMqttConfig {
     if (sub.window_ms !== undefined && sub.window_ms < 1_000) {
       throw new Error("window_ms must be at least 1000");
     }
-    if (sub.field !== undefined && !FIELD_RE.test(sub.field)) {
-      throw new Error("field must be a simple dotted JSON path");
+    if (sub.field !== undefined) {
+      if (!FIELD_RE.test(sub.field)) {
+        throw new Error("field must be a simple dotted JSON path");
+      }
+      for (const part of sub.field.split(".")) {
+        if (part === "__proto__" || part === "constructor" || part === "prototype") {
+          throw new Error("field path must not include Object.prototype names");
+        }
+      }
     }
     if (sub.kind === "state") {
       if (!Array.isArray(sub.values) || sub.values.length === 0 || sub.values.length > 64) {
         throw new Error("state values required");
+      }
+      if (!mutations.mqttAllowObjectPrototypeState) {
+        for (const value of sub.values) {
+          if (OBJECT_PROTOTYPE_NAMES.has(value)) {
+            throw new Error("state value collides with Object.prototype");
+          }
+        }
       }
     }
   }

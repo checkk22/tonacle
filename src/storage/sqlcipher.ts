@@ -236,7 +236,7 @@ export type SealedSqlCipherDb = {
     sensitivities: readonly string[],
     notBefore: string,
     notAfter?: string,
-  ): { value: string; ts: string }[];
+  ): { value: string; ts: string; sensitivity: string }[];
   hasStateSeries(name: string): boolean;
   hasMetricSeries(name: string): boolean;
   tombstoneRecord(marker: Tombstone): void;
@@ -801,7 +801,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       if (notAfter === undefined) {
         return raw
           .prepare(
-            `SELECT s.value AS value, s.ts AS ts
+            `SELECT s.value AS value, s.ts AS ts, r.sensitivity AS sensitivity
              FROM state_points s JOIN records r ON r.id = s.record_id
              WHERE s.state = ? AND r.kind = 'state' AND r.tombstoned_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
@@ -812,11 +812,12 @@ function seal(raw: RawDb): SealedSqlCipherDb {
           .all(state, JSON.stringify(sensitivities), notBefore) as {
           value: string;
           ts: string;
+          sensitivity: string;
         }[];
       }
       return raw
         .prepare(
-          `SELECT s.value AS value, s.ts AS ts
+          `SELECT s.value AS value, s.ts AS ts, r.sensitivity AS sensitivity
            FROM state_points s JOIN records r ON r.id = s.record_id
            WHERE s.state = ? AND r.kind = 'state' AND r.tombstoned_at IS NULL
              AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
@@ -828,6 +829,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         .all(state, JSON.stringify(sensitivities), notBefore, notAfter) as {
         value: string;
         ts: string;
+        sensitivity: string;
       }[];
     },
     hasStateSeries(name) {

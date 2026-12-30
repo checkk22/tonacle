@@ -38,6 +38,51 @@ export function publishedPointCount(visible: number, policyMinBucket: number): n
   return Math.floor(visible / stride) * stride;
 }
 
+/** Mirrors product `stateWeekPublishableCounts` (B1 anti-differentiation). */
+export type StateWeekPoint = {
+  readonly value: string;
+  readonly sensitivity: string;
+};
+
+export function stateWeekPublishableCounts(
+  points: readonly StateWeekPoint[],
+  policyMinBucket: number,
+  publishSensitivities: readonly string[],
+): Record<string, number> | null {
+  const stride = aggregateStride(policyMinBucket);
+  const byValue = new Map<string, Map<string, number>>();
+  for (const point of points) {
+    let bands = byValue.get(point.value);
+    if (bands === undefined) {
+      bands = new Map();
+      byValue.set(point.value, bands);
+    }
+    bands.set(point.sensitivity, (bands.get(point.sensitivity) ?? 0) + 1);
+  }
+  for (const bands of byValue.values()) {
+    let total = 0;
+    for (const count of bands.values()) {
+      total += count;
+      if (count < stride) return null;
+    }
+    if (total < stride) return null;
+  }
+  const publish = new Set(publishSensitivities);
+  const out: Record<string, number> = Object.create(null);
+  let any = false;
+  for (const [value, bands] of byValue) {
+    let n = 0;
+    for (const [sensitivity, count] of bands) {
+      if (publish.has(sensitivity)) n += count;
+    }
+    if (n > 0) {
+      out[value] = n;
+      any = true;
+    }
+  }
+  return any ? out : null;
+}
+
 /** Aggregate grain fixed at mint. `week` returns up to MAX_WEEK_BUCKETS closed ISO UTC weeks. */
 export const AGGREGATE_GRANULARITIES = ["all", "week"] as const;
 export type AggregateGranularity = (typeof AGGREGATE_GRANULARITIES)[number];

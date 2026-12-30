@@ -41,6 +41,7 @@ import {
   publishMqttWitnessSeries,
   runTonacle,
   scenarioTest,
+  seedHomeStatePoints,
   withMcpSession,
   withMqttBroker,
   withTempServer,
@@ -48,6 +49,7 @@ import {
   writeMqttConfigFile,
   writeMqttConfigSymlink,
   writePolicyFile,
+  clearReadyFile,
 } from "../lib/scenario.js";
 
 describe("Scenario F — MQTT ingest bridge", () => {
@@ -1006,7 +1008,240 @@ describe("Scenario F — MQTT ingest bridge", () => {
   );
 
   scenarioTest(
-    "F14: state counts under min_bucket_size stay unpublished",
+    "F14: rare state value omits the whole closed week",
+    async () => {
+      await withWorkspace(async (ws) => {
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async () => undefined,
+        );
+        clearReadyFile(ws.readyFile);
+        seedHomeStatePoints({
+          dataDir: ws.dataDir,
+          masterKeyFile: ws.masterKeyFile,
+          state: "front_door",
+          source: "esp32-door",
+          points: [
+            { ts: "2024-11-04T08:00:00.000Z", value: "closed", sensitivity: "internal" },
+            { ts: "2024-11-05T08:00:00.000Z", value: "closed", sensitivity: "internal" },
+            { ts: "2024-11-06T08:00:00.000Z", value: "closed", sensitivity: "internal" },
+            { ts: "2024-11-07T08:00:00.000Z", value: "closed", sensitivity: "internal" },
+            { ts: "2024-11-08T08:00:00.000Z", value: "open", sensitivity: "internal" },
+          ],
+        });
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async (server) => {
+            const policy = healthAggregatePolicy({
+              domains: ["home"],
+              kinds: ["state"],
+              max_sensitivity: "internal",
+              granularity: "week",
+              allowed_metrics: ["front_door"],
+            });
+            const policyFile = writePolicyFile(ws.root, policy);
+            const minted = await mintMcpToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              policyFile,
+            });
+            const session = {
+              ws,
+              server,
+              tokens: [minted.token],
+              rawMcpBodies: [] as string[],
+              stop: async () => undefined,
+              canaryCheck: () => undefined,
+            };
+            await withMcpSession(session, minted.token, async (mcp) => {
+              const homeCall = await callToolCaptured(mcp, HOME_TOOL, {
+                metric: "front_door",
+              });
+              expectOpaqueDenial(homeCall);
+            });
+          },
+        );
+      });
+    },
+  );
+
+  scenarioTest(
+    "F16: rare sensitivity band omits the week for every token",
+    async () => {
+      await withWorkspace(async (ws) => {
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async () => undefined,
+        );
+        clearReadyFile(ws.readyFile);
+        seedHomeStatePoints({
+          dataDir: ws.dataDir,
+          masterKeyFile: ws.masterKeyFile,
+          state: "front_door",
+          source: "esp32-door",
+          points: [
+            { ts: "2024-11-04T08:00:00.000Z", value: "open", sensitivity: "internal" },
+            { ts: "2024-11-05T08:00:00.000Z", value: "open", sensitivity: "internal" },
+            { ts: "2024-11-06T08:00:00.000Z", value: "open", sensitivity: "internal" },
+            { ts: "2024-11-07T08:00:00.000Z", value: "open", sensitivity: "internal" },
+            { ts: "2024-11-08T08:00:00.000Z", value: "open", sensitivity: "secret" },
+          ],
+        });
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async (server) => {
+            const internalPolicy = healthAggregatePolicy({
+              domains: ["home"],
+              kinds: ["state"],
+              max_sensitivity: "internal",
+              granularity: "week",
+              allowed_metrics: ["front_door"],
+            });
+            const internalFile = writePolicyFile(ws.root, internalPolicy);
+            const internalMinted = await mintMcpToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              policyFile: internalFile,
+            });
+            const internalSession = {
+              ws,
+              server,
+              tokens: [internalMinted.token],
+              rawMcpBodies: [] as string[],
+              stop: async () => undefined,
+              canaryCheck: () => undefined,
+            };
+            await withMcpSession(internalSession, internalMinted.token, async (mcp) => {
+              const homeCall = await callToolCaptured(mcp, HOME_TOOL, {
+                metric: "front_door",
+              });
+              expectOpaqueDenial(homeCall);
+            });
+            const secretPolicy = healthAggregatePolicy({
+              domains: ["home"],
+              kinds: ["state"],
+              max_sensitivity: "secret",
+              granularity: "week",
+              allowed_metrics: ["front_door"],
+            });
+            const secretFile = writePolicyFile(ws.root, secretPolicy);
+            const secretMinted = await mintMcpToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              policyFile: secretFile,
+            });
+            const secretSession = {
+              ws,
+              server,
+              tokens: [secretMinted.token],
+              rawMcpBodies: [] as string[],
+              stop: async () => undefined,
+              canaryCheck: () => undefined,
+            };
+            await withMcpSession(secretSession, secretMinted.token, async (mcp) => {
+              const homeCall = await callToolCaptured(mcp, HOME_TOOL, {
+                metric: "front_door",
+              });
+              expectOpaqueDenial(homeCall);
+            });
+          },
+        );
+      });
+    },
+  );
+
+  scenarioTest(
+    "F17: state week counts honor max_sensitivity",
+    async () => {
+      await withWorkspace(async (ws) => {
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async () => undefined,
+        );
+        clearReadyFile(ws.readyFile);
+        seedHomeStatePoints({
+          dataDir: ws.dataDir,
+          masterKeyFile: ws.masterKeyFile,
+          state: "front_door",
+          source: "esp32-door",
+          points: [
+            { ts: "2024-11-04T08:00:00.000Z", value: "open", sensitivity: "internal" },
+            { ts: "2024-11-05T08:00:00.000Z", value: "open", sensitivity: "internal" },
+            { ts: "2024-11-06T08:00:00.000Z", value: "open", sensitivity: "internal" },
+            { ts: "2024-11-07T08:00:00.000Z", value: "open", sensitivity: "internal" },
+            { ts: "2024-11-08T08:00:00.000Z", value: "open", sensitivity: "internal" },
+            { ts: "2024-11-04T09:00:00.000Z", value: "closed", sensitivity: "secret" },
+            { ts: "2024-11-05T09:00:00.000Z", value: "closed", sensitivity: "secret" },
+            { ts: "2024-11-06T09:00:00.000Z", value: "closed", sensitivity: "secret" },
+            { ts: "2024-11-07T09:00:00.000Z", value: "closed", sensitivity: "secret" },
+            { ts: "2024-11-08T09:00:00.000Z", value: "closed", sensitivity: "secret" },
+          ],
+        });
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async (server) => {
+            const policy = healthAggregatePolicy({
+              domains: ["home"],
+              kinds: ["state"],
+              max_sensitivity: "internal",
+              granularity: "week",
+              allowed_metrics: ["front_door"],
+            });
+            const policyFile = writePolicyFile(ws.root, policy);
+            const minted = await mintMcpToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              policyFile,
+            });
+            const session = {
+              ws,
+              server,
+              tokens: [minted.token],
+              rawMcpBodies: [] as string[],
+              stop: async () => undefined,
+              canaryCheck: () => undefined,
+            };
+            await withMcpSession(session, minted.token, async (mcp) => {
+              const homeCall = await callToolCaptured(mcp, HOME_TOOL, {
+                metric: "front_door",
+              });
+              assertCallOk(homeCall);
+              const text = JSON.stringify(homeCall.result);
+              assertNotEqual(text.indexOf('"open"'), -1, "internal token must see open");
+              assertExcludes(text, "closed");
+            });
+          },
+        );
+      });
+    },
+  );
+
+  scenarioTest(
+    "F18: Object.prototype names refused as MQTT state values",
     async () => {
       await withMqttBroker(async (broker) => {
         await withWorkspace(async (ws) => {
@@ -1017,74 +1252,17 @@ describe("Scenario F — MQTT ingest bridge", () => {
             topic: "tonacle/home/front_door",
             domain: "home",
             state: "front_door",
-            values: ["open", "closed"],
+            values: ["constructor", "open"],
             sensitivity: "internal",
             source: "esp32-door",
           };
           const mqttFile = writeMqttConfigFile(ws.root, config);
-          await withTempServer(
-            {
-              dataDir: ws.dataDir,
-              masterKeyFile: ws.masterKeyFile,
-              readyFile: ws.readyFile,
-              mqttConfigFile: mqttFile,
-            },
-            async (server) => {
-              const auth = {
-                username: config.broker.username,
-                password: config.broker.password,
-              };
-              await broker.waitForSubscriber();
-              await publishMqttJson(
-                broker.url,
-                "tonacle/home/front_door",
-                { value: "open" },
-                auth,
-              );
-              await delay(20);
-              await publishMqttJson(
-                broker.url,
-                "tonacle/home/front_door",
-                { value: "closed" },
-                auth,
-              );
-              await delay(20);
-              await publishMqttJson(
-                broker.url,
-                "tonacle/home/front_door",
-                { value: "open" },
-                auth,
-              );
-              await delay(800);
-              const policy = healthAggregatePolicy({
-                domains: ["home"],
-                kinds: ["state"],
-                max_sensitivity: "internal",
-                granularity: "week",
-                allowed_metrics: ["front_door"],
-              });
-              const policyFile = writePolicyFile(ws.root, policy);
-              const minted = await mintMcpToken({
-                dataDir: ws.dataDir,
-                masterKeyFile: ws.masterKeyFile,
-                policyFile,
-              });
-              const session = {
-                ws,
-                server,
-                tokens: [minted.token],
-                rawMcpBodies: [] as string[],
-                stop: async () => undefined,
-                canaryCheck: () => undefined,
-              };
-              await withMcpSession(session, minted.token, async (mcp) => {
-                const homeCall = await callToolCaptured(mcp, HOME_TOOL, {
-                  metric: "front_door",
-                });
-                expectOpaqueDenial(homeCall);
-              });
-            },
-          );
+          await assertServeRefusesToStart({
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+            mqttConfigFile: mqttFile,
+          });
         });
       });
     },

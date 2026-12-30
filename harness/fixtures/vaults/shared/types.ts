@@ -103,8 +103,14 @@ export type VaultMutations = {
   revokeOutsideTxn?: boolean;
   /** MQTT: store unknown state values (targets F13). */
   mqttStoreUnknownState?: boolean;
-  /** MQTT/MCP: publish state counts under min_bucket_size (targets F14). */
-  stateCountBelowMinBucket?: boolean;
+  /** State week: threshold on total only (targets F14). */
+  stateWeekTotalOnly?: boolean;
+  /** State week: per-value totals only, ignore sensitivity bands (targets F16). */
+  stateWeekValueOnly?: boolean;
+  /** State week: publish all sensitivity bands regardless of token (targets F17). */
+  stateWeekIgnoreSensitivity?: boolean;
+  /** MQTT: accept Object.prototype names as state values (targets F18). */
+  mqttAllowObjectPrototypeState?: boolean;
   /** MQTT: ignore the (domain, source) conflict block (targets F12). */
   mqttIgnoreConflictBlock?: boolean;
 };

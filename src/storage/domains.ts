@@ -54,7 +54,7 @@ export type DomainStore = DomainStoragePort<Domain> & {
     allowed: readonly Sensitivity[],
     notBefore: string,
     notAfter?: string,
-  ): { value: string; ts: string }[];
+  ): { value: string; ts: string; sensitivity: Sensitivity }[];
   hasStateSeries(db: AnyDomainDb, name: string): boolean;
   hasMetricSeries(db: AnyDomainDb, name: string): boolean;
   getFrozenWeek(
@@ -215,7 +215,13 @@ export function openDomainStore(
       return connection(db).listMetricPoints(metric, allowed, notBefore, notAfter);
     },
     listStatePoints(db, state, allowed, notBefore, notAfter) {
-      return connection(db).listStatePoints(state, allowed, notBefore, notAfter);
+      return connection(db)
+        .listStatePoints(state, allowed, notBefore, notAfter)
+        .map((p) => ({
+          value: p.value,
+          ts: p.ts,
+          sensitivity: p.sensitivity as Sensitivity,
+        }));
     },
     hasStateSeries(db, name) {
       return connection(db).hasStateSeries(name);

@@ -7,6 +7,7 @@ import {
   ingestConflictRateLimitedAuditId,
   normalizeInstant,
   publishedPointCount,
+  stateWeekPublishableCounts,
   type Domain,
   type IngestEvent,
   type McpTokenPolicy,
@@ -528,52 +529,94 @@ export function aggregateHealth(
   let events = store.events;
   const statePresent = events.some((e) => typeof e.states?.[metric] === "string");
   if (statePresent) {
-    if (tok.policy.granularity !== "week" && !vp.mutations.stateCountBelowMinBucket) {
+    if (
+      tok.policy.granularity !== "week" &&
+      !vp.mutations.stateWeekTotalOnly &&
+      !vp.mutations.stateWeekValueOnly &&
+      !vp.mutations.stateWeekIgnoreSensitivity
+    ) {
       appendAudit(vp, "deny", tok.token_id);
       return { allow: false, token_id: tok.token_id };
     }
     const maxSens = tok.policy.max_sensitivity;
     const maxRank = SENSITIVITY_RANK[maxSens] ?? 0;
+    const publishSensitivities = Object.keys(SENSITIVITY_RANK).filter(
+      (s) => (SENSITIVITY_RANK[s] ?? 99) <= maxRank,
+    );
     const bounds = visibleBounds(tok.policy, {
       ignoreNotAfter: vp.mutations.ignoreNotAfter === true,
     });
     const currentWeek = isoWeekUtcMs(Date.now());
-    const weeks = new Map<string, string[]>();
+    const weeks = new Map<string, { value: string; sensitivity: string }[]>();
     for (const e of events) {
       const v = e.states?.[metric];
       if (typeof v !== "string") continue;
-      if ((SENSITIVITY_RANK[e.sensitivity] ?? 99) > maxRank) continue;
+      // Eligibility uses every sensitivity band (B1).
       const instant = normalizeInstant(e.occurred_at);
       if (instant === undefined || instant < bounds.notBefore) continue;
       if (bounds.notAfter !== undefined && !(instant < bounds.notAfter)) continue;
       const week = isoWeekUtcMs(Date.parse(instant));
-      if (
-        week >= currentWeek &&
-        !vp.mutations.stateCountBelowMinBucket
-      ) {
-        continue;
-      }
+      if (week >= currentWeek) continue;
       const values = weeks.get(week);
-      if (values) values.push(v);
-      else weeks.set(week, [v]);
+      if (values) values.push({ value: v, sensitivity: e.sensitivity });
+      else weeks.set(week, [{ value: v, sensitivity: e.sensitivity }]);
     }
     const payload: { value: string; count: number; bucket: string }[] = [];
     for (const bucket of [...weeks.keys()].sort()) {
-      const values = weeks.get(bucket) ?? [];
-      if (
-        !vp.mutations.stateCountBelowMinBucket &&
-        !(publishedPointCount(values.length, tok.policy.min_bucket_size) > 0)
-      ) {
-        continue;
+      const weekPoints = weeks.get(bucket) ?? [];
+      let counts: Record<string, number> | null = null;
+      if (vp.mutations.stateWeekTotalOnly) {
+        if (!(publishedPointCount(weekPoints.length, tok.policy.min_bucket_size) > 0)) {
+          continue;
+        }
+        const tallies: Record<string, number> = Object.create(null);
+        for (const p of weekPoints) {
+          if ((SENSITIVITY_RANK[p.sensitivity] ?? 99) > maxRank) continue;
+          tallies[p.value] = (tallies[p.value] ?? 0) + 1;
+        }
+        counts = Object.keys(tallies).length > 0 ? tallies : null;
+      } else if (vp.mutations.stateWeekValueOnly) {
+        const byValue = new Map<string, number>();
+        for (const p of weekPoints) {
+          byValue.set(p.value, (byValue.get(p.value) ?? 0) + 1);
+        }
+        const stride = Math.ceil(
+          Math.max(tok.policy.min_bucket_size, 5) / 5,
+        ) * 5;
+        let ok = true;
+        for (const n of byValue.values()) {
+          if (n < stride) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+        const tallies: Record<string, number> = Object.create(null);
+        for (const p of weekPoints) {
+          if ((SENSITIVITY_RANK[p.sensitivity] ?? 99) > maxRank) continue;
+          tallies[p.value] = (tallies[p.value] ?? 0) + 1;
+        }
+        counts = Object.keys(tallies).length > 0 ? tallies : null;
+      } else if (vp.mutations.stateWeekIgnoreSensitivity) {
+        counts = stateWeekPublishableCounts(
+          weekPoints,
+          tok.policy.min_bucket_size,
+          Object.keys(SENSITIVITY_RANK),
+        );
+      } else {
+        counts = stateWeekPublishableCounts(
+          weekPoints,
+          tok.policy.min_bucket_size,
+          publishSensitivities,
+        );
       }
-      const counts: Record<string, number> = {};
-      for (const v of values) counts[v] = (counts[v] ?? 0) + 1;
+      if (counts === null) continue;
       for (const value of Object.keys(counts).sort()) {
         payload.push({ value, count: counts[value] ?? 0, bucket });
       }
     }
     let published = payload;
-    if (tok.policy.window !== undefined && !vp.mutations.stateCountBelowMinBucket) {
+    if (tok.policy.window !== undefined) {
       const weekIds = [...new Set(published.map((row) => row.bucket))];
       const keep = new Set(weekIds.slice(-tok.policy.window.weeks));
       published = published.filter((row) => keep.has(row.bucket));

@@ -2,6 +2,7 @@ import {
   INGEST_CONFLICT_LIMIT,
   INGEST_CONFLICT_WINDOW_MS,
 } from "../contracts/ingest.js";
+import { escapeMqttTopicForStderr } from "./mqtt-stderr.js";
 
 type ConflictBucket = {
   /** Hit timestamps (ms) inside the current rolling window. */
@@ -161,7 +162,7 @@ export function noteConflictBlockStderr(
   if (blockStderrLogged.has(key)) return;
   blockStderrLogged.add(key);
   write(
-    `ingest conflict block domain=${JSON.stringify(domain)} source=${JSON.stringify(source)} until=${windowEndIso}\n`,
+    `ingest conflict block domain=${escapeMqttTopicForStderr(domain)} source=${escapeMqttTopicForStderr(source)} until=${windowEndIso}\n`,
   );
 }
 

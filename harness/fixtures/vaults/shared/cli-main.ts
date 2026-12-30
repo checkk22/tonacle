@@ -213,7 +213,7 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
 
   let mqttStop: (() => Promise<void>) | undefined;
   if (mqttConfigPath) {
-    const cfg = parseFixtureMqttConfig(readFixtureMqttConfigFile(mqttConfigPath));
+    const cfg = parseFixtureMqttConfig(readFixtureMqttConfigFile(mqttConfigPath), mutations);
     const bridge = startFixtureMqttBridge(vp, cfg, mutations);
     mqttStop = () => bridge.stop();
     life.push({

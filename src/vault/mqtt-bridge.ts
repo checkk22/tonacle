@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import mqtt, { type IClientOptions, type MqttClient } from "mqtt";
 import {
   MAX_MQTT_PAYLOAD_BYTES,
@@ -18,6 +17,7 @@ import {
   mqttRejectAuditId,
   assertBrokerTlsPolicy,
 } from "../contracts/mqtt.js";
+import { readMqttCaFile } from "./mqtt-config-file.js";
 import { createMqttStderrGate } from "./mqtt-stderr.js";
 
 export { MqttBlockedError, MqttConflictError };
@@ -95,6 +95,9 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
     if (subWindow > stderrWindowMs) stderrWindowMs = subWindow;
   }
   const stderrGate = createMqttStderrGate(stderrWindowMs);
+  /** CA PEM loaded once at startup (O_NOFOLLOW + S_ISREG + 0600/owner). */
+  const caPem =
+    config.broker.ca !== undefined ? readMqttCaFile(config.broker.ca) : undefined;
 
   let stopped = false;
   let client: MqttClient | undefined;
@@ -257,8 +260,8 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
       connectTimeout: 10_000,
       protocolVersion: 4,
     };
-    if (config.broker.ca !== undefined) {
-      opts.ca = readFileSync(config.broker.ca);
+    if (caPem !== undefined) {
+      opts.ca = caPem;
       opts.rejectUnauthorized = true;
     }
     return opts;

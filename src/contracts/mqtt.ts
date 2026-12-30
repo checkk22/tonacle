@@ -32,6 +32,13 @@ export const MQTT_SUBSCRIPTION_ID_RE = /^[a-z][a-z0-9_]{0,31}$/;
 export const MQTT_JSON_FIELD_PATH_RE =
   /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
+/** Names on `Object.prototype` — refused as state values (Map / null-object counts). */
+export const OBJECT_PROTOTYPE_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
+
+export function isObjectPrototypeName(name: string): boolean {
+  return OBJECT_PROTOTYPE_NAMES.has(name);
+}
+
 export function mqttRejectAuditId(reason: MqttRejectReason, subId: string): string {
   return `${MQTT_REJECT_AUDIT_PREFIX}${reason}:sub:${subId}`;
 }
@@ -78,7 +85,15 @@ const FieldPathSchema = z
   .max(128)
   .regex(MQTT_JSON_FIELD_PATH_RE, {
     message: "field must be a simple dotted JSON path",
-  });
+  })
+  .refine(
+    (path) =>
+      path.split(".").every(
+        (part) =>
+          part !== "__proto__" && part !== "constructor" && part !== "prototype",
+      ),
+    { message: "field path must not include Object.prototype names" },
+  );
 
 const SourceSchema = z
   .string()
@@ -114,7 +129,11 @@ export const MqttStateSubscriptionSchema = z
     kind: z.literal("state"),
     state: MetricNameSchema,
     values: z
-      .array(MetricNameSchema)
+      .array(
+        MetricNameSchema.refine((v) => !isObjectPrototypeName(v), {
+          message: "state value collides with Object.prototype",
+        }),
+      )
       .min(1)
       .max(MAX_MQTT_STATE_VALUES),
   })
@@ -278,6 +297,9 @@ function readJsonPath(root: unknown, path: string): unknown {
   let cur: unknown = root;
   for (const part of path.split(".")) {
     if (typeof cur !== "object" || cur === null || Array.isArray(cur)) {
+      return undefined;
+    }
+    if (!Object.hasOwn(cur, part)) {
       return undefined;
     }
     cur = (cur as Record<string, unknown>)[part];
