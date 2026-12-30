@@ -54,7 +54,16 @@ export function mintMcp(vp: VaultPaths, policy: McpTokenPolicy): McpTokenRecord 
     !/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(notBefore) ||
     new Date(notBefore).getUTCDay() !== 1
   ) {
-    // Same wording as product parseAggregatePolicy for harness/conformant parity.
+    if (notBefore !== undefined) {
+      const d = new Date(notBefore);
+      const utcMidnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      const day = new Date(utcMidnight).getUTCDay();
+      const addDays = day === 1 ? 7 : day === 0 ? 1 : 8 - day;
+      const hint = new Date(utcMidnight + addDays * 86_400_000).toISOString();
+      throw new Error(
+        `invalid MCP policy: not_before must be Monday 00:00:00.000 UTC; use ${hint}`,
+      );
+    }
     throw new Error("invalid MCP policy");
   }
   const { token, token_id } = newToken("mcp");

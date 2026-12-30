@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS frozen_weeks (
   avg REAL NOT NULL,
   frozen_at TEXT NOT NULL,
   PRIMARY KEY (metric, week, max_sensitivity, min_bucket_size, not_before)
-);
+) WITHOUT ROWID;
 
 CREATE TRIGGER IF NOT EXISTS frozen_weeks_no_update
 BEFORE UPDATE ON frozen_weeks

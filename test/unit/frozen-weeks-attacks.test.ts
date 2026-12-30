@@ -65,4 +65,19 @@ describe("frozen_weeks immutability (REPLACE / UPDATE / DELETE attacks)", () => 
     expect(db.getFrozenWeek(row)).toEqual({ count: 7, avg: 40 });
     db.close();
   });
+
+  it("WITHOUT ROWID: INSERT OR REPLACE by rowid cannot overwrite a frozen snapshot", () => {
+    const db = openDomain();
+    expect(() =>
+      db.tryInsertOrReplaceFrozenWeekByRowid(1, {
+        ...row,
+        week: "2024-W46",
+        count: 5,
+        avg: 0,
+      }),
+    ).toThrow(/no column named rowid|WITHOUT ROWID|immutable|ABORT/i);
+    expect(db.getFrozenWeek(row)).toEqual({ count: 7, avg: 40 });
+    expect(db.getFrozenWeek({ ...row, week: "2024-W46" })).toBeUndefined();
+    db.close();
+  });
 });

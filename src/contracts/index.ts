@@ -14,5 +14,6 @@ export * from "./future.js";
 export {
   iso8601ExpiresAt,
   isUtcMondayMidnight,
+  nextUtcMondayMidnight,
   normalizeInstant,
 } from "./time.js";

@@ -265,6 +265,16 @@ describe("Scenario D — CSV import and week aggregates", () => {
         true,
         "mint error names invalid MCP policy",
       );
+      assertEqual(
+        (minted.stderr + minted.stdout).includes("2024-11-11T00:00:00.000Z"),
+        true,
+        "mint error proposes the next Monday ISO",
+      );
+      assertEqual(
+        (minted.stderr + minted.stdout).includes("2024-11-04T00:00:00.000Z"),
+        false,
+        "mint error must not propose the previous Monday",
+      );
 
       const monday = await mintWeekToken(session, {
         not_before: "2024-11-04T00:00:00Z",

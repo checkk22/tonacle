@@ -79,7 +79,7 @@ type WeekFreezePort = {
     count: number;
     avg: number;
     frozen_at: string;
-  }): void;
+  }): { count: number; avg: number };
 };
 
 /**
@@ -132,8 +132,18 @@ function weekSeries(
     const parsed = AggregatePayloadSchema.safeParse({ count, avg, bucket });
     // Non-finite avg (overflow) omits only this week; empty series → opaque deny.
     if (!parsed.success) continue;
-    freeze.freezeWeek({ ...key, count: parsed.data.count, avg: parsed.data.avg, frozen_at: frozenAt });
-    series.push(parsed.data);
+    const stored = freeze.freezeWeek({
+      ...key,
+      count: parsed.data.count,
+      avg: parsed.data.avg,
+      frozen_at: frozenAt,
+    });
+    const published = AggregatePayloadSchema.safeParse({
+      count: stored.count,
+      avg: stored.avg,
+      bucket,
+    });
+    if (published.success) series.push(published.data);
   }
   return series.length > 0 ? series.slice(-MAX_WEEK_BUCKETS) : null;
 }

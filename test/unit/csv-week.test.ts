@@ -183,6 +183,37 @@ describe("import excluded_frozen", () => {
     });
     expect(again).toEqual([{ count: 7, avg: 40, bucket: "2024-W45" }]);
   });
+
+  it("freezeWeek returns the stored row, not a later local computation", async () => {
+    const rows = [4, 5, 6, 7, 8]
+      .map((d) => `2024-11-${String(d).padStart(2, "0")}T08:00:00Z,m,10\n`)
+      .join("");
+    load(rows);
+    const db = vault.store.handle("health");
+    const key = {
+      metric: "m",
+      week: "2024-W45",
+      max_sensitivity: "secret",
+      min_bucket_size: 5,
+      not_before: "1969-12-29T00:00:00.000Z",
+    };
+    expect(
+      vault.store.freezeWeek(db, {
+        ...key,
+        count: 5,
+        avg: 10,
+        frozen_at: "2024-12-01T00:00:00.000Z",
+      }),
+    ).toEqual({ count: 5, avg: 10 });
+    expect(
+      vault.store.freezeWeek(db, {
+        ...key,
+        count: 6,
+        avg: 25,
+        frozen_at: "2024-12-02T00:00:00.000Z",
+      }),
+    ).toEqual({ count: 5, avg: 10 });
+  });
 });
 
 describe("week aggregates", () => {

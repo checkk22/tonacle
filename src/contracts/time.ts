@@ -39,3 +39,15 @@ export function isUtcMondayMidnight(iso: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(iso)) return false;
   return new Date(iso).getUTCDay() === 1;
 }
+
+/**
+ * Strictly later Monday 00:00:00.000 UTC. Never the previous Monday: that would
+ * widen access. A Monday that is not midnight maps to the following week.
+ */
+export function nextUtcMondayMidnight(isoCanonical: string): string {
+  const d = new Date(isoCanonical);
+  const utcMidnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const day = new Date(utcMidnight).getUTCDay();
+  const addDays = day === 1 ? 7 : day === 0 ? 1 : 8 - day;
+  return new Date(utcMidnight + addDays * 86_400_000).toISOString();
+}
