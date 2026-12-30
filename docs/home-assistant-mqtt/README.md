@@ -99,18 +99,25 @@ Configurer l’intégration MQTT (UI) avec l’utilisateur `ha` / `$HA_PASS` ver
 
 Sur Home Assistant OS, l’add-on officiel Mosquitto peut charger une ACL via l’option `customize` et des fichiers sous `/share/mosquitto` — voir la [doc officielle de l’add-on (`DOCS.md`)](https://github.com/home-assistant/addons/blob/master/mosquitto/DOCS.md).
 
+Mêmes règles que l’exemple compose ci-dessus : `acl_file` est **obligatoire** (sans lui tout compte authentifié lit et écrit tous les topics) ; générez les mots de passe (`openssl rand -base64 24`) — ne gardez **jamais** un placeholder (`change-me`, `tonacle-secret`, …) ; copiez `tonacle.mqtt.json`, mettez le secret généré, puis `chmod 0600` (sinon `serve` refuse le fichier). Dès que tonacle et le broker ne sont pas sur la même machine, `mqtts://` et `broker.ca` sont obligatoires. Les topics ci-dessous reprennent les exemples `binary_sensor.front_door` / `person.alice` — remplacez-les par vos entités.
+
 Déclarez `tonacle` **uniquement** dans les `logins` de l’add-on. Ne le créez **jamais** comme utilisateur Home Assistant (**Settings** → **People** → **Users**) : un compte HA ouvre l’interface et l’API, ce qui n’est pas le rôle de ce client MQTT lecture seule.
+
+```bash
+TONACLE_PASS="$(openssl rand -base64 24)"
+# noter $TONACLE_PASS pour logins + tonacle.mqtt.json
+```
 
 ```yaml
 logins:
   - username: tonacle
-    password: change-me
+    password: "<TONACLE_PASS>"   # jamais un placeholder
 customize:
   active: true
   folder: mosquitto
 ```
 
-Créer `/share/mosquitto/acl.conf` :
+Créer `/share/mosquitto/acl.conf` (pointeur `acl_file` — obligatoire) :
 
 ```text
 acl_file /share/mosquitto/accesscontrollist
@@ -138,7 +145,7 @@ mosquitto_sub -h <broker> -u homeassistant -P '<mot-de-passe-ha>' \
   -t tonacle/home/front_door -v
 
 # Terminal 2 — doit être ignoré / sans livraison
-mosquitto_pub -h <broker> -u tonacle -P 'change-me' \
+mosquitto_pub -h <broker> -u tonacle -P "$TONACLE_PASS" \
   -t tonacle/home/front_door -m '{"value":"on"}' -q 0
 ```
 
