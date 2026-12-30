@@ -53,13 +53,13 @@ export type DomainStore = DomainStoragePort<Domain> & {
     db: AnyDomainDb,
     records: readonly DomainRecord[],
     onConflict: (index: number) => Error,
-    beforeCommit: () => void,
+    beforeCommit: (counts: ImportCounts) => void,
   ): ImportCounts;
   importRecordsStreaming(
     db: AnyDomainDb,
     produce: (accept: (entry: ImportEntry) => void) => Promise<void>,
     onConflict: (index: number) => Error,
-    beforeCommit: () => void,
+    beforeCommit: (counts: ImportCounts) => void,
   ): Promise<ImportCounts>;
   close(): void;
 };

@@ -1,5 +1,15 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { VaultMutations } from "./types.js";
@@ -59,6 +69,31 @@ function flag(argv: string[], name: string): string | undefined {
 
 function hasFlag(argv: string[], name: string): boolean {
   return argv.includes(name);
+}
+
+function readFixtureMqttConfigFile(file: string): string {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    throw new Error("mqtt config must be a regular file (symlinks refused)");
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error("mqtt config must be a regular file (symlinks refused)");
+    }
+    if ((st.mode & 0o077) !== 0) {
+      throw new Error("mqtt config file mode must deny group/other (e.g. 0600)");
+    }
+    const uid = process.getuid?.();
+    if (uid !== undefined && st.uid !== uid) {
+      throw new Error("mqtt config file must be owned by the current user");
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function rejectForbiddenKeyArgs(argv: string[]): void {
@@ -168,11 +203,7 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
 
   let mqttStop: (() => Promise<void>) | undefined;
   if (mqttConfigPath) {
-    const mode = statSync(mqttConfigPath).mode;
-    if ((mode & 0o077) !== 0) {
-      throw new Error("mqtt config file mode must deny group/other (e.g. 0600)");
-    }
-    const cfg = parseFixtureMqttConfig(readFileSync(mqttConfigPath, "utf8"));
+    const cfg = parseFixtureMqttConfig(readFixtureMqttConfigFile(mqttConfigPath));
     const bridge = startFixtureMqttBridge(vp, cfg, mutations);
     mqttStop = () => bridge.stop();
     life.push({

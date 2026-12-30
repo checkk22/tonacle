@@ -10,9 +10,9 @@ Coffre de données personnelles souverain et local-first (AGPL-3.0-only).
 
 ### Pont MQTT — modèle de confiance
 
-`serve --mqtt-config <fichier>` charge une config JSON en mode `0600` (groupe/autres refusés). Le broker est externe : le coffre s’abonne uniquement aux topics déclarés (jamais `#`), en QoS 0. Les identifiants vont dans `broker.username` / `broker.password` (pas dans `broker.url`) ; hors loopback, `mqtts://` est obligatoire, avec `broker.ca` optionnel (PEM) pour une CA privée / certificat auto-signé en LAN.
+`serve --mqtt-config <fichier>` charge une config JSON en ouvrant le chemin avec `O_NOFOLLOW` (lien symbolique refusé), puis contrôle le mode `0600` et le propriétaire via `fstat` sur le descripteur ouvert (groupe/autres refusés ; le propriétaire doit être l’utilisateur courant). Le broker est externe : le coffre s’abonne uniquement aux topics déclarés (jamais `#`), en QoS 0. Les identifiants vont dans `broker.username` / `broker.password` (pas dans `broker.url`) ; hors loopback, `mqtts://` est obligatoire, avec `broker.ca` optionnel (PEM) pour une CA privée / certificat auto-signé en LAN.
 
-Confiance : l’ACL du broker est la frontière. Tout client MQTT autorisé peut usurper le champ `source` d’une souscription. Les messages `retain` sont rejetés et audités ; le dédoublonnage `(source, metric, occurred_at)` suit `import_keys`. L’audit référence l’`id` de souscription, jamais le topic brut.
+Confiance : la seule barrière est l’ACL d’écriture par topic côté broker. Tout client MQTT autorisé à publier sur un topic déclaré peut usurper le champ `source` d’une souscription. Le premier point écrit sur une clé `(source, métrique, instant)` l’occupe, que l’écriture vienne de `/ingest`, MQTT, CSV ou Apple Health ; un second écrit identique est ignoré, un écart de valeur ou de sensibilité est refusé. Les messages `retain` sont rejetés et audités. L’audit référence l’`id` de souscription, jamais le topic brut. Un rejet `retain` ou un dépassement de plafond écrit au plus une ligne stderr par fenêtre et par raison (`topic`, `reason`, `id` de souscription).
 
 ```bash
 npm ci
@@ -94,9 +94,9 @@ kill "$PID"
 
 Le fichier commence par l'en-tête exact `occurred_at,metric,value`, sans guillemets. L'horodatage est au format ISO-8601 avec fuseau, précis au plus à la milliseconde. Le nom de métrique compte au plus 64 caractères parmi `A-Z a-z 0-9 _ . : -`. Un fichier est limité à 1 Mio et 10 000 lignes. Le domaine, la source et la sensibilité viennent des options, et le plancher de sensibilité s'applique.
 
-Une seule ligne invalide annule tout l'import. Un point déjà importé avec la même clé `(source, metric, occurred_at)`, la même valeur et la même sensibilité effective est ignoré ; tout autre écart (valeur ou sensibilité) fait échouer l'import, sans modifier le point en place. Cette unicité ne concerne que les points importés : `/ingest` reste en ajout seul, donc une mesure reçue par les deux voies compte deux fois. Chaque tentative est inscrite dans l'audit sous l'identifiant `admin:import-csv`.
+Une seule ligne invalide annule tout l'import. Un point déjà écrit avec la même clé `(source, metric, occurred_at)`, la même valeur et la même sensibilité effective est ignoré ; tout autre écart (valeur ou sensibilité) fait échouer l'import, sans modifier le point en place. Le premier écrivain occupe la clé, y compris `/ingest` et MQTT. Chaque tentative est inscrite dans l'audit sous l'identifiant `admin:import-csv`.
 
-`/ingest` applique la même validation d'horodatage que l'import, refuse les noms de métrique hors grammaire, et stocke la forme UTC. L'import indique aussi `excluded_frozen` : points nouvellement stockés exclus pour au moins une politique (la semaine ISO est déjà figée sous une clé). Un jeton qui n'a pas encore gelé cette semaine peut encore les publier.
+`/ingest` applique la même validation d'horodatage que l'import, refuse les noms de métrique hors grammaire, stocke la forme UTC, et occupe `import_keys` comme les imports. Un même point renvoyé ensuite par MQTT (ou l'inverse) compte une fois. L'import indique aussi `excluded_frozen` : points nouvellement stockés exclus pour au moins une politique (la semaine ISO est déjà figée sous une clé). Un jeton qui n'a pas encore gelé cette semaine peut encore les publier.
 
 ## Importer un export Apple Health (démo montre → agrégat → Claude)
 
@@ -144,7 +144,7 @@ En mode `week`, après filtrage de sensibilité et `not_before`, une semaine ISO
 
 Ces protections laissent plusieurs fuites possibles :
 
-- **Doublons ingérés par `/ingest`** : chaque envoi compte comme un point. Une même mesure ingérée cinq fois, par exemple lors d'un rejeu, suffit à remplir un palier et sa valeur devient la moyenne. Quelqu'un qui peut aussi ingérer des valeurs connues peut compléter un palier et en déduire le point manquant.
+- **Premier écrivain sur une clé** : la clé `(source, metric, occurred_at)` est occupée par le premier point écrit, quelle que soit la voie (`/ingest`, MQTT, CSV, Apple Health). Un rejeu identique ne compte plus ; une valeur différente est refusée. La seule barrière MQTT reste l’ACL d’écriture par topic côté broker.
 - **Suppression d'enregistrements** : un enregistrement supprimé (tombstone) ou dont la sensibilité est relevée décale les points suivants en mode `all`. En mode `week`, un tombstone après gel peut faire disparaître la semaine du parcours des points vivants alors que le snapshot existe encore (ou l'inverse selon le parcours) — le gel ne couvre pas encore la suppression.
 - **Recoupement entre plusieurs jetons** : deux jetons aux `max_sensitivity` (ou `not_before` / palier) différents voient des ensembles distincts et des gels distincts. Ne confiez pas plusieurs jetons à un même lecteur.
 - **Deux jetons de granularités différentes** : un jeton donné ne voit que le total ou que les semaines. Un agent qui détient un jeton `all` et un jeton `week` peut retrancher les semaines du total et retrouver le nombre et la moyenne des points restants (semaine en cours, semaines sous le seuil, reliquats de palier), parfois un seul point.

@@ -25,12 +25,14 @@ import { deriveControlKey } from "../../src/storage/sqlcipher.js";
 const ARGS = { metric: "heart_rate" };
 let session: VaultSession;
 let ingestToken: string;
+let seedSeq = 0;
 const clients: McpSession[] = [];
 
 beforeEach(async () => {
   process.env["TONACLE_BIN"] = "dist/src/cli.js";
   session = await bootVaultSession();
   ingestToken = (await mintDomainIngestToken(session, "health", "source-x")).token;
+  seedSeq = 0;
 });
 afterEach(async () => {
   for (const c of clients.splice(0)) await c.close();
@@ -39,11 +41,13 @@ afterEach(async () => {
 
 async function seed(n: number, sensitivity: IngestEvent["sensitivity"] = "secret", base = 60, day = "2026-01-01") {
   for (let i = 0; i < n; i++) {
+    const occurred_at = new Date(Date.parse(`${day}T00:00:00.000Z`) + seedSeq * 1000).toISOString();
+    seedSeq += 1;
     const res = await ingestEvent(session.server.baseUrl, ingestToken, {
       domain: "health",
       source: "source-x",
       sensitivity,
-      occurred_at: `${day}T00:00:00Z`,
+      occurred_at,
       metrics: { heart_rate: base + i },
     });
     expect(res.status).toBeLessThan(300);

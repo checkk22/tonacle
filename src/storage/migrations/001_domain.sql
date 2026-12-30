@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS metric_points (
 CREATE INDEX IF NOT EXISTS metric_points_agg_idx
   ON metric_points(record_id, metric, value, ts);
 
--- Identity of CSV-imported points. /ingest stays append-only and adds no row here.
+-- Occupied metric keys: first writer of (source, metric, occurred_at) wins.
+-- Shared by /ingest, MQTT, CSV, and Apple Health.
 CREATE TABLE IF NOT EXISTS import_keys (
   source TEXT NOT NULL,
   metric TEXT NOT NULL,

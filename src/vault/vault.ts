@@ -422,11 +422,18 @@ export function openVault(
         return { ok: false };
       }
       const effective = applySensitivityFloor(domain, rec.kind, input.sensitivity.value);
+      try {
+        store.importRecords(
+          store.handle(domain),
+          [{ ...rec, sensitivity: effective.value }],
+          () => new Error("ingest conflict"),
+          () => undefined,
+        );
+      } catch {
+        await record("deny", token.token_id);
+        return { ok: false };
+      }
       await record("allow", token.token_id);
-      await store.insertRecord(await store.open(domain), {
-        ...rec,
-        sensitivity: effective.value,
-      });
       return { ok: true, record_id: rec.id, effective_sensitivity: effective };
     },
   };
@@ -561,7 +568,8 @@ export function openVault(
       store.handle(sub.domain),
       [rec],
       () => new MqttConflictError(),
-      () => {
+      (importCounts) => {
+        if (importCounts.imported !== 1) return;
         audit.appendNow({
           decision: "allow",
           token_id: mqttAllowAuditId(sub.id),

@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_GENESIS } from "../../src/contracts/audit.js";
 import { CONTROL_DB_FILE } from "../../src/contracts/keys.js";
 import type { MqttSubscription } from "../../src/contracts/mqtt.js";
-import { MqttConflictError, mqttRejectAuditId } from "../../src/contracts/mqtt.js";
+import {
+  MqttConflictError,
+  mqttAllowAuditId,
+  mqttRejectAuditId,
+} from "../../src/contracts/mqtt.js";
 import { deriveControlKey, openSqlCipher } from "../../src/storage/sqlcipher.js";
 import { openVault, type Vault } from "../../src/vault/vault.js";
 
@@ -100,5 +104,40 @@ describe("MQTT ingestMqttPoint", () => {
     const afterAllow = readAnchor();
     expect(afterAllow.entry_count).toBe(2);
     expect(afterAllow.tip_hmac).not.toBe(afterReject.tip_hmac);
+  });
+
+  it("shares import_keys with /ingest in both orders", async () => {
+    const minted = vault.tokens.mintIngest("health", sub.source);
+    const ingest = (occurred_at: string, value: number) =>
+      vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: sub.source,
+          sensitivity: "secret",
+          occurred_at,
+          metrics: { heart_rate: value },
+        }),
+      );
+    expect(await ingest("2026-01-01T00:00:00.000Z", 60)).toBe(true);
+    await expect(vault.ingestMqttPoint(sub, "2026-01-01T00:00:00.000Z", 60)).resolves.toBe("skipped");
+    await expect(vault.ingestMqttPoint(sub, "2026-01-01T00:00:01.000Z", 70)).resolves.toBe("imported");
+    expect(await ingest("2026-01-01T00:00:01.000Z", 70)).toBe(true);
+    expect(stored()).toBe(2);
+  });
+
+  it("audits MQTT allow only on the first stored duplicate", async () => {
+    const at = "2026-01-04T00:00:00.000Z";
+    await expect(vault.ingestMqttPoint(sub, at, 55)).resolves.toBe("imported");
+    await expect(vault.ingestMqttPoint(sub, at, 55)).resolves.toBe("skipped");
+    await expect(vault.ingestMqttPoint(sub, at, 55)).resolves.toBe("skipped");
+    const chain = vault.audit.verify();
+    expect(chain.ok).toBe(true);
+    if (!chain.ok) return;
+    expect(
+      chain.entries.filter((e) => e.decision === "allow" && e.token_id === mqttAllowAuditId(sub.id))
+        .length,
+    ).toBe(1);
+    expect(stored()).toBe(1);
   });
 });

@@ -61,6 +61,16 @@ export type VaultMutations = {
    * (targets scenario F5).
    */
   serveReleaseFlockFirst?: boolean;
+  /**
+   * MQTT: reject/flushWindow audit failure calls process.exit(1)
+   * (targets scenario F6).
+   */
+  mqttCrashOnAuditFail?: boolean;
+  /**
+   * MQTT: write an allow audit even when import_keys skipped a duplicate
+   * (targets scenario F7).
+   */
+  mqttAllowOnSkip?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {

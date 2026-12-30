@@ -1,7 +1,8 @@
-import { chmodSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { readMqttConfigFile } from "../../src/vault/mqtt-config-file.js";
 import { auditChainPayload } from "../../src/contracts/audit.js";
 import {
   assertBrokerTlsPolicy,
@@ -247,12 +248,55 @@ describe("auditChainPayload canonicalization", () => {
   });
 });
 
-describe("mqtt-config file mode", () => {
-  it("group/other bits are detectable for the cli gate", () => {
+const mqttConfigJson = JSON.stringify({
+  broker: {
+    url: "mqtt://127.0.0.1:1883",
+    username: "u",
+    password: "p",
+  },
+  subscriptions: [
+    {
+      id: "hr",
+      topic: "health/heart_rate",
+      domain: "health",
+      metric: "heart_rate",
+      sensitivity: "secret",
+      source: "watch",
+    },
+  ],
+});
+
+describe("readMqttConfigFile", () => {
+  it("loads a 0600 regular file owned by the current user", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-mode-"));
     const file = path.join(dir, "mqtt.json");
-    writeFileSync(file, "{}", { mode: 0o600 });
+    writeFileSync(file, mqttConfigJson, { mode: 0o600 });
+    expect(readMqttConfigFile(file).subscriptions[0]?.id).toBe("hr");
+  });
+
+  it("refuses group/other mode bits via fstat on the open fd", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-mode-"));
+    const file = path.join(dir, "mqtt.json");
+    writeFileSync(file, mqttConfigJson, { mode: 0o600 });
     chmodSync(file, 0o644);
-    expect((statSync(file).mode & 0o077) !== 0).toBe(true);
+    expect(() => readMqttConfigFile(file)).toThrow(/mode must deny group\/other/);
+  });
+
+  it("refuses a symlink even when the target is 0600", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-link-"));
+    const target = path.join(dir, "mqtt.json");
+    const link = path.join(dir, "mqtt-link.json");
+    writeFileSync(target, mqttConfigJson, { mode: 0o600 });
+    symlinkSync(target, link);
+    expect(() => readMqttConfigFile(link)).toThrow(/regular file|symlinks refused/);
+  });
+
+  it("refuses a file whose owner is not the expected uid", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-uid-"));
+    const file = path.join(dir, "mqtt.json");
+    writeFileSync(file, mqttConfigJson, { mode: 0o600 });
+    const uid = process.getuid?.();
+    expect(uid).toBeTypeOf("number");
+    expect(() => readMqttConfigFile(file, (uid ?? 0) + 1)).toThrow(/owned by the current user/);
   });
 });

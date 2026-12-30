@@ -182,6 +182,18 @@ const MUTANTS = [
     reason:
       "reset-audit must be refused while serve still holds the flock",
   },
+  {
+    id: "mqtt-crash-on-audit-fail",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-crash-on-audit-fail/cli.js",
+    target: "F6",
+    reason: "serve must survive reject audit abort",
+  },
+  {
+    id: "mqtt-allow-on-skip",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-allow-on-skip/cli.js",
+    target: "F7",
+    reason: "duplicate MQTT points must not re-audit allow",
+  },
 ];
 function collectFailedAssertions(vitestJson) {
   const failed = [];

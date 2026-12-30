@@ -166,12 +166,12 @@ export type SealedSqlCipherDb = {
   /**
    * All-or-nothing import. Known key with the same value and sensitivity is
    * skipped; any other difference throws `onConflict(index)`. `beforeCommit`
-   * runs inside the transaction.
+   * runs inside the transaction, including when every row was skipped.
    */
   importMetricRecords(
     entries: readonly ImportEntry[],
     onConflict: (index: number) => Error,
-    beforeCommit: () => void,
+    beforeCommit: (counts: ImportCounts) => void,
   ): ImportCounts;
   /**
    * Same semantics as `importMetricRecords`, but rows are accepted one-by-one
@@ -181,7 +181,7 @@ export type SealedSqlCipherDb = {
   importMetricRecordsStreaming(
     produce: (accept: (entry: ImportEntry) => void) => Promise<void>,
     onConflict: (index: number) => Error,
-    beforeCommit: () => void,
+    beforeCommit: (counts: ImportCounts) => void,
   ): Promise<ImportCounts>;
   /** Visible live points in insertion order (`ts >= notBefore`). */
   listMetricPoints(
@@ -610,7 +610,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
           entries.forEach((entry, index) => {
             acceptImportEntry(entry, index, counts, onConflict);
           });
-          beforeCommit();
+          beforeCommit(counts);
           return counts;
         })
         .immediate();
@@ -627,7 +627,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
           acceptImportEntry(entry, index, counts, onConflict);
           index += 1;
         });
-        beforeCommit();
+        beforeCommit(counts);
         raw.exec("COMMIT");
         return counts;
       } catch (err) {

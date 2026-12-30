@@ -145,17 +145,53 @@ export function ingest(
 
   if (!vp.mutations.skipPersistIngest) {
     const store = readDomain(vp, event.domain);
-    const stored: StoredEvent = {
-      ...event,
-      occurred_at,
-      sensitivity,
-      id: `${Date.now()}-${store.events.length}`,
-    };
-    store.events.push(stored);
-    writeDomain(vp, event.domain, store);
+    const metrics = event.metrics ?? {};
+    const metricNames = Object.keys(metrics);
+    const fresh: Record<string, number> = {};
+    for (const metric of metricNames) {
+      const value = metrics[metric];
+      if (value === undefined) continue;
+      const known = findStoredMetric(store.events, event.source, metric, occurred_at);
+      if (known) {
+        if (known.value !== value || known.sensitivity !== sensitivity) {
+          appendAudit(vp, "deny", tok.token_id);
+          return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+        }
+        continue;
+      }
+      fresh[metric] = value;
+    }
+    if (Object.keys(fresh).length > 0) {
+      const stored: StoredEvent = {
+        ...event,
+        occurred_at,
+        sensitivity,
+        metrics: fresh,
+        id: `${Date.now()}-${store.events.length}`,
+      };
+      store.events.push(stored);
+      writeDomain(vp, event.domain, store);
+    }
   }
   appendAudit(vp, "allow", tok.token_id);
   return { status: 200, body: { ok: true } };
+}
+
+function findStoredMetric(
+  events: StoredEvent[],
+  source: string,
+  metric: string,
+  occurred_at: string,
+): { value: number; sensitivity: string } | undefined {
+  for (const e of events) {
+    const metrics = e.metrics;
+    if (e.source !== source || e.occurred_at !== occurred_at || metrics === undefined) {
+      continue;
+    }
+    const value = metrics[metric];
+    if (value !== undefined) return { value, sensitivity: e.sensitivity };
+  }
+  return undefined;
 }
 
 export function aggregateHealth(

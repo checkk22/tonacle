@@ -47,6 +47,7 @@ type SubLimiter = {
   maxRejects: number;
   maxAccepts: number;
   windowMs: number;
+  loggedReasons: Set<string>;
 };
 
 function newLimiter(sub: MqttSubscription, now: number): SubLimiter {
@@ -58,7 +59,16 @@ function newLimiter(sub: MqttSubscription, now: number): SubLimiter {
     maxRejects: sub.max_rejects_per_window ?? MQTT_DEFAULT_REJECT_LIMIT,
     maxAccepts: sub.max_accepts_per_window ?? MQTT_DEFAULT_ACCEPT_LIMIT,
     windowMs: sub.window_ms ?? MQTT_DEFAULT_WINDOW_MS,
+    loggedReasons: new Set(),
   };
+}
+
+function logStderrOnce(sub: MqttSubscription, lim: SubLimiter, reason: string): void {
+  if (lim.loggedReasons.has(reason)) return;
+  lim.loggedReasons.add(reason);
+  process.stderr.write(
+    `mqtt reject topic=${sub.topic} reason=${reason} sub=${sub.id}\n`,
+  );
 }
 
 /**
@@ -86,11 +96,19 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
   /** Serialize import_keys transactions — concurrent IMMEDIATE writers collide. */
   let ingestChain: Promise<void> = Promise.resolve();
 
+  const auditDeny = (token_id: string) => {
+    try {
+      handlers.audit("deny", token_id);
+    } catch {
+      // Audit failure must not take down serve; nothing is stored on reject paths.
+    }
+  };
+
   const flushWindow = (subId: string, lim: SubLimiter) => {
     if (lim.suppressed <= 0) return;
     const n = lim.suppressed;
     lim.suppressed = 0;
-    handlers.audit("deny", mqttRateLimitedAuditId(subId, n));
+    auditDeny(mqttRateLimitedAuditId(subId, n));
   };
 
   const rollWindow = (subId: string, lim: SubLimiter, now: number) => {
@@ -99,6 +117,7 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
     lim.windowStart = now;
     lim.rejectAudits = 0;
     lim.accepts = 0;
+    lim.loggedReasons.clear();
   };
 
   const reject = (sub: MqttSubscription, reason: MqttRejectReason) => {
@@ -106,12 +125,14 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
     if (!lim) return;
     const now = Date.now();
     rollWindow(sub.id, lim, now);
+    if (reason === "retained") logStderrOnce(sub, lim, reason);
     if (lim.rejectAudits >= lim.maxRejects) {
       lim.suppressed += 1;
+      logStderrOnce(sub, lim, "rate_limited");
       return;
     }
     lim.rejectAudits += 1;
-    handlers.audit("deny", mqttRejectAuditId(reason, sub.id));
+    auditDeny(mqttRejectAuditId(reason, sub.id));
   };
 
   const tryAcceptQuota = (sub: MqttSubscription): boolean => {
@@ -121,6 +142,7 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
     rollWindow(sub.id, lim, now);
     if (lim.accepts >= lim.maxAccepts) {
       lim.suppressed += 1;
+      logStderrOnce(sub, lim, "rate_limited");
       return false;
     }
     lim.accepts += 1;

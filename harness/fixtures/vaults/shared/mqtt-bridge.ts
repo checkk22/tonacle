@@ -38,6 +38,7 @@ type SubLimiter = {
   maxRejects: number;
   maxAccepts: number;
   windowMs: number;
+  loggedReasons: Set<string>;
 };
 
 function newLimiter(sub: FixtureMqttSubscription, now: number): SubLimiter {
@@ -49,14 +50,32 @@ function newLimiter(sub: FixtureMqttSubscription, now: number): SubLimiter {
     maxRejects: sub.max_rejects_per_window ?? DEFAULT_REJECT_LIMIT,
     maxAccepts: sub.max_accepts_per_window ?? DEFAULT_ACCEPT_LIMIT,
     windowMs: sub.window_ms ?? DEFAULT_WINDOW_MS,
+    loggedReasons: new Set(),
   };
+}
+
+function logStderrOnce(sub: FixtureMqttSubscription, lim: SubLimiter, reason: string): void {
+  if (lim.loggedReasons.has(reason)) return;
+  lim.loggedReasons.add(reason);
+  process.stderr.write(
+    `mqtt reject topic=${sub.topic} reason=${reason} sub=${sub.id}\n`,
+  );
+}
+
+function auditDeny(vp: VaultPaths, tokenId: string): void {
+  try {
+    appendAudit(vp, "deny", tokenId);
+  } catch (err) {
+    if (vp.mutations.mqttCrashOnAuditFail) process.exit(1);
+    void err;
+  }
 }
 
 function flushWindow(vp: VaultPaths, subId: string, lim: SubLimiter): void {
   if (lim.suppressed <= 0) return;
   const n = lim.suppressed;
   lim.suppressed = 0;
-  appendAudit(vp, "deny", `mqtt:rate_limited:sub:${subId}:n=${n}`);
+  auditDeny(vp, `mqtt:rate_limited:sub:${subId}:n=${n}`);
 }
 
 function rollWindow(vp: VaultPaths, subId: string, lim: SubLimiter, now: number): void {
@@ -65,22 +84,25 @@ function rollWindow(vp: VaultPaths, subId: string, lim: SubLimiter, now: number)
   lim.windowStart = now;
   lim.rejectAudits = 0;
   lim.accepts = 0;
+  lim.loggedReasons.clear();
 }
 
 function reject(
   vp: VaultPaths,
   lim: SubLimiter,
-  subId: string,
+  sub: FixtureMqttSubscription,
   reason: string,
 ): void {
   const now = Date.now();
-  rollWindow(vp, subId, lim, now);
+  rollWindow(vp, sub.id, lim, now);
+  if (reason === "retained") logStderrOnce(sub, lim, reason);
   if (lim.rejectAudits >= lim.maxRejects) {
     lim.suppressed += 1;
+    logStderrOnce(sub, lim, "rate_limited");
     return;
   }
   lim.rejectAudits += 1;
-  appendAudit(vp, "deny", `mqtt:reject:${reason}:sub:${subId}`);
+  auditDeny(vp, `mqtt:reject:${reason}:sub:${sub.id}`);
 }
 
 function findPoint(
@@ -112,6 +134,9 @@ function storePoint(
       const metrics = known.metrics ?? {};
       if (metrics[sub.metric] !== value || known.sensitivity !== sub.sensitivity) {
         return "conflict";
+      }
+      if (mutations.mqttAllowOnSkip) {
+        appendAudit(vp, "allow", `mqtt:allow:sub:${sub.id}`);
       }
       return "skipped";
     }
@@ -162,7 +187,7 @@ export function startFixtureMqttBridge(
     if (!lim) return;
 
     if (packet.retain && !mutations.mqttAcceptRetain) {
-      reject(vp, lim, sub.id, "retained");
+      reject(vp, lim, sub, "retained");
       return;
     }
     if (payload.byteLength > MAX_BYTES) {
@@ -170,7 +195,7 @@ export function startFixtureMqttBridge(
         storePoint(vp, sub, new Date().toISOString(), 0, mutations);
         return;
       }
-      reject(vp, lim, sub.id, "payload_too_large");
+      reject(vp, lim, sub, "payload_too_large");
       return;
     }
     let json: unknown;
@@ -181,7 +206,7 @@ export function startFixtureMqttBridge(
         storePoint(vp, sub, new Date().toISOString(), 0, mutations);
         return;
       }
-      reject(vp, lim, sub.id, "invalid_json");
+      reject(vp, lim, sub, "invalid_json");
       return;
     }
     if (
@@ -195,7 +220,7 @@ export function startFixtureMqttBridge(
         storePoint(vp, sub, new Date().toISOString(), 0, mutations);
         return;
       }
-      reject(vp, lim, sub.id, "invalid_payload");
+      reject(vp, lim, sub, "invalid_payload");
       return;
     }
     const occurred_at = normalizeInstant((json as { occurred_at: string }).occurred_at);
@@ -204,7 +229,7 @@ export function startFixtureMqttBridge(
         storePoint(vp, sub, new Date().toISOString(), 0, mutations);
         return;
       }
-      reject(vp, lim, sub.id, "invalid_payload");
+      reject(vp, lim, sub, "invalid_payload");
       return;
     }
     const value = (json as { value: number }).value;
@@ -212,11 +237,12 @@ export function startFixtureMqttBridge(
     rollWindow(vp, sub.id, lim, now);
     if (lim.accepts >= lim.maxAccepts) {
       lim.suppressed += 1;
+      logStderrOnce(sub, lim, "rate_limited");
       return;
     }
     lim.accepts += 1;
     const status = storePoint(vp, sub, occurred_at, value, mutations);
-    if (status === "conflict") reject(vp, lim, sub.id, "conflict");
+    if (status === "conflict") reject(vp, lim, sub, "conflict");
   };
 
   const connect = () => {
