@@ -1,9 +1,9 @@
 # Fingerprints of assumed test fixtures only (exact findings).
 # Never path-based. Regenerated when fixture locations move.
 # Format: file:rule-id:line (gitleaks detect --no-git).
-harness/lib/contract.ts:tonacle-test-canary-iban:205
-harness/lib/contract.ts:tonacle-test-canary-secret:204
-harness/lib/contract.ts:tonacle-test-master-passphrase:207
+harness/lib/contract.ts:tonacle-test-canary-iban:225
+harness/lib/contract.ts:tonacle-test-canary-secret:224
+harness/lib/contract.ts:tonacle-test-master-passphrase:227
 harness/lib/mqtt-harness.ts:tonacle-test-mqtt-password:75
 test/unit/attach-attacks.test.ts:tonacle-test-canary-iban:37
 test/unit/attach-attacks.test.ts:tonacle-test-master-passphrase:12
