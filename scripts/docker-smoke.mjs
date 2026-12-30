@@ -287,27 +287,78 @@ async function flow() {
   const ingest = admin(["mint-ingest-token", "--domain", "health", "--source", "montre"]);
   const ingestToken = JSON.parse(ingest.stdout).token;
 
-  const body = {
-    domain: "health",
-    source: "montre",
-    sensitivity: "secret",
-    occurred_at: "2026-01-01T00:00:00Z",
-    metrics: { heart_rate: 72 },
-  };
-  for (let i = 0; i < 5; i++) {
-    body.occurred_at = `2026-01-01T00:0${i}:00Z`;
-    body.metrics.heart_rate = 60 + i * 10;
+  async function ingestPoint(occurredAt, heartRate) {
     const res = await fetch(`${URL}/ingest`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${ingestToken}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        domain: "health",
+        source: "montre",
+        sensitivity: "secret",
+        occurred_at: occurredAt,
+        metrics: { heart_rate: heartRate },
+      }),
     });
     const text = await res.text();
-    log(`ingest ${i}: ${res.status} ${text}`);
-    if (res.status !== 200) fail(`ingest failed: ${res.status} ${text}`);
+    return { status: res.status, text };
+  }
+
+  for (let i = 0; i < 5; i++) {
+    const { status, text } = await ingestPoint(`2026-01-01T00:0${i}:00Z`, 60 + i * 10);
+    log(`ingest ${i}: ${status} ${text}`);
+    if (status !== 200) fail(`ingest failed: ${status} ${text}`);
+  }
+
+  // Identical replay occupies import_keys as skip → 200, no conflict budget hit.
+  {
+    const { status, text } = await ingestPoint("2026-01-01T00:00:00Z", 60);
+    log(`ingest replay identical: ${status} ${text}`);
+    if (status !== 200) fail(`identical replay must be 200, got ${status} ${text}`);
+  }
+
+  // Value conflict → 409 CONFLICT with index/metric only (never the stored value).
+  {
+    const { status, text } = await ingestPoint("2026-01-01T00:00:00Z", 999);
+    log(`ingest conflict: ${status} ${text}`);
+    if (status !== 409) fail(`conflict must be 409, got ${status} ${text}`);
+    let body;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      fail(`conflict body is not JSON: ${text}`);
+      body = {};
+    }
+    if (body.error !== "CONFLICT" || body.metric !== "heart_rate" || body.index !== 0) {
+      fail(`unexpected 409 shape: ${text}`);
+    }
+    if (!Object.keys(body).every((k) => k === "error" || k === "index" || k === "metric")) {
+      fail(`409 body must only expose error/index/metric: ${text}`);
+    }
+    if (/\b60\b|\b999\b/.test(text)) fail(`409 body leaked a value: ${text}`);
+  }
+
+  // Budget: the conflict that pushes hits above INGEST_CONFLICT_LIMIT (10) returns 429
+  // on that same request (rate-limit audit), then further writes stay 429 until restart.
+  {
+    let saw429 = false;
+    for (let i = 0; i < 12; i++) {
+      const { status, text } = await ingestPoint("2026-01-01T00:00:00Z", 1000 + i);
+      log(`ingest budget ${i}: ${status} ${text}`);
+      if (status === 409) continue;
+      if (status === 429) {
+        if (!text.includes("TOO_MANY_REQUESTS")) fail(`429 body missing TOO_MANY_REQUESTS: ${text}`);
+        saw429 = true;
+        break;
+      }
+      fail(`budget conflict ${i} expected 409 or 429, got ${status} ${text}`);
+    }
+    if (!saw429) fail("conflict budget never returned 429");
+    const again = await ingestPoint("2026-01-01T00:05:00Z", 42);
+    log(`ingest while rate-limited: ${again.status} ${again.text}`);
+    if (again.status !== 429) fail(`expected continued 429, got ${again.status} ${again.text}`);
   }
 
   const policyB64 = Buffer.from(readFileSync(policyFile)).toString("base64");
