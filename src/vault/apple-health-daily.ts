@@ -1,0 +1,190 @@
+/**
+ * Source dedupe + daily rollup for Apple Health samples.
+ *
+ * Memory is bounded by distinct (metric, local day, source) groups — never a
+ * list of records. Cumulative metrics (`steps`, `sleep_minutes`, `active_energy`)
+ * become one derived noon-UTC point per closed local day = sum of the winning
+ * source. Point metrics keep every sample from the winning source that day
+ * (second streaming pass).
+ *
+ * Source preference (deterministic):
+ *   1. Watch (sourceName/device matches watch)
+ *   2. else Phone (iPhone / iPod)
+ *   3. else the sourceName with the most samples that day
+ *   Ties at the same tier: lexicographically smallest sourceName.
+ *
+ * Closed days only: localDay < cutoff, where cutoff is ExportDate's local day
+ * or, if missing, the max localDay among samples (that day stays partial).
+ */
+import { dailyOccurredAt } from "./apple-health-dates.js";
+import type { AppleHealthRow } from "./apple-health-parse.js";
+
+export type SourceKind = "watch" | "phone" | "other";
+
+export type DailyDerivedPoint = {
+  readonly metric: string;
+  readonly value: number;
+  readonly occurred_at: string;
+  readonly sensitivity: AppleHealthRow["sensitivity"];
+};
+
+type SourceAgg = {
+  sourceName: string;
+  device: string;
+  kind: AppleHealthRow["kind"];
+  count: number;
+  sum: number;
+  sensitivity: AppleHealthRow["sensitivity"];
+  metric: string;
+  localDay: string;
+};
+
+export function classifySource(sourceName: string, device: string): SourceKind {
+  const blob = `${sourceName} ${device}`.toLowerCase();
+  if (blob.includes("watch")) return "watch";
+  if (blob.includes("iphone") || blob.includes("ipod")) return "phone";
+  return "other";
+}
+
+const TIER: Record<SourceKind, number> = { watch: 0, phone: 1, other: 2 };
+
+function groupKey(metric: string, localDay: string, sourceName: string): string {
+  return `${metric}\0${localDay}\0${sourceName}`;
+}
+
+function dayKey(metric: string, localDay: string): string {
+  return `${metric}\0${localDay}`;
+}
+
+function pickWinningSource(groups: readonly SourceAgg[]): string {
+  let bestName = "";
+  let bestTier = 99;
+  let bestCount = -1;
+  const sorted = [...groups].sort((a, b) => (a.sourceName < b.sourceName ? -1 : 1));
+  for (const g of sorted) {
+    const tier = TIER[classifySource(g.sourceName, g.device)];
+    if (tier < bestTier || (tier === bestTier && g.count > bestCount)) {
+      bestTier = tier;
+      bestCount = g.count;
+      bestName = g.sourceName;
+    }
+  }
+  return bestName;
+}
+
+export class AppleHealthDailyRollup {
+  private readonly groups = new Map<string, SourceAgg>();
+  private maxLocalDay: string | undefined;
+  private cutoff: string | undefined;
+  private skipDedupe = false;
+  private finalized = false;
+  /** metric\0day → winning sourceName (empty string means keep all sources). */
+  private readonly winners = new Map<string, string>();
+  deduped = 0;
+  partial_day_excluded = 0;
+
+  observe(row: AppleHealthRow): void {
+    if (this.maxLocalDay === undefined || row.localDay > this.maxLocalDay) {
+      this.maxLocalDay = row.localDay;
+    }
+    const key = groupKey(row.metric, row.localDay, row.sourceName);
+    const cur = this.groups.get(key);
+    if (cur) {
+      cur.count += 1;
+      cur.sum += row.value;
+      return;
+    }
+    this.groups.set(key, {
+      sourceName: row.sourceName,
+      device: row.device,
+      kind: row.kind,
+      count: 1,
+      sum: row.value,
+      sensitivity: row.sensitivity,
+      metric: row.metric,
+      localDay: row.localDay,
+    });
+  }
+
+  finalize(exportLocalDay: string | undefined, skipDedupe = false): void {
+    this.skipDedupe = skipDedupe;
+    this.cutoff = exportLocalDay ?? this.maxLocalDay;
+    this.deduped = 0;
+    this.partial_day_excluded = 0;
+    this.winners.clear();
+
+    const byDay = new Map<string, SourceAgg[]>();
+    for (const g of this.groups.values()) {
+      if (this.cutoff !== undefined && g.localDay >= this.cutoff) {
+        this.partial_day_excluded += g.count;
+        continue;
+      }
+      const dk = dayKey(g.metric, g.localDay);
+      const list = byDay.get(dk);
+      if (list) list.push(g);
+      else byDay.set(dk, [g]);
+    }
+
+    for (const [dk, list] of byDay) {
+      if (skipDedupe) {
+        this.winners.set(dk, "");
+        continue;
+      }
+      const winner = pickWinningSource(list);
+      this.winners.set(dk, winner);
+      for (const g of list) {
+        if (g.sourceName !== winner) this.deduped += g.count;
+      }
+    }
+    this.finalized = true;
+  }
+
+  /** Point-metric samples from the winning source on a closed day. */
+  keepPoint(row: AppleHealthRow): boolean {
+    if (!this.finalized) throw new Error("rollup not finalized");
+    if (row.kind !== "point") return false;
+    if (this.cutoff !== undefined && row.localDay >= this.cutoff) return false;
+    if (this.skipDedupe) return true;
+    return this.winners.get(dayKey(row.metric, row.localDay)) === row.sourceName;
+  }
+
+  /** One noon-UTC point per closed cumulative (metric, day). */
+  cumulativePoints(): DailyDerivedPoint[] {
+    if (!this.finalized) throw new Error("rollup not finalized");
+    const totals = new Map<
+      string,
+      { metric: string; localDay: string; value: number; sensitivity: AppleHealthRow["sensitivity"] }
+    >();
+    for (const g of this.groups.values()) {
+      if (g.kind !== "cumulative") continue;
+      if (this.cutoff !== undefined && g.localDay >= this.cutoff) continue;
+      const dk = dayKey(g.metric, g.localDay);
+      const winner = this.winners.get(dk);
+      if (winner === undefined) continue;
+      if (!this.skipDedupe && g.sourceName !== winner) continue;
+      const cur = totals.get(dk);
+      if (cur) cur.value += g.sum;
+      else {
+        totals.set(dk, {
+          metric: g.metric,
+          localDay: g.localDay,
+          value: g.sum,
+          sensitivity: g.sensitivity,
+        });
+      }
+    }
+    const points: DailyDerivedPoint[] = [];
+    for (const t of totals.values()) {
+      points.push({
+        metric: t.metric,
+        value: t.value,
+        occurred_at: dailyOccurredAt(t.localDay),
+        sensitivity: t.sensitivity,
+      });
+    }
+    points.sort((a, b) =>
+      a.occurred_at < b.occurred_at ? -1 : a.occurred_at > b.occurred_at ? 1 : a.metric < b.metric ? -1 : 1,
+    );
+    return points;
+  }
+}

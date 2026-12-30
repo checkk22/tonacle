@@ -136,6 +136,13 @@ const MUTANTS = [
     reason: "MCP call expected success; got denial",
   },
   {
+    id: "apple-health-no-dedupe",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-no-dedupe/cli.js",
+    target: "E2",
+    reason:
+      'week series mismatch: got [{"count":5,"avg":8000,"bucket":"2024-W45"}] expected [{"count":5,"avg":5000,"bucket":"2024-W45"}]',
+  },
+  {
     id: "mqtt-store-invalid",
     bin: "dist/harness/fixtures/vaults/mutants/mqtt-store-invalid/cli.js",
     target: "F1",

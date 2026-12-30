@@ -14,8 +14,9 @@ import {
   isAppleHealthType,
   SLEEP_ASLEEP_VALUES,
   type AppleHealthType,
+  type MetricKind,
 } from "./apple-health-mapping.js";
-import { parseAppleHealthDate } from "./apple-health-dates.js";
+import { parseAppleHealthInstant } from "./apple-health-dates.js";
 
 /** 2 GiB — real watch exports commonly land between 0.5–2 GiB. */
 export const MAX_APPLE_HEALTH_BYTES = 2 * 1024 * 1024 * 1024;
@@ -43,15 +44,22 @@ const STRICT_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 
 export type AppleHealthRow = {
   readonly metric: string;
+  readonly kind: MetricKind;
   readonly value: number;
   readonly occurred_at: string;
+  /** Local calendar day that owns this sample (wake day for sleep). */
+  readonly localDay: string;
   readonly sensitivity: "public" | "internal" | "secret" | "top_secret";
   readonly type: AppleHealthType;
+  readonly sourceName: string;
+  readonly device: string;
 };
 
 export type AppleHealthParseReport = {
   readonly read: number;
   readonly retained: number;
+  /** Local calendar day of ExportDate, or undefined if absent. */
+  readonly exportLocalDay: string | undefined;
   readonly ignored_by_type: Readonly<Record<string, number>>;
   readonly rejected_by_reason: Readonly<Record<string, number>>;
 };
@@ -270,10 +278,13 @@ function mapRecord(attrs: Record<string, string>): {
 
   const start = attrs["startDate"];
   if (start === undefined) return { rejectReason: "invalid_date" };
-  const occurred_at = parseAppleHealthDate(start);
-  if (occurred_at === undefined) return { rejectReason: "invalid_date" };
+  const startInstant = parseAppleHealthInstant(start);
+  if (startInstant === undefined) return { rejectReason: "invalid_date" };
+  const occurred_at = startInstant.utc;
 
   const mapped = APPLE_HEALTH_MAP[type];
+  const sourceName = attrs["sourceName"] ?? "";
+  const device = attrs["device"] ?? "";
 
   if (type === "HKCategoryTypeIdentifierSleepAnalysis") {
     const category = attrs["value"];
@@ -282,9 +293,9 @@ function mapRecord(attrs: Record<string, string>): {
     }
     const endRaw = attrs["endDate"];
     if (endRaw === undefined) return { rejectReason: "invalid_date" };
-    const end = parseAppleHealthDate(endRaw);
-    if (end === undefined) return { rejectReason: "invalid_date" };
-    const minutes = (Date.parse(end) - Date.parse(occurred_at)) / 60_000;
+    const endInstant = parseAppleHealthInstant(endRaw);
+    if (endInstant === undefined) return { rejectReason: "invalid_date" };
+    const minutes = (Date.parse(endInstant.utc) - Date.parse(occurred_at)) / 60_000;
     if (!Number.isFinite(minutes)) return { rejectReason: "non_finite_value" };
     if (minutes < 0) return { rejectReason: "negative_value" };
     if (minutes > MAX_APPLE_HEALTH_ABS_VALUE) return { rejectReason: "out_of_range" };
@@ -292,9 +303,13 @@ function mapRecord(attrs: Record<string, string>): {
       row: {
         type,
         metric: mapped.metric,
+        kind: mapped.kind,
         value: minutes,
         occurred_at,
+        localDay: endInstant.localDay,
         sensitivity: mapped.sensitivity,
+        sourceName,
+        device,
       },
     };
   }
@@ -313,9 +328,13 @@ function mapRecord(attrs: Record<string, string>): {
     row: {
       type,
       metric: mapped.metric,
+      kind: mapped.kind,
       value,
       occurred_at,
+      localDay: startInstant.localDay,
       sensitivity: mapped.sensitivity,
+      sourceName,
+      device,
     },
   };
 }
@@ -334,6 +353,7 @@ export async function streamAppleHealthExport(
   let read = 0;
   let retained = 0;
   let bytes = 0;
+  let exportLocalDay: string | undefined;
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -349,6 +369,7 @@ export async function streamAppleHealthExport(
       resolve({
         read,
         retained,
+        exportLocalDay,
         ignored_by_type: Object.freeze(ignored.toObject()),
         rejected_by_reason: Object.freeze(rejected.toObject()),
       });
@@ -365,6 +386,15 @@ export async function streamAppleHealthExport(
       if (!isAllowedHealthDataDtd(doctype)) forbidHostile();
     };
     saxParser.onopentag = (node) => {
+      if (node.name === "ExportDate") {
+        const raw = node.attributes["value"];
+        const value = typeof raw === "string" ? raw : raw !== undefined ? String((raw as { value: string }).value) : undefined;
+        if (value !== undefined) {
+          const parsed = parseAppleHealthInstant(value);
+          if (parsed) exportLocalDay = parsed.localDay;
+        }
+        return;
+      }
       if (node.name !== "Record") return;
       read += 1;
       const attrs: Record<string, string> = {};

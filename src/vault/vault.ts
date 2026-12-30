@@ -49,6 +49,7 @@ import {
   openAuditLog,
 } from "./audit.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
+import { AppleHealthDailyRollup } from "./apple-health-daily.js";
 import {
   MqttConflictError,
   mqttAllowAuditId,
@@ -58,6 +59,7 @@ import {
   APPLE_HEALTH_AUDIT_TOKEN_ID,
   AppleHealthImportError,
   streamAppleHealthExport,
+  type AppleHealthRow,
 } from "./apple-health-parse.js";
 import {
   CsvImportError,
@@ -580,7 +582,7 @@ export function openVault(
       if (!requested.success) throw new CsvImportError("invalid --sensitivity");
       const sensitivity = applySensitivityFloor(domain, "metric", requested.data).value;
       const rows = parseMetricCsv(readCsvFile(opts.file));
-      return store.importRecords(
+      const counts = store.importRecords(
         store.handle(domain),
         rows.map(({ occurred_at, metric, value }) => ({
           kind: "metric",
@@ -593,6 +595,11 @@ export function openVault(
         (i) => new CsvImportError(`line ${rows[i]?.line}: conflicting value for an existing point`),
         () => log("allow"),
       );
+      return {
+        imported: counts.imported,
+        skipped: counts.skipped,
+        excluded_frozen: counts.excluded_frozen,
+      };
     } catch (err) {
       log("deny");
       throw err instanceof CsvImportError ? err : new CsvImportError("import failed");
@@ -601,11 +608,16 @@ export function openVault(
 
   /**
    * Local Apple Health export import (streaming XML). Domain is always `health`.
-   * Rows stream into one prepared-statement transaction — no intermediate arrays.
-   * Sensitivity comes from the closed type map (then the domain floor).
-   * `excluded_frozen` is the same storage counter as CSV import.
+   * Two streaming passes: first groups by (metric, local day, source) with no
+   * record list; second emits winning point samples. Cumulative metrics become
+   * one noon-UTC point per closed local day. Reimport is idempotent; a richer
+   * unfrozen day may replace (`replaced`). A frozen week never changes (conflict).
    */
-  async function importAppleHealth(opts: { source: string; file: string }) {
+  async function importAppleHealth(opts: {
+    source: string;
+    file: string;
+    skipDedupe?: boolean;
+  }) {
     const log = (decision: AuditDecision) => {
       audit.appendNow({
         decision,
@@ -619,33 +631,50 @@ export function openVault(
       }
       const domain = "health" as const;
       const created_at = new Date().toISOString();
+      const toEntry = (
+        metric: string,
+        value: number,
+        occurred_at: string,
+        sensitivityIn: AppleHealthRow["sensitivity"],
+      ) => {
+        const sensitivity = applySensitivityFloor(domain, "metric", sensitivityIn).value;
+        return {
+          row: {
+            id: randomUUID(),
+            kind: "metric" as const,
+            sensitivity,
+            source: opts.source,
+            occurred_at,
+            payload_json: JSON.stringify({ metric, value, ts: occurred_at }),
+            created_at,
+            tombstoned_at: null,
+          },
+          point: { metric, value, ts: occurred_at },
+        };
+      };
+      const rollup = new AppleHealthDailyRollup();
       let parsed: Awaited<ReturnType<typeof streamAppleHealthExport>> | undefined;
       const counts = await store.importRecordsStreaming(
         store.handle(domain),
         async (accept) => {
           parsed = await streamAppleHealthExport(opts.file, (row) => {
-            const sensitivity = applySensitivityFloor(domain, "metric", row.sensitivity).value;
-            accept({
-              row: {
-                id: randomUUID(),
-                kind: "metric",
-                sensitivity,
-                source: opts.source,
-                occurred_at: row.occurred_at,
-                payload_json: JSON.stringify({
-                  metric: row.metric,
-                  value: row.value,
-                  ts: row.occurred_at,
-                }),
-                created_at,
-                tombstoned_at: null,
-              },
-              point: { metric: row.metric, value: row.value, ts: row.occurred_at },
-            });
+            rollup.observe(row);
           });
+          rollup.finalize(parsed.exportLocalDay, opts.skipDedupe === true);
+          await streamAppleHealthExport(opts.file, (row) => {
+            if (!rollup.keepPoint(row)) return;
+            accept(toEntry(row.metric, row.value, row.occurred_at, row.sensitivity));
+          });
+          for (const point of rollup.cumulativePoints()) {
+            accept(toEntry(point.metric, point.value, point.occurred_at, point.sensitivity));
+          }
         },
-        () => new AppleHealthImportError("conflicting value for an existing point"),
+        () =>
+          new AppleHealthImportError(
+            "conflicting value for an existing point (frozen week or sensitivity mismatch)",
+          ),
         () => log("allow"),
+        { replaceUnfrozen: true },
       );
       if (!parsed) throw new AppleHealthImportError("import failed");
       return {
@@ -655,6 +684,9 @@ export function openVault(
         ignored_by_type: parsed.ignored_by_type,
         rejected_by_reason: parsed.rejected_by_reason,
         excluded_frozen: counts.excluded_frozen,
+        deduped: rollup.deduped,
+        replaced: counts.replaced,
+        partial_day_excluded: rollup.partial_day_excluded,
       };
     } catch (err) {
       log("deny");

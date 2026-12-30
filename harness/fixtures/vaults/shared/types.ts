@@ -32,6 +32,8 @@ export type VaultMutations = {
   skipWeekFreeze?: boolean;
   /** Report Apple Health import success without persisting (targets E). */
   skipPersistAppleHealth?: boolean;
+  /** Sum every source instead of Watch→Phone→most-records (targets E2). */
+  skipAppleHealthDedupe?: boolean;
   /**
    * MQTT: store invalid payloads as zeroed points and skip reject audits
    * (targets scenario F1).

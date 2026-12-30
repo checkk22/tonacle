@@ -46,10 +46,13 @@ const IOS_DTD = `<!DOCTYPE HealthData [
 <!ATTLIST Record type CDATA #REQUIRED unit CDATA #IMPLIED value CDATA #IMPLIED startDate CDATA #REQUIRED>
 ]>`;
 
-function writeXml(body: string, withDtd = false): string {
+function writeXml(body: string, withDtd = false, exportDate = "2024-11-06 12:00:00 +0000"): string {
   const file = path.join(dir, "export.xml");
   const dtd = withDtd ? `${IOS_DTD}\n` : "";
-  writeFileSync(file, `<?xml version="1.0"?>\n${dtd}<HealthData locale="en_US">\n${body}\n</HealthData>\n`);
+  writeFileSync(
+    file,
+    `<?xml version="1.0"?>\n${dtd}<HealthData locale="en_US">\n  <ExportDate value="${exportDate}"/>\n${body}\n</HealthData>\n`,
+  );
   return file;
 }
 
@@ -91,6 +94,10 @@ describe("Apple Health dates and units", () => {
     expect(convert(70, "stone")).toBeUndefined();
     expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierHeartRate.convert(72, "bpm")).toBeUndefined();
     expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierHeartRate.convert(72, "count/min")).toBe(72);
+    expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierVO2Max.convert(42, "ml/kg*min")).toBe(42);
+    expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierActiveEnergyBurned.convert(400, "kcal")).toBe(400);
+    expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierStepCount.kind).toBe("cumulative");
+    expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierHeartRate.kind).toBe("point");
   });
 
   it("accepts only strict decimals and rejects hex/exponent/blank", () => {
@@ -274,7 +281,15 @@ describe("Apple Health vault import", () => {
       true,
     );
     const first = await vault.importAppleHealth({ source: "watch", file });
-    expect(first).toMatchObject({ read: 5, imported: 5, duplicates: 0, excluded_frozen: 0 });
+    expect(first).toMatchObject({
+      read: 5,
+      imported: 5,
+      duplicates: 0,
+      excluded_frozen: 0,
+      deduped: 0,
+      replaced: 0,
+      partial_day_excluded: 0,
+    });
     const second = await vault.importAppleHealth({ source: "watch", file });
     expect(second).toMatchObject({ read: 5, imported: 0, duplicates: 5, excluded_frozen: 0 });
     const stats = vault.store.metricStats(
@@ -285,6 +300,87 @@ describe("Apple Health vault import", () => {
     );
     expect(stats.count).toBe(5);
     expect(stats.avg).toBe(80);
+  });
+
+  it("rolls steps to a noon-UTC daily total, prefers Watch, and drops the export day", async () => {
+    const file = writeXml(`
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0100" value="2000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 18:00:00 +0100" value="3000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="iPhone" unit="count" startDate="2024-11-04 12:00:00 +0100" value="3000"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Watch" startDate="2024-11-03 23:00:00 +0100" endDate="2024-11-04 07:00:00 +0100" value="HKCategoryValueSleepAnalysisAsleep"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-06 09:00:00 +0100" value="99999"/>
+`);
+    const report = await vault.importAppleHealth({ source: "demo", file });
+    expect(report).toMatchObject({
+      read: 5,
+      imported: 2,
+      deduped: 1,
+      partial_day_excluded: 1,
+    });
+    const steps = vault.store.listMetricPoints(
+      vault.store.handle("health"),
+      "steps",
+      ["secret"],
+      "1970-01-01T00:00:00.000Z",
+    );
+    expect(steps).toEqual([{ value: 5000, ts: "2024-11-04T12:00:00.000Z" }]);
+    const sleep = vault.store.listMetricPoints(
+      vault.store.handle("health"),
+      "sleep_minutes",
+      ["secret"],
+      "1970-01-01T00:00:00.000Z",
+    );
+    expect(sleep).toEqual([{ value: 480, ts: "2024-11-04T12:00:00.000Z" }]);
+  });
+
+  it("replaces an unfrozen daily total and conflicts once the week is frozen", async () => {
+    const first = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0100" value="5000"/>`,
+    );
+    expect(await vault.importAppleHealth({ source: "demo", file: first })).toMatchObject({
+      imported: 1,
+      replaced: 0,
+    });
+    const richer = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0100" value="2000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 18:00:00 +0100" value="4000"/>`,
+    );
+    expect(await vault.importAppleHealth({ source: "demo", file: richer })).toMatchObject({
+      imported: 0,
+      replaced: 1,
+    });
+    const points = vault.store.listMetricPoints(
+      vault.store.handle("health"),
+      "steps",
+      ["secret"],
+      "1970-01-01T00:00:00.000Z",
+    );
+    expect(points).toEqual([{ value: 6000, ts: "2024-11-04T12:00:00.000Z" }]);
+
+    vault.store.freezeWeek(vault.store.handle("health"), {
+      metric: "steps",
+      week: "2024-W45",
+      max_sensitivity: "secret",
+      min_bucket_size: 5,
+      not_before: "2024-11-04T00:00:00.000Z",
+      count: 5,
+      avg: 6000,
+      frozen_at: "2024-12-01T00:00:00.000Z",
+    });
+    const evenRicher = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0100" value="9000"/>`,
+    );
+    await expect(vault.importAppleHealth({ source: "demo", file: evenRicher })).rejects.toThrow(
+      /frozen week/,
+    );
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 6000, ts: "2024-11-04T12:00:00.000Z" }]);
   });
 });
 
@@ -314,7 +410,7 @@ async function writeSyntheticExport(file: string, n: number): Promise<void> {
     }
   }
   if (buf.length > 0) await writeChunk(out, buf);
-  await writeChunk(out, `</HealthData>\n`);
+  await writeChunk(out, `  <ExportDate value="2000-01-20 00:00:00 +0000"/>\n</HealthData>\n`);
   out.end();
   await finished(out);
 }
@@ -352,14 +448,13 @@ describe("Apple Health memory budget (1M retained rows)", () => {
       const importPeakDelta = peak - baseline;
       expect(importPeakDelta).toBeLessThan(BUDGET_BYTES);
       expect(importMs).toBeLessThan(5 * 60_000);
-      // eslint-disable-next-line no-console
-      console.log(
-        JSON.stringify({
+      process.stdout.write(
+        `${JSON.stringify({
           n: N,
           importMs,
           importPeakDeltaMiB: Math.round(importPeakDelta / 1024 / 1024),
           budgetMiB: 512,
-        }),
+        })}\n`,
       );
     },
     6 * 60_000,
