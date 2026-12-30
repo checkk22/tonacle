@@ -17,7 +17,10 @@ import Database from "better-sqlite3-multiple-ciphers";
 import { afterEach, describe, expect, it } from "vitest";
 import { AUDIT_GENESIS, auditChainPayload } from "../../src/contracts/audit.js";
 import { CONTROL_DB_FILE, SQLCIPHER } from "../../src/contracts/keys.js";
-import { AUDIT_ANCHOR_MISMATCH } from "../../src/storage/schema-check.js";
+import {
+  AUDIT_ANCHOR_MISMATCH,
+  DATA_DIR_NOT_FOUND,
+} from "../../src/storage/schema-check.js";
 import {
   deriveAuditChainHmacKey,
   deriveAuditKey,
@@ -282,6 +285,19 @@ describe("audit chain anchor in control.db", () => {
     );
     expect(existsSync(path.join(dir, CONTROL_DB_FILE))).toBe(false);
     expect(existsSync(path.join(dir, "audit.db"))).toBe(false);
+  });
+
+  it("verify-audit on a missing data-dir says data dir not found", () => {
+    const missing = path.join(tmpdir(), `tonacle-missing-${Date.now()}`);
+    expect(existsSync(missing)).toBe(false);
+    try {
+      openVault(missing, MASTER, { auditChainVerify: true });
+      expect.unreachable("should throw");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      expect(message).toBe(DATA_DIR_NOT_FOUND);
+      expect(message).not.toContain("Domain data is intact");
+    }
   });
 
   it("accepts an authentic gap of 2 and refuses 3 or 33", () => {

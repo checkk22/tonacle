@@ -38,6 +38,7 @@ import {
   assertControlSchema,
   assertDomainSchema,
   AUDIT_ANCHOR_MISMATCH,
+  DATA_DIR_NOT_FOUND,
   precheckExistingSchema,
   schemaIsEmpty,
 } from "../storage/schema-check.js";
@@ -232,6 +233,9 @@ export function openVault(
   const allowReset = Boolean(opts.allowAuditReset);
   if (readOnly && allowReset) {
     throw new Error("verify-audit and reset-audit are mutually exclusive");
+  }
+  if (readOnly && !existsSync(dataDir)) {
+    throw new Error(DATA_DIR_NOT_FOUND);
   }
   precheckVaultFiles(dataDir, master, opts);
   const auditPath = path.join(dataDir, DATA_FILES.audit);

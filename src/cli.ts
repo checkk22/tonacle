@@ -11,6 +11,7 @@ import {
   tryAcquireExclusiveServeLock,
   type HeldServeLock,
 } from "./vault/serve-lock.js";
+import { DATA_DIR_NOT_FOUND } from "./storage/schema-check.js";
 import { openVault, type Vault } from "./vault/vault.js";
 
 const USAGE =
@@ -167,7 +168,7 @@ async function main(argv: string[]): Promise<void> {
   const port = integer(flags["http-port"] ?? "0", "http-port", 65535);
 
   if (sub === "verify-audit" && !existsSync(dataDir)) {
-    throw new Error("data dir not found");
+    throw new Error(DATA_DIR_NOT_FOUND);
   }
 
   if (sub === "reset-audit") {

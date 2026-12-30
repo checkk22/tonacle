@@ -14,6 +14,8 @@ export const AUDIT_ANCHOR_MISMATCH = [
   "tonacle admin reset-audit --acknowledge-loss --data-dir <dir> --master-key-file <key>",
 ].join(" ");
 
+export const DATA_DIR_NOT_FOUND = "data dir not found";
+
 export const VAULT_SCHEMA_MISMATCH = [
   "vault schema mismatch; recreate the data directory.",
   "Recreating the data directory erases all data stored in that folder.",
