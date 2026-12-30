@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -16,6 +16,7 @@ import {
   type ScenarioId,
 } from "../../scripts/mutation-matrix.mjs";
 
+const root = path.resolve(import.meta.dirname, "../..");
 const tmpDirs: string[] = [];
 
 afterEach(() => {
@@ -100,25 +101,86 @@ describe("mutation matrix (typed declarative table)", () => {
   });
 
   it("validateMutationMatrix fails when the workflow shard matrix drifts from MUTANT_SHARD_COUNT", () => {
-    const repoRoot = mkdtempSync(path.join(tmpdir(), "tonacle-matrix-"));
-    tmpDirs.push(repoRoot);
-    const workflowDir = path.join(repoRoot, ".github/workflows");
-    mkdirSync(workflowDir, { recursive: true });
-    writeFileSync(
-      path.join(workflowDir, "verify.yml"),
-      [
-        "jobs:",
-        "  mutants:",
-        "    strategy:",
-        "      matrix:",
-        "        shard: [0, 1, 2, 3, 4, 5]",
-        "",
-      ].join("\n"),
-    );
+    const repoRoot = seedMatrixRepo([
+      "jobs:",
+      "  mutants:",
+      "    strategy:",
+      "      matrix:",
+      "        shard: [0, 1, 2, 3, 4, 5]",
+      "",
+    ]);
     const result = validateMutationMatrix(repoRoot);
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error("expected matrix validation to fail");
-    expect(result.errors.join("\n")).toMatch(/MUTANT_SHARD_COUNT|workflow.*shard/i);
+    const text = result.errors.join("\n");
+    expect(text).toMatch(/MUTANT_SHARD_COUNT|workflow.*shard/i);
+    expect(text).not.toMatch(/missing harness scenarios|ENOENT/);
+  });
+
+  it("validateMutationMatrix refuses matrix.include", () => {
+    const repoRoot = seedMatrixRepo([
+      "jobs:",
+      "  mutants:",
+      "    strategy:",
+      "      matrix:",
+      "        shard: [0, 1, 2, 3, 4, 5, 6]",
+      "        include:",
+      "          - shard: 7",
+      "",
+    ]);
+    const result = validateMutationMatrix(repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected matrix.include to be refused");
+    expect(result.errors.join("\n")).toMatch(/include/);
+  });
+
+  it("validateMutationMatrix refuses matrix.exclude", () => {
+    const repoRoot = seedMatrixRepo([
+      "jobs:",
+      "  mutants:",
+      "    strategy:",
+      "      matrix:",
+      "        shard: [0, 1, 2, 3, 4, 5, 6]",
+      "        exclude:",
+      "          - shard: 6",
+      "",
+    ]);
+    const result = validateMutationMatrix(repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected matrix.exclude to be refused");
+    expect(result.errors.join("\n")).toMatch(/exclude/);
+  });
+
+  it("validateMutationMatrix refuses a duplicate shard key in the workflow matrix", () => {
+    const repoRoot = seedMatrixRepo([
+      "jobs:",
+      "  mutants:",
+      "    strategy:",
+      "      matrix:",
+      "        shard: [0, 1, 2, 3, 4, 5, 6]",
+      "        shard: [0, 1, 2, 3, 4, 5]",
+      "",
+    ]);
+    const result = validateMutationMatrix(repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected duplicate shard key to be refused");
+    expect(result.errors.join("\n")).toMatch(/duplicat/i);
+  });
+
+  it("validateMutationMatrix refuses an extra key in the workflow matrix", () => {
+    const repoRoot = seedMatrixRepo([
+      "jobs:",
+      "  mutants:",
+      "    strategy:",
+      "      matrix:",
+      "        shard: [0, 1, 2, 3, 4, 5, 6]",
+      "        os: [ubuntu-latest]",
+      "",
+    ]);
+    const result = validateMutationMatrix(repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected extra matrix key to be refused");
+    expect(result.errors.join("\n")).toMatch(/os|extra|unexpected/i);
   });
 
   it("shards partition the full mutant list without gaps or duplicates", () => {
@@ -134,3 +196,15 @@ describe("mutation matrix (typed declarative table)", () => {
     expect(seen.size).toBe(MUTANTS.length);
   });
 });
+
+function seedMatrixRepo(workflowLines: string[]): string {
+  const repoRoot = mkdtempSync(path.join(tmpdir(), "tonacle-matrix-"));
+  tmpDirs.push(repoRoot);
+  cpSync(path.join(root, "harness"), path.join(repoRoot, "harness"), {
+    recursive: true,
+  });
+  const workflowDir = path.join(repoRoot, ".github/workflows");
+  mkdirSync(workflowDir, { recursive: true });
+  writeFileSync(path.join(workflowDir, "verify.yml"), workflowLines.join("\n"));
+  return repoRoot;
+}
