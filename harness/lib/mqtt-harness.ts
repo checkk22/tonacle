@@ -2,7 +2,7 @@
  * Black-box MQTT helpers for harness scenarios (aedes broker + mqtt.js client).
  * Product modules are never imported.
  */
-import { createServer, type Server } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { Aedes } from "aedes";
@@ -66,8 +66,20 @@ export function healthMqttConfig(brokerUrl: string): HarnessMqttConfig {
   };
 }
 
-async function listenTcp(broker: Aedes, host: string, port: number): Promise<Server> {
-  const server = createServer(broker.handle);
+type TrackedServer = {
+  server: Server;
+  destroyClients: () => void;
+};
+
+async function listenTcp(broker: Aedes, host: string, port: number): Promise<TrackedServer> {
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => {
+      sockets.delete(socket);
+    });
+    broker.handle(socket);
+  });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, () => {
@@ -75,7 +87,15 @@ async function listenTcp(broker: Aedes, host: string, port: number): Promise<Ser
       resolve();
     });
   });
-  return server;
+  return {
+    server,
+    destroyClients: () => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      sockets.clear();
+    },
+  };
 }
 
 export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHandle> {
@@ -85,8 +105,8 @@ export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHan
   broker.on("subscribe", () => {
     subscribers += 1;
   });
-  let server = await listenTcp(broker, host, 0);
-  const address = server.address();
+  let tracked = await listenTcp(broker, host, 0);
+  const address = tracked.server.address();
   if (!address || typeof address === "string") {
     throw new Error("mqtt broker bind failed");
   }
@@ -99,19 +119,21 @@ export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHan
     waitForSubscriber: () =>
       waitUntil(() => subscribers > 0, { timeoutMs: 15_000, label: "mqtt subscriber" }),
     pause: async () => {
+      tracked.destroyClients();
       await new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
+        tracked.server.close((err) => (err ? reject(err) : resolve()));
       });
     },
     resume: async () => {
-      server = await listenTcp(broker, host, port);
+      tracked = await listenTcp(broker, host, port);
     },
     stop: async () => {
+      tracked.destroyClients();
       await new Promise<void>((resolve) => {
         broker.close(() => resolve());
       });
       await new Promise<void>((resolve) => {
-        server.close(() => resolve());
+        tracked.server.close(() => resolve());
       });
     },
   };
@@ -134,12 +156,7 @@ export async function publishMqttJson(
   await runWithCleanup(
     async () => {
       const payload = Buffer.from(JSON.stringify(body), "utf8");
-      await new Promise<void>((resolve, reject) => {
-        client.publish(topic, payload, { qos: 0 }, (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
+      await publishAndFlush(client, topic, payload);
     },
     () => endClient(client),
   );
@@ -154,12 +171,7 @@ export async function publishMqttRaw(
   const client = await connectPublisher(brokerUrl, opts);
   await runWithCleanup(
     async () => {
-      await new Promise<void>((resolve, reject) => {
-        client.publish(topic, payload, { qos: 0 }, (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
+      await publishAndFlush(client, topic, payload);
     },
     () => endClient(client),
   );
@@ -189,10 +201,28 @@ function connectPublisher(
   });
 }
 
-function endClient(client: mqtt.MqttClient): Promise<void> {
-  return new Promise((resolve) => {
-    client.end(true, {}, () => resolve());
-    setTimeout(resolve, 1_000);
+function publishAndFlush(
+  client: mqtt.MqttClient,
+  topic: string,
+  payload: Buffer | string,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    client.publish(topic, payload, { qos: 0 }, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
+async function endClient(client: mqtt.MqttClient): Promise<void> {
+  // Let the event loop flush the QoS 0 write before tearing down the socket.
+  await delay(50);
+  await new Promise<void>((resolve) => {
+    client.end(false, {}, () => resolve());
+    setTimeout(() => {
+      client.end(true);
+      resolve();
+    }, 2_000);
   });
 }
 
@@ -228,23 +258,31 @@ export function mqttAllowAuditId(topic: string): string {
 
 const WITNESS_VALUES = [60, 70, 80, 90, 100] as const;
 
-/** Publishes the known heart_rate witness series over MQTT. */
+/** Publishes the known heart_rate witness series over MQTT (one connection). */
 export async function publishMqttWitnessSeries(
   brokerUrl: string,
   opts: { username: string; password: string; topic?: string },
 ): Promise<void> {
   const topic = opts.topic ?? HARNESS_MQTT_TOPIC;
-  for (let i = 0; i < WITNESS_VALUES.length; i += 1) {
-    const value = WITNESS_VALUES[i];
-    if (value === undefined) throw new Error("witness series exhausted");
-    await publishMqttJson(
-      brokerUrl,
-      topic,
-      {
-        occurred_at: `2026-01-01T00:00:0${String(i)}.000Z`,
-        value,
-      },
-      { username: opts.username, password: opts.password },
-    );
-  }
+  const client = await connectPublisher(brokerUrl, opts);
+  await runWithCleanup(
+    async () => {
+      for (let i = 0; i < WITNESS_VALUES.length; i += 1) {
+        const value = WITNESS_VALUES[i];
+        if (value === undefined) throw new Error("witness series exhausted");
+        await publishAndFlush(
+          client,
+          topic,
+          Buffer.from(
+            JSON.stringify({
+              occurred_at: `2026-01-01T00:00:0${String(i)}.000Z`,
+              value,
+            }),
+            "utf8",
+          ),
+        );
+      }
+    },
+    () => endClient(client),
+  );
 }

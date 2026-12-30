@@ -88,7 +88,7 @@ Fixture vaults under `harness/fixtures/vaults/` are test doubles only — never 
 ## Tranche 2 — MQTT ingest bridge
 
 - Optional `--mqtt-config` on `serve`: client-only (no embedded broker). Credentials required; `mqtts://` mandatory when the broker host is not loopback.
-- Subscriptions: exact topics (no `+`/`#`), domain `health` only, metric grammar = CSV, sensitivity, source. Payload `{occurred_at,value}` ≤ 4 KiB; same UTC/`insertRecord` path as `/ingest`.
+- Subscriptions: exact topics (no `+`/`#`), domain `health` only, metric names via `METRIC_NAME_RE` (same as CSV / policy / `/ingest`), sensitivity, source. Payload `{occurred_at,value}` ≤ 4 KiB; same UTC/`insertRecord` path as `/ingest`.
 - Invalid / undeclared topics: not stored; audited as `mqtt:reject:<reason>:<topic>` with an in-memory rate limit; broker outages use bounded backoff and never take down `serve`.
 - Late-point counter is out of scope for this slice. Keep week-freeze invariants from the policy PR when present: late points on a frozen week are stored but never published.
 
