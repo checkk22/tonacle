@@ -26,6 +26,7 @@ import {
   titleToScenarioId,
   validateMutationMatrix,
 } from "./mutation-matrix.mjs";
+import { parseJsonNoDuplicateKeys } from "./parse-json-strict.mjs";
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const SHARD_KEYS = Object.freeze([
@@ -61,7 +62,12 @@ function parseArgs(argv) {
     console.error("missing --dir");
     process.exit(2);
   }
-  const expectedSha = sha ?? process.env.GITHUB_SHA ?? "";
+  const envSha = process.env.GITHUB_SHA ?? "";
+  if (sha !== null && envSha !== "" && sha !== envSha) {
+    console.error(`--sha ${sha} differs from GITHUB_SHA ${envSha}`);
+    process.exit(2);
+  }
+  const expectedSha = sha ?? envSha;
   if (!SHA_RE.test(expectedSha)) {
     console.error(
       "missing or invalid commit sha (pass --sha or set GITHUB_SHA to 40 lowercase hex chars)",
@@ -221,7 +227,7 @@ function ingestShardFile({
   const label = path.basename(filePath);
   let payload;
   try {
-    payload = JSON.parse(readFileSync(filePath, "utf8"));
+    payload = parseJsonNoDuplicateKeys(readFileSync(filePath, "utf8"));
   } catch (err) {
     errors.push(`unreadable shard file ${filePath}: ${err}`);
     return;
