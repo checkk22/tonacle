@@ -161,7 +161,13 @@ export async function assertServeRefusesToStart(opts: {
   } catch {
     return;
   }
-  throw new Error("serve started but should have been refused");
+  // MQTT mutants (e.g. F18) match on "mqtt-config should have been refused";
+  // container-bind mutants (I1) match the shorter phrase.
+  throw new Error(
+    opts.mqttConfigFile !== undefined
+      ? "serve started but mqtt-config should have been refused"
+      : "serve started but should have been refused",
+  );
 }
 
 function errorMessage(error: unknown): string {
