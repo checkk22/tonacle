@@ -9,11 +9,13 @@
 - Zip only `export.xml` or `apple_health_export/export.xml` (single match, entry cap)
 - Cap is on **retained** mapped records (1e6); ignored tags do not consume the cap
 - Cumulative metrics (`steps`, `sleep_minutes`, `active_energy`) stored as one noon-UTC point per closed local day; sleep uses the wake day
-- Source dedupe: Watch, else Phone, else most samples that day; memory is groups `(metric, local day, source)`, never a record list
+- Source dedupe: Apple Watch, else non-phone wearable (most samples), else iPhone (`watch` | `other_wearable` | `phone`; device model first); memory is groups `(metric, local day, source)`, never a record list
 - Two streaming passes; reimport is idempotent; a richer unfrozen day may `replace`; a frozen week conflicts and rolls back
+- Sax value conflicts surface as `conflicting value` + audit deny (try/catch around `saxParser.write`), no stack dump
+- Internal DTD: ELEMENT/ATTLIST + comments only; `<?pi?>` refused
 - Report includes `deduped`, `replaced`, `partial_day_excluded`
-- Scenario E1: DTD iOS + HR week aggregate; E2: overlapping Watch/iPhone steps (avg 5000), midnight sleep (avg 480), partial ExportDate day
-- Unit test: 1M retained rows under a fixed RSS budget (<512 MiB peak delta)
+- Scenario E1: DTD iOS + HR week aggregate; E2: Watch/iPhone + Garmin/iPhone + Watch/Garmin (steps avg 5200), sleep avg 480
+- Unit test: 1M retained rows under a fixed RSS budget (<512 MiB peak delta); 50k conflict deny
 
 ## Not this feature
 

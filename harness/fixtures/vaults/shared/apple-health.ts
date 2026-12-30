@@ -147,14 +147,23 @@ function isAllowedDtd(text: string): boolean {
   return true;
 }
 
-function classify(sourceName: string, device: string): "watch" | "phone" | "other" {
-  const blob = `${sourceName} ${device}`.toLowerCase();
-  if (blob.includes("watch")) return "watch";
-  if (blob.includes("iphone") || blob.includes("ipod")) return "phone";
-  return "other";
+type SourceKind = "watch" | "other_wearable" | "phone";
+
+function classify(sourceName: string, device: string): SourceKind {
+  if (device.length > 0) {
+    const d = device.toLowerCase();
+    if (d.includes("watch")) return "watch";
+    if (d.includes("iphone") || d.includes("ipod")) return "phone";
+  }
+  const n = sourceName.toLowerCase();
+  if (n.includes("watch")) return "watch";
+  if (n.includes("iphone") || n.includes("ipod")) return "phone";
+  return "other_wearable";
 }
 
-const TIER = { watch: 0, phone: 1, other: 2 } as const;
+/** Product order: Watch → other_wearable → phone. Mutant demotes wearables under phone. */
+const TIER_OK: Record<SourceKind, number> = { watch: 0, other_wearable: 1, phone: 2 };
+const TIER_DEMOTE: Record<SourceKind, number> = { watch: 0, phone: 1, other_wearable: 2 };
 
 type Sample = {
   metric: string;
@@ -166,18 +175,19 @@ type Sample = {
   device: string;
 };
 
-function pickWinner(group: Sample[]): string {
+function pickWinner(group: Sample[], demoteWearables: boolean): string {
   const byName = new Map<string, Sample[]>();
   for (const s of group) {
     const list = byName.get(s.sourceName);
     if (list) list.push(s);
     else byName.set(s.sourceName, [s]);
   }
+  const tierOf = demoteWearables ? TIER_DEMOTE : TIER_OK;
   let best = "";
   let bestTier = 99;
   let bestCount = -1;
   for (const [name, list] of [...byName.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
-    const tier = TIER[classify(name, list[0]?.device ?? "")];
+    const tier = tierOf[classify(name, list[0]?.device ?? "")];
     if (tier < bestTier || (tier === bestTier && list.length > bestCount)) {
       bestTier = tier;
       bestCount = list.length;
@@ -191,7 +201,11 @@ export function importAppleHealth(
   vp: VaultPaths,
   source: string,
   file: string,
-  mutations: { skipPersistAppleHealth?: boolean; skipAppleHealthDedupe?: boolean } = {},
+  mutations: {
+    skipPersistAppleHealth?: boolean;
+    skipAppleHealthDedupe?: boolean;
+    rankWearablesBelowPhone?: boolean;
+  } = {},
 ): {
   read: number;
   imported: number;
@@ -346,7 +360,7 @@ export function importAppleHealth(
     if (mutations.skipAppleHealthDedupe) {
       kept = group;
     } else {
-      const winner = pickWinner(group);
+      const winner = pickWinner(group, mutations.rankWearablesBelowPhone === true);
       kept = [];
       for (const s of group) {
         if (s.sourceName === winner) kept.push(s);

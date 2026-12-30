@@ -7,11 +7,16 @@
  * source. Point metrics keep every sample from the winning source that day
  * (second streaming pass).
  *
- * Source preference (deterministic):
- *   1. Watch (sourceName/device matches watch)
- *   2. else Phone (iPhone / iPod)
- *   3. else the sourceName with the most samples that day
- *   Ties at the same tier: lexicographically smallest sourceName.
+ * Source preference per (metric, local day), deterministic:
+ *   1. Apple Watch (`watch`)
+ *   2. Any non-phone source (`other_wearable`: Garmin, Oura, Whoop, …) —
+ *      the one with the most samples that day
+ *   3. iPhone / iPod (`phone`) last
+ *   Ties at the same tier: lexicographically smallest sourceName (stable,
+ *   independent of XML record order).
+ *
+ * Classification prefers the `device` attribute (model Watch / iPhone) when
+ * present; otherwise the sourceName.
  *
  * Closed days only: localDay < cutoff, where cutoff is ExportDate's local day
  * or, if missing, the max localDay among samples (that day stays partial).
@@ -19,7 +24,7 @@
 import { dailyOccurredAt } from "./apple-health-dates.js";
 import type { AppleHealthRow } from "./apple-health-parse.js";
 
-export type SourceKind = "watch" | "phone" | "other";
+export type SourceKind = "watch" | "other_wearable" | "phone";
 
 export type DailyDerivedPoint = {
   readonly metric: string;
@@ -39,14 +44,27 @@ type SourceAgg = {
   localDay: string;
 };
 
+/**
+ * Closed union: Apple Watch first, then any non-phone wearable/app, phone last.
+ * Prefer `device` (HealthKit model) when non-empty; else `sourceName`.
+ */
 export function classifySource(sourceName: string, device: string): SourceKind {
-  const blob = `${sourceName} ${device}`.toLowerCase();
-  if (blob.includes("watch")) return "watch";
-  if (blob.includes("iphone") || blob.includes("ipod")) return "phone";
-  return "other";
+  if (device.length > 0) {
+    const d = device.toLowerCase();
+    if (d.includes("watch")) return "watch";
+    if (d.includes("iphone") || d.includes("ipod")) return "phone";
+  }
+  const n = sourceName.toLowerCase();
+  if (n.includes("watch")) return "watch";
+  if (n.includes("iphone") || n.includes("ipod")) return "phone";
+  return "other_wearable";
 }
 
-const TIER: Record<SourceKind, number> = { watch: 0, phone: 1, other: 2 };
+const TIER: Record<SourceKind, number> = {
+  watch: 0,
+  other_wearable: 1,
+  phone: 2,
+};
 
 function groupKey(metric: string, localDay: string, sourceName: string): string {
   return `${metric}\0${localDay}\0${sourceName}`;
@@ -60,6 +78,7 @@ function pickWinningSource(groups: readonly SourceAgg[]): string {
   let bestName = "";
   let bestTier = 99;
   let bestCount = -1;
+  // Lexicographic scan so equal (tier, count) ties are name-stable.
   const sorted = [...groups].sort((a, b) => (a.sourceName < b.sourceName ? -1 : 1));
   for (const g of sorted) {
     const tier = TIER[classifySource(g.sourceName, g.device)];
@@ -183,7 +202,13 @@ export class AppleHealthDailyRollup {
       });
     }
     points.sort((a, b) =>
-      a.occurred_at < b.occurred_at ? -1 : a.occurred_at > b.occurred_at ? 1 : a.metric < b.metric ? -1 : 1,
+      a.occurred_at < b.occurred_at
+        ? -1
+        : a.occurred_at > b.occurred_at
+          ? 1
+          : a.metric < b.metric
+            ? -1
+            : 1,
     );
     return points;
   }

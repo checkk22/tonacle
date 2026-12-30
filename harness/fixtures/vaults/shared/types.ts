@@ -32,8 +32,10 @@ export type VaultMutations = {
   skipWeekFreeze?: boolean;
   /** Report Apple Health import success without persisting (targets E). */
   skipPersistAppleHealth?: boolean;
-  /** Sum every source instead of Watch→Phone→most-records (targets E2). */
+  /** Sum every source instead of Watch→other_wearable→Phone (targets E2). */
   skipAppleHealthDedupe?: boolean;
+  /** Rank Garmin/Oura/Whoop below iPhone (targets E2). */
+  rankWearablesBelowPhone?: boolean;
 };
 
 export type StoredEvent = IngestEvent & { id: string };

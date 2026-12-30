@@ -226,6 +226,7 @@ function cmdAdmin(argv: string[], mutations: VaultMutations): void {
     const result = importAppleHealth(vp, source, file, {
       skipPersistAppleHealth: vp.mutations.skipPersistAppleHealth === true,
       skipAppleHealthDedupe: vp.mutations.skipAppleHealthDedupe === true,
+      rankWearablesBelowPhone: vp.mutations.rankWearablesBelowPhone === true,
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
