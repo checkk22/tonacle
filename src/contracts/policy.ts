@@ -4,6 +4,7 @@ import {
   type AggregateGranularity,
   type AggregatePayload,
   DEFAULT_MIN_BUCKET_SIZE,
+  MAX_WEEK_BUCKETS,
 } from "./aggregate.js";
 import { CLOSED_DOMAINS, type Domain } from "./domain.js";
 import { MAX_ALLOWED_METRICS, METRIC_NAME_RE } from "./metric-name.js";
@@ -16,7 +17,13 @@ import {
   type RecordKind,
 } from "./records.js";
 import { SENSITIVITY_LEVELS, type Sensitivity } from "./sensitivity.js";
-import { iso8601ExpiresAt, isUtcMondayMidnight, normalizeInstant } from "./time.js";
+import {
+  iso8601ExpiresAt,
+  isUtcMondayMidnight,
+  normalizeInstant,
+  shiftUtcMondays,
+  utcMondayOfIsoWeekContaining,
+} from "./time.js";
 
 /**
  * Default absolute lower bound: Monday UTC midnight of the ISO week that
@@ -31,7 +38,13 @@ export type PolicyMode = (typeof POLICY_MODES)[number];
 /** Non-empty list enforced at the type level. */
 export type NonEmpty<T> = readonly [T, ...T[]];
 
-export type McpPolicyGrammar<
+/** Sliding closed-week window — week granularity only (typed + validated). */
+export type SlidingWeeksWindow = {
+  readonly kind: "sliding_weeks";
+  readonly weeks: number;
+};
+
+type McpPolicyBase<
   K extends RecordKind = RecordKind,
   Mode extends PolicyMode = PolicyMode,
 > = {
@@ -52,11 +65,6 @@ export type McpPolicyGrammar<
   /** Required observation cap (B6 public-token proofs use `"public"`). */
   readonly max_sensitivity: Sensitivity;
   /**
-   * Aggregate time grain fixed at mint. `all` → one global bucket;
-   * `week` → closed ISO UTC weeks only. Never both on the same token.
-   */
-  readonly granularity: AggregateGranularity;
-  /**
    * Non-empty allowlist of metric names (strict grammar). Any other metric
    * yields the opaque denial; `tools/list` never enumerates DB metrics.
    */
@@ -67,7 +75,42 @@ export type McpPolicyGrammar<
    * Must be Monday 00:00:00.000 UTC so week-mode tokens cannot peel mid-week.
    */
   readonly not_before: string;
+  /**
+   * Optional absolute exclusive upper bound (`ts < not_after`). Must be Monday
+   * 00:00:00.000 UTC and strictly after `not_before`, so a bound aligns with a
+   * closed ISO week end and cannot peel mid-week.
+   */
+  readonly not_after?: string;
 };
+
+/**
+ * Absolute (non-sliding) policy. `window` is forbidden so a sliding window
+ * cannot be smuggled onto `granularity: "all"`.
+ */
+export type AbsoluteMcpPolicyGrammar<
+  K extends RecordKind = RecordKind,
+  Mode extends PolicyMode = PolicyMode,
+> = McpPolicyBase<K, Mode> & {
+  readonly granularity: AggregateGranularity;
+  readonly window?: never;
+};
+
+/**
+ * Sliding closed-week window. Typed as week-only: `granularity: "all"` is a
+ * type error (two `all` reads a week apart would recover each week by difference).
+ */
+export type SlidingWeekMcpPolicyGrammar<
+  K extends RecordKind = RecordKind,
+  Mode extends PolicyMode = PolicyMode,
+> = McpPolicyBase<K, Mode> & {
+  readonly granularity: "week";
+  readonly window: SlidingWeeksWindow;
+};
+
+export type McpPolicyGrammar<
+  K extends RecordKind = RecordKind,
+  Mode extends PolicyMode = PolicyMode,
+> = AbsoluteMcpPolicyGrammar<K, Mode> | SlidingWeekMcpPolicyGrammar<K, Mode>;
 
 export type AggregateOnlyResult = AggregatePayload;
 export type AggregateOnlyPolicy = McpPolicyGrammar<RecordKind, "aggregate_only">;
@@ -81,80 +124,164 @@ const MetricNameSchema = z
   .string()
   .regex(METRIC_NAME_RE, { message: "invalid metric name" });
 
-/** Canonical Monday 00:00:00.000 UTC; rejects sliding-window fields via `.strict()`. */
-const NotBeforeSchema = z.string().transform((value, ctx) => {
-  const canonical = normalizeInstant(value);
-  if (canonical === undefined) {
-    ctx.addIssue({
-      code: "custom",
-      message: "not_before must be ISO-8601 with timezone",
-    });
-    return z.NEVER;
-  }
-  if (!isUtcMondayMidnight(canonical)) {
-    ctx.addIssue({
-      code: "custom",
-      message: "not_before must be Monday 00:00:00.000 UTC",
-    });
-    return z.NEVER;
-  }
-  return canonical;
-});
-
-export const McpPolicySchema = z
-  .object({
-    domains: z.array(DomainSchema).nonempty(),
-    kinds: z.array(KindSchema).nonempty(),
-    allowed_fields: z.array(z.string()).nonempty(),
-    mode: ModeSchema,
-    min_bucket_size: z
-      .number()
-      .int()
-      .min(DEFAULT_MIN_BUCKET_SIZE, {
-        message: `min_bucket_size must be >= ${DEFAULT_MIN_BUCKET_SIZE}`,
-      }),
-    expires_at: iso8601ExpiresAt,
-    max_sensitivity: z.enum(SENSITIVITY_LEVELS),
-    granularity: z.enum(AGGREGATE_GRANULARITIES),
-    allowed_metrics: z
-      .array(MetricNameSchema)
-      .nonempty()
-      .max(MAX_ALLOWED_METRICS, {
-        message: `allowed_metrics must have at most ${MAX_ALLOWED_METRICS} entries`,
-      }),
-    not_before: NotBeforeSchema,
-  })
-  .strict()
-  .superRefine((policy, ctx) => {
-    for (const field of policy.allowed_fields) {
-      if (!isMetricExposableFieldPath(field)) {
-        ctx.addIssue({
-          code: "custom",
-          message: `unknown or non-exposable allowed_fields path: ${field}`,
-          path: ["allowed_fields"],
-        });
-      }
-    }
-    if (
-      policy.mode === "aggregate_only" &&
-      !policy.allowed_fields.includes("value")
-    ) {
+/** Canonical Monday 00:00:00.000 UTC; rejects non-Monday bounds. */
+const UtcMondayMidnightSchema = (field: "not_before" | "not_after") =>
+  z.string().transform((value, ctx) => {
+    const canonical = normalizeInstant(value);
+    if (canonical === undefined) {
       ctx.addIssue({
         code: "custom",
-        message: 'aggregate_only requires "value" in allowed_fields',
+        message: `${field} must be ISO-8601 with timezone`,
+      });
+      return z.NEVER;
+    }
+    if (!isUtcMondayMidnight(canonical)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${field} must be Monday 00:00:00.000 UTC`,
+      });
+      return z.NEVER;
+    }
+    return canonical;
+  });
+
+const NotBeforeSchema = UtcMondayMidnightSchema("not_before");
+const NotAfterSchema = UtcMondayMidnightSchema("not_after");
+
+const SlidingWeeksWindowSchema = z
+  .object({
+    kind: z.literal("sliding_weeks"),
+    weeks: z
+      .number()
+      .int()
+      .min(1, { message: "sliding_weeks must be >= 1" })
+      .max(MAX_WEEK_BUCKETS, {
+        message: `sliding_weeks must be <= ${MAX_WEEK_BUCKETS}`,
+      }),
+  })
+  .strict();
+
+const policyFields = {
+  domains: z.array(DomainSchema).nonempty(),
+  kinds: z.array(KindSchema).nonempty(),
+  allowed_fields: z.array(z.string()).nonempty(),
+  mode: ModeSchema,
+  min_bucket_size: z
+    .number()
+    .int()
+    .min(DEFAULT_MIN_BUCKET_SIZE, {
+      message: `min_bucket_size must be >= ${DEFAULT_MIN_BUCKET_SIZE}`,
+    }),
+  expires_at: iso8601ExpiresAt,
+  max_sensitivity: z.enum(SENSITIVITY_LEVELS),
+  allowed_metrics: z
+    .array(MetricNameSchema)
+    .nonempty()
+    .max(MAX_ALLOWED_METRICS, {
+      message: `allowed_metrics must have at most ${MAX_ALLOWED_METRICS} entries`,
+    }),
+  not_before: NotBeforeSchema,
+  not_after: NotAfterSchema.optional(),
+} as const;
+
+function refineCommon(
+  policy: {
+    allowed_fields: readonly string[];
+    mode: PolicyMode;
+    allowed_metrics: readonly string[];
+    not_before: string;
+    not_after?: string | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  for (const field of policy.allowed_fields) {
+    if (!isMetricExposableFieldPath(field)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `unknown or non-exposable allowed_fields path: ${field}`,
         path: ["allowed_fields"],
       });
     }
-    if (new Set(policy.allowed_metrics).size !== policy.allowed_metrics.length) {
-      ctx.addIssue({
-        code: "custom",
-        message: "allowed_metrics must be unique",
-        path: ["allowed_metrics"],
-      });
-    }
-  });
+  }
+  if (policy.mode === "aggregate_only" && !policy.allowed_fields.includes("value")) {
+    ctx.addIssue({
+      code: "custom",
+      message: 'aggregate_only requires "value" in allowed_fields',
+      path: ["allowed_fields"],
+    });
+  }
+  if (new Set(policy.allowed_metrics).size !== policy.allowed_metrics.length) {
+    ctx.addIssue({
+      code: "custom",
+      message: "allowed_metrics must be unique",
+      path: ["allowed_metrics"],
+    });
+  }
+  if (policy.not_after !== undefined && !(policy.not_after > policy.not_before)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "not_after must be strictly after not_before",
+      path: ["not_after"],
+    });
+  }
+}
+
+/** Absolute window: no `window` key (`.strict()` rejects sliding on `all`). */
+const AbsoluteMcpPolicySchema = z
+  .object({
+    ...policyFields,
+    granularity: z.enum(AGGREGATE_GRANULARITIES),
+  })
+  .strict()
+  .superRefine(refineCommon);
+
+/** Sliding weeks: week granularity only. */
+const SlidingWeekMcpPolicySchema = z
+  .object({
+    ...policyFields,
+    granularity: z.literal("week"),
+    window: SlidingWeeksWindowSchema,
+  })
+  .strict()
+  .superRefine(refineCommon);
+
+/**
+ * Discriminated by presence of `window`. A `window` on `granularity: "all"`
+ * matches neither branch (absolute is strict without window; sliding requires week).
+ */
+export const McpPolicySchema = z.union([
+  SlidingWeekMcpPolicySchema,
+  AbsoluteMcpPolicySchema,
+]);
 
 export type McpPolicyParsed = z.infer<typeof McpPolicySchema>;
+
+/**
+ * Visible half-open interval `[notBefore, notAfter)` for aggregate reads.
+ * Sliding windows cover closed weeks only, exclusive of `not_after` (or of the
+ * current ISO week Monday when `not_after` is omitted). `not_before` stays the
+ * absolute floor.
+ */
+export function policyVisibleBounds(
+  policy: {
+    readonly not_before: string;
+    readonly not_after?: string | undefined;
+    readonly window?: SlidingWeeksWindow | undefined;
+  },
+  now: Date,
+): { readonly notBefore: string; readonly notAfter?: string } {
+  if (policy.window === undefined) {
+    if (policy.not_after === undefined) {
+      return { notBefore: policy.not_before };
+    }
+    return { notBefore: policy.not_before, notAfter: policy.not_after };
+  }
+  const upper = policy.not_after ?? utcMondayOfIsoWeekContaining(now);
+  const slidingLower = shiftUtcMondays(upper, -policy.window.weeks);
+  const notBefore =
+    slidingLower > policy.not_before ? slidingLower : policy.not_before;
+  return { notBefore, notAfter: upper };
+}
 
 export function metricAllowedFields<
   const P extends readonly MetricExposableFieldPath[],

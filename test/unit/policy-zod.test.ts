@@ -76,6 +76,61 @@ describe("McpPolicySchema strict + harness alignment", () => {
     }
   });
 
+  it("accepts optional Monday not_after strictly after not_before", () => {
+    expect(
+      McpPolicySchema.safeParse({
+        ...base,
+        not_before: "2024-11-04T00:00:00Z",
+        not_after: "2024-11-11T00:00:00Z",
+      }).success,
+    ).toBe(true);
+    expect(
+      McpPolicySchema.safeParse({
+        ...base,
+        not_before: "2024-11-04T00:00:00Z",
+        not_after: "2024-11-04T00:00:00Z",
+      }).success,
+    ).toBe(false);
+    expect(
+      McpPolicySchema.safeParse({
+        ...base,
+        not_before: "2024-11-04T00:00:00Z",
+        not_after: "2024-11-06T00:00:00Z",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts sliding_weeks only with week granularity", () => {
+    expect(
+      McpPolicySchema.safeParse({
+        ...base,
+        granularity: "week",
+        window: { kind: "sliding_weeks", weeks: 12 },
+      }).success,
+    ).toBe(true);
+    expect(
+      McpPolicySchema.safeParse({
+        ...base,
+        granularity: "all",
+        window: { kind: "sliding_weeks", weeks: 12 },
+      }).success,
+    ).toBe(false);
+    expect(
+      McpPolicySchema.safeParse({
+        ...base,
+        granularity: "week",
+        window: { kind: "sliding_weeks", weeks: 0 },
+      }).success,
+    ).toBe(false);
+    expect(
+      McpPolicySchema.safeParse({
+        ...base,
+        granularity: "week",
+        window: { kind: "sliding_weeks", weeks: 53 },
+      }).success,
+    ).toBe(false);
+  });
+
   it("rejects unknown keys inside metric fields (raw_notes is allowed optional ingest)", () => {
     expect(
       MetricFieldsSchema.safeParse({

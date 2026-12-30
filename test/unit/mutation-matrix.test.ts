@@ -44,6 +44,12 @@ describe("mutation matrix (typed declarative table)", () => {
       "F9",
       "F10",
       "F11",
+      "G1",
+      "G2",
+      "G3",
+      "G4",
+      "G5",
+      "G6",
     ];
     expect([...SCENARIO_IDS]).toEqual([...typed]);
   });

@@ -102,7 +102,7 @@ export {
   installAuditInsertAbort,
   mutateAuditViaFile,
 } from "./audit.js";
-export { mintMcpToken, revokeToken, runTonacle } from "./cli.js";
+export { mintMcpToken, revokeToken, rotateToken, runTonacle } from "./cli.js";
 export { dbPath, readDbBytes } from "./disk.js";
 
 // Fixtures and contract constants

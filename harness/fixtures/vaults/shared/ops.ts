@@ -102,34 +102,153 @@ export function loadVault(
   return vp;
 }
 
-export function mintMcp(vp: VaultPaths, policy: McpTokenPolicy): McpTokenRecord {
-  // McpPolicySchema requires at least one domain, metrics, and not_before.
-  if (policy.domains.length === 0) throw new Error("invalid policy: empty domains");
-  if (policy.allowed_metrics.length === 0) throw new Error("invalid policy: empty allowed_metrics");
-  if (!policy.not_before) throw new Error("invalid policy: missing not_before");
-  const notBefore = normalizeInstant(policy.not_before);
+function mondayHint(iso: string): string {
+  const d = new Date(iso);
+  const utcMidnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const day = new Date(utcMidnight).getUTCDay();
+  const addDays = day === 1 ? 7 : day === 0 ? 1 : 8 - day;
+  return new Date(utcMidnight + addDays * 86_400_000).toISOString();
+}
+
+function parseMondayBound(
+  raw: string | undefined,
+  field: "not_before" | "not_after",
+): string | undefined {
+  if (raw === undefined) return undefined;
+  const canonical = normalizeInstant(raw);
   if (
-    notBefore === undefined ||
-    !/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(notBefore) ||
-    new Date(notBefore).getUTCDay() !== 1
+    canonical === undefined ||
+    !/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(canonical) ||
+    new Date(canonical).getUTCDay() !== 1
   ) {
-    if (notBefore !== undefined) {
-      const d = new Date(notBefore);
-      const utcMidnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-      const day = new Date(utcMidnight).getUTCDay();
-      const addDays = day === 1 ? 7 : day === 0 ? 1 : 8 - day;
-      const hint = new Date(utcMidnight + addDays * 86_400_000).toISOString();
+    if (canonical !== undefined) {
       throw new Error(
-        `invalid MCP policy: not_before must be Monday 00:00:00.000 UTC; use ${hint}`,
+        `invalid MCP policy: ${field} must be Monday 00:00:00.000 UTC; use ${mondayHint(canonical)}`,
       );
     }
     throw new Error("invalid MCP policy");
   }
+  return canonical;
+}
+
+function utcMondayOfNow(): string {
+  const midnight = new Date();
+  midnight.setUTCHours(0, 0, 0, 0);
+  const day = midnight.getUTCDay();
+  midnight.setUTCDate(midnight.getUTCDate() - (day === 0 ? 6 : day - 1));
+  return midnight.toISOString();
+}
+
+function shiftMondays(mondayIso: string, weeks: number): string {
+  const d = new Date(mondayIso);
+  d.setUTCDate(d.getUTCDate() + weeks * 7);
+  return d.toISOString();
+}
+
+function visibleBounds(
+  policy: McpTokenPolicy,
+  opts: { ignoreNotAfter?: boolean } = {},
+): { notBefore: string; notAfter?: string } {
+  const notBeforeAbs = normalizeInstant(policy.not_before) ?? policy.not_before;
+  const notAfterAbs =
+    opts.ignoreNotAfter || policy.not_after === undefined
+      ? undefined
+      : (normalizeInstant(policy.not_after) ?? policy.not_after);
+  if (policy.window === undefined || policy.granularity !== "week") {
+    if (notAfterAbs === undefined) return { notBefore: notBeforeAbs };
+    return { notBefore: notBeforeAbs, notAfter: notAfterAbs };
+  }
+  const upper = notAfterAbs ?? utcMondayOfNow();
+  const slidingLower = shiftMondays(upper, -policy.window.weeks);
+  return {
+    notBefore: slidingLower > notBeforeAbs ? slidingLower : notBeforeAbs,
+    notAfter: upper,
+  };
+}
+
+export function mintMcp(
+  vp: VaultPaths,
+  policy: McpTokenPolicy,
+  mutations: { acceptSlidingOnAll?: boolean; ignoreNotAfter?: boolean } = {},
+): McpTokenRecord {
+  // McpPolicySchema requires at least one domain, metrics, and not_before.
+  if (policy.domains.length === 0) throw new Error("invalid policy: empty domains");
+  if (policy.allowed_metrics.length === 0) throw new Error("invalid policy: empty allowed_metrics");
+  if (!policy.not_before) throw new Error("invalid policy: missing not_before");
+  const notBefore = parseMondayBound(policy.not_before, "not_before");
+  if (notBefore === undefined) throw new Error("invalid MCP policy");
+  let notAfter: string | undefined;
+  if (policy.not_after !== undefined) {
+    notAfter = parseMondayBound(policy.not_after, "not_after");
+    if (notAfter === undefined || !(notAfter > notBefore)) {
+      throw new Error("invalid MCP policy");
+    }
+  }
+  const window = (policy as { window?: { kind?: string; weeks?: number } }).window;
+  if (window !== undefined) {
+    if (
+      window.kind !== "sliding_weeks" ||
+      typeof window.weeks !== "number" ||
+      !Number.isInteger(window.weeks) ||
+      window.weeks < 1 ||
+      window.weeks > 52
+    ) {
+      throw new Error("invalid MCP policy");
+    }
+    if (policy.granularity !== "week" && !mutations.acceptSlidingOnAll) {
+      throw new Error("invalid MCP policy");
+    }
+  }
+  const stored: McpTokenPolicy = {
+    ...policy,
+    not_before: notBefore,
+    ...(notAfter !== undefined ? { not_after: notAfter } : {}),
+  };
   const { token, token_id } = newToken("mcp");
-  const rec: McpTokenRecord = { kind: "mcp", token, token_id, policy, revoked: false };
+  const rec: McpTokenRecord = { kind: "mcp", token, token_id, policy: stored, revoked: false };
   const meta = readMeta(vp);
   meta.tokens.push(rec);
   writeMeta(vp, meta);
+  return rec;
+}
+
+export function rotateMcp(
+  vp: VaultPaths,
+  tokenId: string,
+  policy: McpTokenPolicy,
+  mutations: { revokeOutsideTxn?: boolean } = {},
+): McpTokenRecord {
+  const meta = readMeta(vp);
+  const existing = meta.tokens.find((t) => t.token_id === tokenId);
+  if (!existing || existing.kind !== "mcp") throw new Error("unknown token id");
+  if (existing.revoked) throw new Error("token is revoked");
+  if (!(Date.now() < Date.parse(existing.policy.expires_at))) {
+    throw new Error("token is expired");
+  }
+  // Validate policy before any mutation (product parses first).
+  if (mutations.revokeOutsideTxn) {
+    // Mutant: revoke first (committed), then mint — a later failure orphans the old token.
+    existing.revoked = true;
+    writeMeta(vp, meta);
+    const rec = mintMcp(vp, policy);
+    appendAudit(
+      vp,
+      "allow",
+      `admin:rotate-token:${JSON.stringify({ from: tokenId, to: rec.token_id })}`,
+    );
+    return rec;
+  }
+  const rec = mintMcp(vp, policy);
+  const latest = readMeta(vp);
+  const old = latest.tokens.find((t) => t.token_id === tokenId);
+  if (!old || old.kind !== "mcp") throw new Error("unknown token id");
+  old.revoked = true;
+  writeMeta(vp, latest);
+  appendAudit(
+    vp,
+    "allow",
+    `admin:rotate-token:${JSON.stringify({ from: tokenId, to: rec.token_id })}`,
+  );
   return rec;
 }
 
@@ -357,21 +476,26 @@ export function aggregateHealth(
     const maxRank = SENSITIVITY_RANK[maxSens] ?? 0;
     events = events.filter((e) => (SENSITIVITY_RANK[e.sensitivity] ?? 99) <= maxRank);
   }
-  const notBefore = normalizeInstant(tok.policy.not_before) ?? tok.policy.not_before;
+  const bounds = visibleBounds(tok.policy, {
+    ignoreNotAfter: vp.mutations.ignoreNotAfter === true,
+  });
   events = events.filter((e) => {
     const instant = normalizeInstant(e.occurred_at);
-    return instant !== undefined && instant >= notBefore;
+    if (instant === undefined || instant < bounds.notBefore) return false;
+    if (bounds.notAfter !== undefined && !(instant < bounds.notAfter)) return false;
+    return true;
   });
 
   if (tok.policy.granularity === "week") {
-    const series = weekSeries(
+    const absBefore = normalizeInstant(tok.policy.not_before) ?? tok.policy.not_before;
+    let series = weekSeries(
       events,
       metric,
       tok.policy.min_bucket_size,
       {
         max_sensitivity: tok.policy.max_sensitivity,
         min_bucket_size: tok.policy.min_bucket_size,
-        not_before: notBefore,
+        not_before: absBefore,
       },
       // Mutant still persists freezes (admin excluded_frozen) but never reads them.
       vp.mutations.skipWeekFreeze ? [] : store.frozenWeeks,
@@ -380,6 +504,9 @@ export function aggregateHealth(
         writeDomain(vp, "health", store);
       },
     );
+    if (tok.policy.window !== undefined) {
+      series = series.slice(-tok.policy.window.weeks);
+    }
     if (series.length === 0 || Object.keys(args).length !== 1) {
       appendAudit(vp, "deny", tok.token_id);
       return { allow: false, token_id: tok.token_id };

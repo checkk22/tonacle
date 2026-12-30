@@ -12,7 +12,7 @@ import type { AuditDecision } from "../contracts/audit.js";
 import { RESERVED_APPLE_HEALTH_SOURCE, isReservedAppleHealthSource } from "../contracts/apple-health-source.js";
 import { CLOSED_DOMAINS, DATA_FILES } from "../contracts/domain.js";
 import { CONTROL_DB_FILE } from "../contracts/keys.js";
-import { AggregatePayloadSchema } from "../contracts/policy.js";
+import { AggregatePayloadSchema, policyVisibleBounds } from "../contracts/policy.js";
 import type {
   AggregatePort,
   IngestPort,
@@ -78,7 +78,11 @@ import {
   noteIngestConflictHits,
 } from "./ingest-conflict-limit.js";
 import { keyProvider } from "./keys.js";
-import { createTokenService, isBoundToRequest } from "./tokens.js";
+import {
+  createTokenService,
+  isBoundToRequest,
+  rotateAuditTokenId,
+} from "./tokens.js";
 
 export const policyEvaluator: PolicyEvaluatorPort = {
   evaluate({ policy, domain, kind, fieldPaths, now }) {
@@ -500,30 +504,45 @@ export function openVault(
       const cap = SENSITIVITY_RANK[policy.max_sensitivity];
       const allowed = SENSITIVITY_LEVELS.filter((s) => SENSITIVITY_RANK[s] <= cap);
       const floor = Math.max(DEFAULT_MIN_BUCKET_SIZE, policy.min_bucket_size, min_bucket_size);
-      const notBefore = policy.not_before;
+      const now = new Date();
+      const { notBefore, notAfter } = policyVisibleBounds(policy, now);
       if (policy.granularity === "week") {
-        return weekSeries(
-          store.listMetricPoints(db, metric, allowed, notBefore),
+        const series = weekSeries(
+          store.listMetricPoints(db, metric, allowed, notBefore, notAfter),
           floor,
-          new Date(),
+          now,
           {
             metric,
             max_sensitivity: policy.max_sensitivity,
             min_bucket_size: policy.min_bucket_size,
-            not_before: notBefore,
+            // Freeze key stays on the absolute mint floor (not the sliding lower).
+            not_before: policy.not_before,
           },
           {
             getFrozenWeek: (key) => store.getFrozenWeek(db, key),
             freezeWeek: (row) => store.freezeWeek(db, row),
           },
         );
+        if (series === null) return null;
+        if (policy.window !== undefined) {
+          const capped = series.slice(-policy.window.weeks);
+          return capped.length > 0 ? capped : null;
+        }
+        return series;
       }
       if (policy.granularity !== "all") return null;
-      const visible = store.metricStats(db, metric, allowed, notBefore).count;
+      const visible = store.metricStats(db, metric, allowed, notBefore, notAfter).count;
       // Publish only full strides of the common grid (anti-differentiation).
       const published = publishedPointCount(visible, floor);
       if (!(published > 0)) return null;
-      const stats = store.metricStats(db, metric, allowed, notBefore, published);
+      const stats = store.metricStats(
+        db,
+        metric,
+        allowed,
+        notBefore,
+        notAfter,
+        published,
+      );
       const payload = AggregatePayloadSchema.safeParse({
         count: stats.count,
         avg: stats.avg,
@@ -532,6 +551,17 @@ export function openVault(
       return payload.success ? payload.data : null;
     },
   };
+
+  /** Atomic mint+revoke with one audit row linking both token ids. */
+  function rotateMcpToken(tokenId: string, policyInput: unknown) {
+    return tokens.rotateMcp(tokenId, policyInput, new Date(), (fromId, toId) => {
+      audit.appendNow({
+        decision: "allow",
+        token_id: rotateAuditTokenId(fromId, toId),
+        ts: new Date().toISOString(),
+      });
+    });
+  }
 
   /**
    * One DomainRecord per metric of the HTTP event. All metrics, the allow
@@ -876,6 +906,7 @@ export function openVault(
       return audit;
     },
     tokens,
+    rotateMcpToken,
     ingest,
     aggregate,
     ingestEvent,

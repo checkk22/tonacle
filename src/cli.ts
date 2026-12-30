@@ -20,7 +20,7 @@ import { DATA_DIR_NOT_FOUND } from "./storage/schema-check.js";
 import { openVault, type Vault } from "./vault/vault.js";
 
 const USAGE =
-  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit|import-csv|import-apple-health|reset-audit>";
+  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|rotate-token|revoke-token|verify-audit|import-csv|import-apple-health|reset-audit>";
 
 const str = { type: "string" } as const;
 const bool = { type: "boolean" } as const;
@@ -104,6 +104,8 @@ const admin: Record<string, AdminFn> = {
   "mint-mcp-token": (v, f) => v.tokens.mintMcp(readPolicy(need(f, "policy-file"))),
   "mint-ingest-token": (v, f) =>
     v.tokens.mintIngest(need(f, "domain"), need(f, "source"), f["expires-at"]),
+  "rotate-token": (v, f) =>
+    v.rotateMcpToken(need(f, "token-id"), readPolicy(need(f, "policy-file"))),
   "revoke-token": (v, f) => {
     v.tokens.revoke(need(f, "token-id"));
     return { ok: true };

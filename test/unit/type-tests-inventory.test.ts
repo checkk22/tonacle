@@ -18,6 +18,10 @@ const REQUIRED_PROOFS = [
     needles: ["kinds must be a non-empty tuple"],
   },
   {
+    file: "policy-sliding.ts",
+    needles: ["sliding_weeks is forbidden on absolute / all policies"],
+  },
+  {
     file: "allowed-fields.ts",
     needles: ["unknown field path", "raw_notes is ingest-only"],
   },
