@@ -20,6 +20,7 @@ import {
   MqttConfigSchema,
   MqttMetricPayloadSchema,
   parseMqttSubscriptionPayload,
+  createMqttReceptionClock,
   mqttAllowAuditId,
   mqttRateLimitedAuditId,
   mqttRejectAuditId,
@@ -301,6 +302,15 @@ describe("MqttMetricPayloadSchema", () => {
     expect(parseMqttSubscriptionPayload(stateSub, { value: "ajar-please" })).toEqual({
       kind: "unknown_state",
     });
+  });
+});
+
+describe("createMqttReceptionClock", () => {
+  it("assigns distinct ISO instants to same-millisecond bursts", () => {
+    const clock = createMqttReceptionClock();
+    const stamps = [clock(), clock(), clock(), clock(), clock()];
+    expect(new Set(stamps).size).toBe(5);
+    expect(stamps.every((s) => /^\d{4}-\d{2}-\d{2}T/.test(s))).toBe(true);
   });
 });
 

@@ -225,6 +225,82 @@ describe("429 Retry-After and MQTT block", () => {
   });
 });
 
+describe("MQTT reception clock", () => {
+  it("stores a same-millisecond burst as distinct import_keys", async () => {
+    const broker = new Aedes();
+    await broker.listen();
+    const server = createServer(broker.handle);
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("bind failed");
+    const url = `mqtt://127.0.0.1:${addr.port}`;
+    const stamps: string[] = [];
+    const bridge = startMqttBridge(
+      {
+        broker: { url, username: "u", password: "p" },
+        subscriptions: [metricSub],
+      },
+      {
+        ingestPoint: async (_sub, at, value) =>
+          vault.ingestMqttPoint(metricSub, at, value).then((status) => {
+            stamps.push(at);
+            return status;
+          }),
+        ingestState: async () => "imported",
+        audit: (decision, token_id) => {
+          vault.audit.appendNow({
+            decision,
+            token_id,
+            ts: new Date().toISOString(),
+          });
+        },
+      },
+    );
+    try {
+      await new Promise((r) => setTimeout(r, 400));
+      const pub = mqtt.connect(url, {
+        username: "u",
+        password: "p",
+        reconnectPeriod: 0,
+      });
+      await new Promise<void>((resolve, reject) => {
+        pub.once("connect", () => resolve());
+        pub.once("error", reject);
+      });
+      for (const value of [60, 70, 80, 90, 100]) {
+        await new Promise<void>((resolve, reject) => {
+          pub.publish(metricSub.topic, JSON.stringify({ value }), { qos: 0 }, (err) => {
+            if (err) reject(err);
+            else resolve();
+          });
+        });
+      }
+      await new Promise((r) => setTimeout(r, 400));
+      pub.end(true);
+      expect(stamps).toHaveLength(5);
+      expect(new Set(stamps).size).toBe(5);
+      expect(
+        vault.store.metricStats(
+          vault.store.handle("health"),
+          "heart_rate",
+          ["secret"],
+          "1969-12-29T00:00:00.000Z",
+        ).count,
+      ).toBe(5);
+    } finally {
+      await bridge.stop();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      await new Promise<void>((resolve) => {
+        broker.close(() => resolve());
+      });
+    }
+  });
+});
+
 describe("MQTT client is subscribe-only", () => {
   it("never publishes to the broker", async () => {
     const broker = new Aedes();

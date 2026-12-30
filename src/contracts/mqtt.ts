@@ -324,6 +324,20 @@ export function mqttReceptionOccurredAt(now = new Date()): string {
   return now.toISOString();
 }
 
+/**
+ * Per-series reception clock: `import_keys` uniqueness is millisecond ISO, so a
+ * burst in the same millisecond still gets distinct `occurred_at` values.
+ */
+export function createMqttReceptionClock(): () => string {
+  let lastMs = 0;
+  return () => {
+    let ms = Date.now();
+    if (ms <= lastMs) ms = lastMs + 1;
+    lastMs = ms;
+    return new Date(ms).toISOString();
+  };
+}
+
 /** Raised when MQTT import_keys sees a conflicting value/sensitivity. */
 export class MqttConflictError extends Error {
   readonly code = "conflict" as const;

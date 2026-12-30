@@ -288,6 +288,7 @@ export function startFixtureMqttBridge(
   mutations: VaultMutations = {},
 ): FixtureMqttBridge {
   const byTopic = new Map(config.subscriptions.map((s) => [s.topic, s]));
+  const lastReceptionMs = new Map<string, number>();
   const limiters = new Map<string, SubLimiter>();
   let stderrWindowMs = DEFAULT_WINDOW_MS;
   for (const sub of config.subscriptions) {
@@ -393,7 +394,11 @@ export function startFixtureMqttBridge(
       reject(vp, lim, sub, "conflict_blocked", stderr);
       return;
     }
-    const occurred_at = new Date().toISOString();
+    let ms = Date.now();
+    const prev = lastReceptionMs.get(sub.id) ?? 0;
+    if (ms <= prev) ms = prev + 1;
+    lastReceptionMs.set(sub.id, ms);
+    const occurred_at = new Date(ms).toISOString();
     const status =
       sub.kind === "metric" && metricValue !== undefined
         ? storeMetric(vp, sub, occurred_at, metricValue, mutations)

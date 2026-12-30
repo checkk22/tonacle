@@ -7,7 +7,7 @@ import {
   MQTT_DEFAULT_WINDOW_MS,
   MqttBlockedError,
   MqttConflictError,
-  mqttReceptionOccurredAt,
+  createMqttReceptionClock,
   parseMqttSubscriptionPayload,
   type MqttConfig,
   type MqttMetricSubscription,
@@ -81,7 +81,11 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
   if (!tls.ok) throw new Error(tls.message);
 
   const byTopic = new Map<string, MqttSubscription>();
-  for (const sub of config.subscriptions) byTopic.set(sub.topic, sub);
+  const clocks = new Map<string, () => string>();
+  for (const sub of config.subscriptions) {
+    byTopic.set(sub.topic, sub);
+    clocks.set(sub.id, createMqttReceptionClock());
+  }
 
   const limiters = new Map<string, SubLimiter>();
   let stderrWindowMs = MQTT_DEFAULT_WINDOW_MS;
@@ -187,7 +191,8 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
     }
     if (!tryAcceptQuota(sub)) return;
 
-    const occurred_at = mqttReceptionOccurredAt();
+    const clock = clocks.get(sub.id);
+    const occurred_at = clock === undefined ? new Date().toISOString() : clock();
     ingestChain = ingestChain
       .then(async () => {
         if (stopped) return;
