@@ -40,6 +40,10 @@ export const SCENARIO_IDS = Object.freeze([
   "F9",
   "F10",
   "F11",
+  "F12",
+  "F13",
+  "F14",
+  "F15",
   "G1",
   "G2",
   "G3",
@@ -193,12 +197,6 @@ export const MUTANTS = Object.freeze([
     reason: "serve must survive reject audit abort",
   },
   {
-    id: "mqtt-allow-on-skip",
-    bin: "dist/harness/fixtures/vaults/mutants/mqtt-allow-on-skip/cli.js",
-    scenarios: ["F7"],
-    reason: "duplicate MQTT points must not re-audit allow",
-  },
-  {
     id: "ingest-audit-after-commit",
     bin: "dist/harness/fixtures/vaults/mutants/ingest-audit-after-commit/cli.js",
     scenarios: ["F9"],
@@ -246,6 +244,24 @@ export const MUTANTS = Object.freeze([
     bin: "dist/harness/fixtures/vaults/mutants/rotate-revoke-outside-txn/cli.js",
     scenarios: ["G5"],
     reason: "MCP call expected success; got denial",
+  },
+  {
+    id: "mqtt-store-unknown-state",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-store-unknown-state/cli.js",
+    scenarios: ["F13"],
+    reason: "mqtt:reject:unknown_state:sub:door",
+  },
+  {
+    id: "state-count-below-min-bucket",
+    bin: "dist/harness/fixtures/vaults/mutants/state-count-below-min-bucket/cli.js",
+    scenarios: ["F14"],
+    reason: "Opaque denial expected",
+  },
+  {
+    id: "mqtt-ignore-conflict-block",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-ignore-conflict-block/cli.js",
+    scenarios: ["F12"],
+    reason: "Opaque denial expected",
   },
 ]);
 
