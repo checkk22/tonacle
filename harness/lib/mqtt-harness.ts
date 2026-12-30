@@ -1,0 +1,250 @@
+/**
+ * Black-box MQTT helpers for harness scenarios (aedes broker + mqtt.js client).
+ * Product modules are never imported.
+ */
+import { createServer, type Server } from "node:net";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { Aedes } from "aedes";
+import mqtt from "mqtt";
+import { runWithCleanup } from "./lifecycle.js";
+
+export const HARNESS_MQTT_REJECT_PREFIX = "mqtt:reject:";
+export const HARNESS_MQTT_ALLOW_PREFIX = "mqtt:allow:";
+export const HARNESS_MQTT_TOPIC = "tonacle/health/heart_rate";
+export const HARNESS_MQTT_SOURCE = "mqtt-harness";
+
+export type MqttBrokerHandle = {
+  port: number;
+  url: string;
+  stop: () => Promise<void>;
+  /** Stop accepting connections without ending the vault process. */
+  pause: () => Promise<void>;
+  /** Bind again on the same port after pause. */
+  resume: () => Promise<void>;
+  /** Resolves once at least one client has subscribed (vault bridge ready). */
+  waitForSubscriber: () => Promise<void>;
+};
+
+export type HarnessMqttConfig = {
+  broker: { url: string; username: string; password: string };
+  subscriptions: Array<{
+    topic: string;
+    domain: "health";
+    metric: string;
+    sensitivity: "secret";
+    source: string;
+  }>;
+};
+
+export function writeMqttConfigFile(
+  dir: string,
+  config: HarnessMqttConfig,
+  name = "mqtt.json",
+): string {
+  const file = path.join(dir, name);
+  writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  return file;
+}
+
+export function healthMqttConfig(brokerUrl: string): HarnessMqttConfig {
+  return {
+    broker: {
+      url: brokerUrl,
+      username: "tonacle",
+      password: "harness-mqtt-password",
+    },
+    subscriptions: [
+      {
+        topic: HARNESS_MQTT_TOPIC,
+        domain: "health",
+        metric: "heart_rate",
+        sensitivity: "secret",
+        source: HARNESS_MQTT_SOURCE,
+      },
+    ],
+  };
+}
+
+async function listenTcp(broker: Aedes, host: string, port: number): Promise<Server> {
+  const server = createServer(broker.handle);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  return server;
+}
+
+export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHandle> {
+  const broker = new Aedes();
+  await broker.listen();
+  let subscribers = 0;
+  broker.on("subscribe", () => {
+    subscribers += 1;
+  });
+  let server = await listenTcp(broker, host, 0);
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("mqtt broker bind failed");
+  }
+  const port = address.port;
+  const url = `mqtt://${host}:${port}`;
+
+  return {
+    port,
+    url,
+    waitForSubscriber: () =>
+      waitUntil(() => subscribers > 0, { timeoutMs: 15_000, label: "mqtt subscriber" }),
+    pause: async () => {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    },
+    resume: async () => {
+      server = await listenTcp(broker, host, port);
+    },
+    stop: async () => {
+      await new Promise<void>((resolve) => {
+        broker.close(() => resolve());
+      });
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    },
+  };
+}
+
+export async function withMqttBroker(
+  fn: (broker: MqttBrokerHandle) => Promise<void>,
+): Promise<void> {
+  const broker = await startMqttBroker();
+  await runWithCleanup(() => fn(broker), () => broker.stop());
+}
+
+export async function publishMqttJson(
+  brokerUrl: string,
+  topic: string,
+  body: unknown,
+  opts: { username: string; password: string },
+): Promise<void> {
+  const client = await connectPublisher(brokerUrl, opts);
+  await runWithCleanup(
+    async () => {
+      const payload = Buffer.from(JSON.stringify(body), "utf8");
+      await new Promise<void>((resolve, reject) => {
+        client.publish(topic, payload, { qos: 0 }, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    },
+    () => endClient(client),
+  );
+}
+
+export async function publishMqttRaw(
+  brokerUrl: string,
+  topic: string,
+  payload: Buffer | string,
+  opts: { username: string; password: string },
+): Promise<void> {
+  const client = await connectPublisher(brokerUrl, opts);
+  await runWithCleanup(
+    async () => {
+      await new Promise<void>((resolve, reject) => {
+        client.publish(topic, payload, { qos: 0 }, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    },
+    () => endClient(client),
+  );
+}
+
+function connectPublisher(
+  brokerUrl: string,
+  opts: { username: string; password: string },
+): Promise<mqtt.MqttClient> {
+  return new Promise((resolve, reject) => {
+    const client = mqtt.connect(brokerUrl, {
+      username: opts.username,
+      password: opts.password,
+      reconnectPeriod: 0,
+      connectTimeout: 5_000,
+    });
+    const onError = (err: Error) => {
+      client.removeAllListeners();
+      client.end(true);
+      reject(err);
+    };
+    client.once("error", onError);
+    client.once("connect", () => {
+      client.off("error", onError);
+      resolve(client);
+    });
+  });
+}
+
+function endClient(client: mqtt.MqttClient): Promise<void> {
+  return new Promise((resolve) => {
+    client.end(true, {}, () => resolve());
+    setTimeout(resolve, 1_000);
+  });
+}
+
+/** Wait until `probe` succeeds or timeout. */
+export async function waitUntil(
+  probe: () => Promise<boolean> | boolean,
+  opts: { timeoutMs?: number; intervalMs?: number; label?: string } = {},
+): Promise<void> {
+  const timeoutMs = opts.timeoutMs ?? 10_000;
+  const intervalMs = opts.intervalMs ?? 100;
+  const label = opts.label ?? "condition";
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await probe()) return;
+    await delay(intervalMs);
+  }
+  throw new Error(`waitUntil timed out: ${label}`);
+}
+
+export function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export function mqttRejectAuditId(reason: string, topic: string): string {
+  return `${HARNESS_MQTT_REJECT_PREFIX}${reason}:${topic}`;
+}
+
+export function mqttAllowAuditId(topic: string): string {
+  return `${HARNESS_MQTT_ALLOW_PREFIX}${topic}`;
+}
+
+const WITNESS_VALUES = [60, 70, 80, 90, 100] as const;
+
+/** Publishes the known heart_rate witness series over MQTT. */
+export async function publishMqttWitnessSeries(
+  brokerUrl: string,
+  opts: { username: string; password: string; topic?: string },
+): Promise<void> {
+  const topic = opts.topic ?? HARNESS_MQTT_TOPIC;
+  for (let i = 0; i < WITNESS_VALUES.length; i += 1) {
+    const value = WITNESS_VALUES[i];
+    if (value === undefined) throw new Error("witness series exhausted");
+    await publishMqttJson(
+      brokerUrl,
+      topic,
+      {
+        occurred_at: `2026-01-01T00:00:0${String(i)}.000Z`,
+        value,
+      },
+      { username: opts.username, password: opts.password },
+    );
+  }
+}

@@ -41,6 +41,7 @@ import {
 } from "../storage/schema-check.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { openAuditLog } from "./audit.js";
+import type { MqttSubscription } from "../contracts/mqtt.js";
 import {
   APPLE_HEALTH_AUDIT_TOKEN_ID,
   AppleHealthImportError,
@@ -353,6 +354,31 @@ export function openVault(
     return true;
   }
 
+  /**
+   * MQTT ingest: same storage path as /ingest (`insertRecord` + sensitivity floor).
+   * Caller audits allow/deny; this only persists the metric point.
+   */
+  async function ingestMqttPoint(
+    sub: MqttSubscription,
+    occurred_at: string,
+    value: number,
+  ): Promise<void> {
+    const sensitivity = applySensitivityFloor(sub.domain, "metric", sub.sensitivity);
+    const rec = DomainRecordSchema.parse({
+      kind: "metric",
+      id: randomUUID(),
+      sensitivity: sensitivity.value,
+      source: sub.source,
+      occurred_at,
+      fields: {
+        metric: sub.metric,
+        value,
+        ts: occurred_at,
+      },
+    });
+    await store.insertRecord(await store.open(sub.domain), rec);
+  }
+
   /** Local admin import. The audit row is durable before the batch commits. */
   function importCsv(opts: { domain: string; source: string; sensitivity: string; file: string }) {
     const log = (decision: AuditDecision) => {
@@ -454,6 +480,7 @@ export function openVault(
     ingest,
     aggregate,
     ingestEvent,
+    ingestMqttPoint,
     importCsv,
     importAppleHealth,
     close() {

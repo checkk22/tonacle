@@ -54,6 +54,27 @@ export {
   withWorkspace,
 } from "./lifecycle.js";
 
+// MQTT ingest bridge (scenario E)
+export {
+  delay,
+  healthMqttConfig,
+  HARNESS_MQTT_ALLOW_PREFIX,
+  HARNESS_MQTT_REJECT_PREFIX,
+  HARNESS_MQTT_SOURCE,
+  HARNESS_MQTT_TOPIC,
+  mqttAllowAuditId,
+  mqttRejectAuditId,
+  publishMqttJson,
+  publishMqttRaw,
+  publishMqttWitnessSeries,
+  waitUntil,
+  withMqttBroker,
+  writeMqttConfigFile,
+} from "./mqtt-harness.js";
+export { startServer } from "./server.js";
+export { createWorkspace } from "./workspace.js";
+export { connectMcp } from "./mcp.js";
+
 // Calls
 export {
   mintDomainIngestToken,
@@ -73,6 +94,7 @@ export {
   emptyDomainsPolicy,
   expiredHealthPolicy,
   financeEventWithIban,
+  healthAggregatePolicy,
   healthEventsWithCanary,
   sensitivityDowngradeEvents,
   witnessHealthEvents,

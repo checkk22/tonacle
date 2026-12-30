@@ -5,7 +5,8 @@
 Coffre de données personnelles souverain et local-first (AGPL-3.0-only).
 
 - **Tranche 1** : binaire `tonacle` (`serve` / `admin`), ingestion HTTP, import CSV et import Apple Health, passerelle MCP Streamable HTTP en lecture agrégée (globale ou hebdomadaire), jetons hachés dans `control.db`, audit chaîné HMAC, révocation.
-- Harnais boîte noire (scénarios A–E) + matrice de mutants.
+- **Tranche 2** : pont MQTT d’ingestion (`serve --mqtt-config`), client vers un broker externe, même chemin de stockage que `/ingest`.
+- Harnais boîte noire (scénarios A–F) + matrice de mutants.
 
 ```bash
 npm ci

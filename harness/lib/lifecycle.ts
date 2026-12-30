@@ -132,6 +132,7 @@ export async function withTempServer(
     masterKeyFile: string;
     readyFile: string;
     masterKeyMode?: MasterKeyMode;
+    mqttConfigFile?: string;
   },
   fn: (server: Awaited<ReturnType<typeof startServer>>) => Promise<void>,
 ): Promise<void> {

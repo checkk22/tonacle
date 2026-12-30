@@ -23,6 +23,7 @@ export async function startServer(opts: {
   readyFile: string;
   host?: string;
   masterKeyMode?: MasterKeyMode;
+  mqttConfigFile?: string;
 }): Promise<RunningServer> {
   const host = opts.host ?? "127.0.0.1";
   const mode = opts.masterKeyMode ?? { type: "file" };
@@ -38,6 +39,9 @@ export async function startServer(opts: {
     "--ready-file",
     opts.readyFile,
   ];
+  if (opts.mqttConfigFile !== undefined) {
+    serveArgs.push("--mqtt-config", opts.mqttConfigFile);
+  }
 
   let stdinPayload: string | undefined;
   if (mode.type === "file") {

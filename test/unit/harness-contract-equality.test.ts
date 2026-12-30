@@ -17,6 +17,8 @@ import {
   APPLE_HEALTH_AUDIT_TOKEN_ID as HarnessAppleId,
   IMPORT_AUDIT_TOKEN_ID as HarnessImportId,
   MAX_ALLOWED_METRICS as HarnessMaxMetrics,
+  MQTT_ALLOW_AUDIT_PREFIX as HarnessMqttAllow,
+  MQTT_REJECT_AUDIT_PREFIX as HarnessMqttReject,
   MAX_WEEK_BUCKETS as HarnessMaxWeeks,
   CLOSED_DOMAINS as HarnessDomains,
   CRYPTO,
@@ -24,6 +26,10 @@ import {
   type McpTokenPolicy,
 } from "../../harness/lib/contract.js";
 
+import {
+  MQTT_ALLOW_AUDIT_PREFIX as ProductMqttAllow,
+  MQTT_REJECT_AUDIT_PREFIX as ProductMqttReject,
+} from "../../src/contracts/mqtt.js";
 import { IMPORT_AUDIT_TOKEN_ID as ProductImportId } from "../../src/vault/csv-import.js";
 import { APPLE_HEALTH_AUDIT_TOKEN_ID as ProductAppleId } from "../../src/vault/apple-health-parse.js";
 
@@ -42,6 +48,11 @@ describe("product contracts ≡ harness frozen contract", () => {
     expect(ProductMaxMetrics).toBe(HarnessMaxMetrics);
     expect(ProductImportId).toBe(HarnessImportId);
     expect(ProductAppleId).toBe(HarnessAppleId);
+  });
+
+  it("MQTT audit id prefixes", () => {
+    expect(ProductMqttReject).toBe(HarnessMqttReject);
+    expect(ProductMqttAllow).toBe(HarnessMqttAllow);
   });
 
   it("OPAQUE_PERMISSION_DENIED wire shape", () => {

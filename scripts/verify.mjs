@@ -135,6 +135,12 @@ const MUTANTS = [
     target: "E1",
     reason: "MCP call expected success; got denial",
   },
+  {
+    id: "mqtt-store-invalid",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-store-invalid/cli.js",
+    target: "E1",
+    reason: "mqtt:reject:invalid_json:",
+  },
 ];
 
 function collectFailedAssertions(vitestJson) {

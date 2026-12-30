@@ -41,6 +41,10 @@ export const IMPORT_AUDIT_TOKEN_ID = "admin:import-csv";
 /** Audit `token_id` recorded for `admin import-apple-health`. */
 export const APPLE_HEALTH_AUDIT_TOKEN_ID = "admin:import-apple-health";
 
+/** Audit token_id prefixes for MQTT ingest rejects / allows. */
+export const MQTT_REJECT_AUDIT_PREFIX = "mqtt:reject:";
+export const MQTT_ALLOW_AUDIT_PREFIX = "mqtt:allow:";
+
 /**
  * Strict ISO-8601 instant with timezone → canonical UTC (`…sssZ`), or undefined.
  * Must match product `normalizeInstant` in `src/contracts/time.ts`.
