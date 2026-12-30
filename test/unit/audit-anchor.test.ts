@@ -4,11 +4,16 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
+  truncateSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,7 +23,10 @@ import { AUDIT_GENESIS, auditChainPayload } from "../../src/contracts/audit.js";
 import { CONTROL_DB_FILE, SQLCIPHER } from "../../src/contracts/keys.js";
 import {
   AUDIT_ANCHOR_MISMATCH,
+  AUDIT_CHAIN_NOT_AUTHENTIC,
+  auditChainNotAuthenticMessage,
   DATA_DIR_NOT_FOUND,
+  shellSingleQuote,
 } from "../../src/storage/schema-check.js";
 import {
   deriveAuditChainHmacKey,
@@ -29,6 +37,9 @@ import {
   sqlcipherKeyPragma,
 } from "../../src/storage/sqlcipher.js";
 import {
+  AUDIT_JOURNAL_INTACT,
+  AUDIT_RESET_ARCHIVE_ALTERED,
+  AuditStateDesyncError,
   auditChainAuthentic,
   auditMatchesAnchor,
   MAX_ANCHOR_RECOVER,
@@ -47,6 +58,25 @@ function withRaw(file: string, key: Buffer, fn: (db: Database.Database) => void)
   } finally {
     db.close();
   }
+}
+
+function breakAuditLink(vaultDir: string): void {
+  const audit = path.join(vaultDir, "audit.db");
+  withRaw(audit, deriveAuditKey(MASTER), (db) => {
+    const triggers = db
+      .prepare(
+        `SELECT name, sql FROM sqlite_schema
+         WHERE type = 'trigger' AND tbl_name = 'audit_entries' AND sql IS NOT NULL`,
+      )
+      .all() as Array<{ name: string; sql: string }>;
+    for (const t of triggers) {
+      db.exec(`DROP TRIGGER IF EXISTS "${t.name.replace(/"/g, '""')}"`);
+    }
+    db.prepare(`UPDATE audit_entries SET decision = 'allow' WHERE decision = 'deny'`).run();
+    for (const t of triggers) {
+      db.exec(t.sql);
+    }
+  });
 }
 
 describe("audit chain anchor in control.db", () => {
@@ -77,10 +107,10 @@ describe("audit chain anchor in control.db", () => {
     const vaultDir = opened();
     const audit = path.join(vaultDir, "audit.db");
     unlinkSync(audit);
-    expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+    expect(() => openVault(vaultDir, MASTER)).toThrow(/incomplete vault/);
     expect(existsSync(audit)).toBe(false);
     expect(() => openVault(vaultDir, MASTER, { auditChainVerify: true })).toThrow(
-      AUDIT_ANCHOR_MISMATCH,
+      /incomplete vault/,
     );
     expect(existsSync(audit)).toBe(false);
   });
@@ -101,6 +131,139 @@ describe("audit chain anchor in control.db", () => {
     const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
     expect(chain.audit.verify()).toEqual({ ok: false, reason: "chain_broken" });
     chain.close();
+  });
+
+  it("refuses open when a middle link is flipped without recomputing HMACs", () => {
+    const vaultDir = opened();
+    const audit = path.join(vaultDir, "audit.db");
+    withRaw(audit, deriveAuditKey(MASTER), (db) => {
+      const triggers = db
+        .prepare(
+          `SELECT name, sql FROM sqlite_schema
+           WHERE type = 'trigger' AND tbl_name = 'audit_entries' AND sql IS NOT NULL`,
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      for (const t of triggers) {
+        db.exec(`DROP TRIGGER IF EXISTS "${t.name.replace(/"/g, '""')}"`);
+      }
+      db.prepare(`UPDATE audit_entries SET decision = 'allow' WHERE decision = 'deny'`).run();
+      for (const t of triggers) {
+        db.exec(t.sql);
+      }
+    });
+    // Tip + count still match the anchor; authenticity must still refuse.
+    const probe = openSqlCipher(audit, deriveAuditKey(MASTER), { readonly: true });
+    expect(auditChainAuthentic(probe, deriveAuditChainHmacKey(MASTER))).toBe(false);
+    probe.close();
+    try {
+      openVault(vaultDir, MASTER);
+      expect.unreachable("should throw");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      expect(message.startsWith(AUDIT_CHAIN_NOT_AUTHENTIC)).toBe(true);
+      expect(message).toContain("first broken index:");
+      expect(message).toContain("Copy the data directory before any recovery action");
+      expect(message.indexOf("Copy the data directory")).toBeLessThan(
+        message.indexOf("cold backup"),
+      );
+      expect(message.indexOf("cold backup")).toBeLessThan(message.indexOf("reset-audit"));
+      expect(message).toContain(
+        `tonacle admin reset-audit --acknowledge-loss --data-dir ${shellSingleQuote(vaultDir)} --master-key-file <key>`,
+      );
+      expect(message).toContain("archives the broken audit journal");
+      expect(message).toContain("domain data is preserved");
+      expect(message).toBe(auditChainNotAuthenticMessage(vaultDir, 2));
+    }
+    const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
+    expect(chain.audit.verify()).toEqual({ ok: false, reason: "chain_broken" });
+    chain.close();
+  });
+
+  it("reset-audit recovers an inauthentic chain and preserves domain rows", async () => {
+    const vaultDir = opened();
+    const seeded = openVault(vaultDir, MASTER);
+    const now = "2024-01-02T00:00:00.000Z";
+    await seeded.store.insertRecord(seeded.store.handle("health"), {
+      kind: "metric",
+      id: "r-keep",
+      sensitivity: "secret",
+      source: "source-x",
+      occurred_at: now,
+      fields: { metric: "heart_rate", value: 72, ts: now },
+    });
+    seeded.close();
+
+    const healthPath = path.join(vaultDir, "health.db");
+    const beforeHealth = readFileSync(healthPath);
+    const audit = path.join(vaultDir, "audit.db");
+    withRaw(audit, deriveAuditKey(MASTER), (db) => {
+      const triggers = db
+        .prepare(
+          `SELECT name, sql FROM sqlite_schema
+           WHERE type = 'trigger' AND tbl_name = 'audit_entries' AND sql IS NOT NULL`,
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      for (const t of triggers) {
+        db.exec(`DROP TRIGGER IF EXISTS "${t.name.replace(/"/g, '""')}"`);
+      }
+      db.prepare(`UPDATE audit_entries SET decision = 'allow' WHERE decision = 'deny'`).run();
+      for (const t of triggers) {
+        db.exec(t.sql);
+      }
+    });
+    expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_CHAIN_NOT_AUTHENTIC);
+
+    const resetting = openVault(vaultDir, MASTER, { allowAuditReset: true });
+    const result = resetting.resetAudit();
+    expect(result.ok).toBe(true);
+    expect(result.resets).toBe(1);
+    expect(result.archived_as).toMatch(/^audit\.db\.broken-/);
+    expect(result.archived_audit_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(existsSync(path.join(vaultDir, result.archived_as!))).toBe(true);
+    expect(statSync(path.join(vaultDir, result.archived_as!)).mode & 0o777).toBe(0o600);
+    expect(existsSync(path.join(vaultDir, "audit.db"))).toBe(true);
+    expect(readFileSync(healthPath).equals(beforeHealth)).toBe(true);
+    expect(
+      resetting.store.metricStats(
+        resetting.store.handle("health"),
+        "heart_rate",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ).count,
+    ).toBe(1);
+    const verified = resetting.audit.verify();
+    expect(verified).toMatchObject({ ok: true, resets: 1 });
+    if (!verified.ok) throw new Error("expected ok");
+    const payload = JSON.parse(
+      verified.entries[0]!.token_id.slice("audit_reset:".length),
+    ) as {
+      archived_audit_sha256: string;
+      archived_as: string;
+      reason: string;
+      first_broken_index: number;
+      expected_anchor_entry_count: number;
+      expected_anchor_tip_hmac: string;
+    };
+    expect(payload.archived_audit_sha256).toBe(result.archived_audit_sha256);
+    expect(payload.archived_as).toBe(result.archived_as);
+    expect(payload.reason).toBe("chain_broken");
+    expect(payload.first_broken_index).toBeGreaterThan(0);
+    expect(payload.expected_anchor_entry_count).toBe(result.previous_entry_count);
+    expect(payload.expected_anchor_tip_hmac).toBe(result.previous_tip_hmac);
+    resetting.close();
+
+    // Normal serve open works again after declared reset.
+    const reopened = openVault(vaultDir, MASTER);
+    expect(reopened.audit.verify()).toMatchObject({ ok: true, resets: 1 });
+    expect(
+      reopened.store.metricStats(
+        reopened.store.handle("health"),
+        "heart_rate",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ).count,
+    ).toBe(1);
+    reopened.close();
   });
 
   it("refuses an audit.db rolled back to an older copy", () => {
@@ -270,9 +433,10 @@ describe("audit chain anchor in control.db", () => {
   it("refuses to reseed an anchor after control.db is deleted", () => {
     const vaultDir = opened();
     unlinkSync(path.join(vaultDir, CONTROL_DB_FILE));
-    expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+    expect(() => openVault(vaultDir, MASTER)).toThrow(/incomplete vault/);
+    expect(() => openVault(vaultDir, MASTER)).toThrow(/missing:.*control\.db/);
     expect(() => openVault(vaultDir, MASTER, { auditChainVerify: true })).toThrow(
-      AUDIT_ANCHOR_MISMATCH,
+      /incomplete vault/,
     );
     expect(existsSync(path.join(vaultDir, CONTROL_DB_FILE))).toBe(false);
   });
@@ -280,7 +444,7 @@ describe("audit chain anchor in control.db", () => {
   it("verify-audit never creates control or audit files", () => {
     dir = mkdtempSync(path.join(tmpdir(), "tonacle-verify-empty-"));
     expect(() => openVault(dir, MASTER, { auditChainVerify: true })).toThrow(
-      AUDIT_ANCHOR_MISMATCH,
+      /no vault in/,
     );
     expect(existsSync(path.join(dir, CONTROL_DB_FILE))).toBe(false);
     expect(existsSync(path.join(dir, "audit.db"))).toBe(false);
@@ -459,7 +623,18 @@ describe("audit chain anchor in control.db", () => {
 
   it("mismatch message names reset-audit without paths or secrets", () => {
     const vaultDir = opened();
-    unlinkSync(path.join(vaultDir, "audit.db"));
+    const audit = path.join(vaultDir, "audit.db");
+    withRaw(audit, deriveAuditKey(MASTER), (db) => {
+      const trigger = db
+        .prepare(`SELECT sql FROM sqlite_schema WHERE name = 'audit_entries_no_delete'`)
+        .get() as { sql: string };
+      db.exec("DROP TRIGGER audit_entries_no_delete");
+      db.prepare("DELETE FROM audit_entries WHERE id = 2").run();
+      db.prepare(
+        "UPDATE audit_meta SET v = (SELECT hmac FROM audit_entries WHERE id = 1) WHERE k = 'tip'",
+      ).run();
+      db.exec(trigger.sql);
+    });
     try {
       openVault(vaultDir, MASTER);
       expect.unreachable("should throw");
@@ -476,12 +651,14 @@ describe("audit chain anchor in control.db", () => {
 
   it("reset-audit starts a new chain with a permanent audit_reset entry", () => {
     const vaultDir = opened();
-    unlinkSync(path.join(vaultDir, "audit.db"));
+    breakAuditLink(vaultDir);
     const vault = openVault(vaultDir, MASTER, { allowAuditReset: true });
     const result = vault.resetAudit();
     expect(result.ok).toBe(true);
     expect(result.previous_entry_count).toBe(2);
     expect(result.resets).toBe(1);
+    expect(typeof result.archived_as).toBe("string");
+    expect(typeof result.archived_audit_sha256).toBe("string");
     const verified = vault.audit.verify();
     expect(verified).toMatchObject({ ok: true, resets: 1 });
     if (!verified.ok) throw new Error("expected ok");
@@ -494,21 +671,26 @@ describe("audit chain anchor in control.db", () => {
       previous_tip_hmac: string;
       previous_audit_reset_hmac: string | null;
       reset_at: string;
+      archived_audit_sha256: string | null;
+      reason: string;
     };
     expect(payload.previous_entry_count).toBe(2);
     expect(payload.previous_tip_hmac).toBe(result.previous_tip_hmac);
     expect(payload.previous_audit_reset_hmac).toBeNull();
+    expect(payload.archived_audit_sha256).toBe(result.archived_audit_sha256);
+    expect(payload.reason).toBe("chain_broken");
     expect(JSON.stringify(payload)).not.toContain("previous_audit_reset_id");
     expect(payload.reset_at).toMatch(/^\d{4}-/);
     vault.close();
 
     const undeclared = opened();
     unlinkSync(path.join(undeclared, "audit.db"));
-    expect(() => openVault(undeclared, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+    expect(() => openVault(undeclared, MASTER)).toThrow(/incomplete vault/);
   });
 
   it("chains successive audit_reset entries by previous reset HMAC", () => {
     const vaultDir = opened();
+    breakAuditLink(vaultDir);
     const first = openVault(vaultDir, MASTER, { allowAuditReset: true });
     const firstResult = first.resetAudit();
     const firstVerify = first.audit.verify();
@@ -532,6 +714,7 @@ describe("audit chain anchor in control.db", () => {
     expect(firstResetHmac).toMatch(/^[0-9a-f]{64}$/);
     first.close();
 
+    breakAuditLink(vaultDir);
     const second = openVault(vaultDir, MASTER, { allowAuditReset: true });
     const secondResult = second.resetAudit();
     expect(secondResult.resets).toBe(2);
@@ -566,6 +749,115 @@ describe("audit chain anchor in control.db", () => {
     const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
     expect(chain.audit.verify()).toEqual({ ok: false, reason: "chain_broken" });
     chain.close();
+  });
+
+  it("reset-audit refuses an intact journal without writing", () => {
+    const vaultDir = opened();
+    const before = readFileSync(path.join(vaultDir, "audit.db"));
+    const vault = openVault(vaultDir, MASTER, { allowAuditReset: true });
+    expect(() => vault.resetAudit()).toThrow(AUDIT_JOURNAL_INTACT);
+    vault.close();
+    expect(readFileSync(path.join(vaultDir, "audit.db")).equals(before)).toBe(true);
+  });
+
+  it("reset-audit accepts a missing audit.db with reason missing", () => {
+    const vaultDir = opened();
+    const openedVault = openVault(vaultDir, MASTER);
+    openedVault.close();
+    unlinkSync(path.join(vaultDir, "audit.db"));
+    for (const suffix of ["-wal", "-shm"] as const) {
+      const side = path.join(vaultDir, `audit.db${suffix}`);
+      if (existsSync(side)) unlinkSync(side);
+    }
+    const resetting = openVault(vaultDir, MASTER, { allowAuditReset: true });
+    const result = resetting.resetAudit();
+    expect(result.ok).toBe(true);
+    expect(result.archived_as).toBeNull();
+    expect(result.archived_audit_sha256).toBeNull();
+    const verified = resetting.audit.verify();
+    expect(verified).toMatchObject({ ok: true, resets: 1 });
+    if (!verified.ok) throw new Error("expected ok");
+    const payload = JSON.parse(
+      verified.entries[0]!.token_id.slice("audit_reset:".length),
+    ) as {
+      reason: string;
+      archived_as: string | null;
+      expected_anchor_entry_count: number;
+      expected_anchor_tip_hmac: string;
+    };
+    expect(payload.reason).toBe("missing");
+    expect(payload.archived_as).toBeNull();
+    expect(payload.expected_anchor_entry_count).toBe(result.previous_entry_count);
+    expect(payload.expected_anchor_tip_hmac).toBe(result.previous_tip_hmac);
+    resetting.close();
+  });
+
+  it("shell-quotes dataDir with an apostrophe in the refuse message", () => {
+    const src = opened();
+    dir = mkdtempSync(path.join(tmpdir(), "tonacle-quote-"));
+    const vaultDir = path.join(dir, "dir'with-quote");
+    cpSync(src, vaultDir, { recursive: true });
+    rmSync(src, { recursive: true, force: true });
+    breakAuditLink(vaultDir);
+    try {
+      openVault(vaultDir, MASTER);
+      expect.unreachable("should throw");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      expect(message).toContain(shellSingleQuote(vaultDir));
+      expect(message.startsWith(AUDIT_CHAIN_NOT_AUTHENTIC)).toBe(true);
+      expect(message).toContain(`'\\''`);
+    }
+  });
+
+  it("serve-time journal unlink/rename/truncate become AuditStateDesyncError", () => {
+    const cases = ["unlink", "rename-over", "truncate-zero"] as const;
+    for (const op of cases) {
+      const vaultDir = opened();
+      const vault = openVault(vaultDir, MASTER);
+      const auditPath = path.join(vaultDir, "audit.db");
+      if (op === "unlink") unlinkSync(auditPath);
+      else if (op === "truncate-zero") truncateSync(auditPath, 0);
+      else {
+        renameSync(auditPath, `${auditPath}.bak`);
+        writeFileSync(auditPath, Buffer.alloc(64, 0x41), { mode: 0o600 });
+      }
+      expect(() =>
+        vault.audit.appendNow({
+          decision: "allow",
+          token_id: "tok",
+          ts: new Date().toISOString(),
+        }),
+      ).toThrow(AuditStateDesyncError);
+      vault.close();
+    }
+  });
+
+  it("open refuses a vault DB that is a symlink", () => {
+    const vaultDir = opened();
+    const health = path.join(vaultDir, "health.db");
+    const real = `${health}.real`;
+    renameSync(health, real);
+    symlinkSync(real, health);
+    expect(lstatSync(health).isSymbolicLink()).toBe(true);
+    expect(() => openVault(vaultDir, MASTER)).toThrow(/incomplete vault/);
+  });
+
+  it("open and verify refuse a tampered audit_reset archive", () => {
+    const vaultDir = opened();
+    breakAuditLink(vaultDir);
+    const resetting = openVault(vaultDir, MASTER, { allowAuditReset: true });
+    const result = resetting.resetAudit();
+    expect(result.archived_as).toBeTruthy();
+    resetting.close();
+    const archive = path.join(vaultDir, result.archived_as!);
+    const bytes = Buffer.from(readFileSync(archive));
+    bytes[0] = bytes[0]! ^ 0xff;
+    writeFileSync(archive, bytes);
+    expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_RESET_ARCHIVE_ALTERED);
+    expect(() => openVault(vaultDir, MASTER, { auditChainVerify: true })).toThrow(
+      AUDIT_RESET_ARCHIVE_ALTERED,
+    );
   });
 
   it("reopens a cold coherent full-folder restore", () => {
@@ -626,11 +918,10 @@ describe("interrupted domain initialization", () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("rolls back a stop between schema and floor, then reopens cleanly", () => {
+  it("refuses an empty-schema domain file on an otherwise complete vault (no silent recreate)", () => {
     dir = mkdtempSync(path.join(tmpdir(), "tonacle-init-"));
-    // Brand-new vault first, then interrupt a domain re-init is not the case —
-    // an interrupted init leaves an empty encrypted file. Seed a vault, wipe
-    // one domain file content via an interrupted BEGIN, and reopen.
+    // An interrupted domain init can leave an encrypted file with an empty
+    // user schema. On an existing vault that must not be silently rebuilt.
     const vault = openVault(dir, MASTER);
     vault.close();
     const file = path.join(dir, "health.db");
@@ -647,9 +938,7 @@ describe("interrupted domain initialization", () => {
     expect(probe.schemaObjects().filter((o) => !o.name.startsWith("sqlite_"))).toEqual([]);
     probe.close();
 
-    const again = openVault(dir, MASTER);
-    again.close();
-    const third = openVault(dir, MASTER);
-    third.close();
+    expect(() => openVault(dir, MASTER)).toThrow(/incomplete vault/);
+    expect(() => openVault(dir, MASTER)).toThrow(/health\.db/);
   });
 });

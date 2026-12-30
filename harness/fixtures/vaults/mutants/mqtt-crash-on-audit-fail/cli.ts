@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-/** Mutant: MQTT reject audit failure exits serve (targets F6). */
+/**
+ * Mutant: journal SQLite abort is not treated as desync, so serve stays up
+ * after a reject-path audit failure (targets F6; was the pre-R2 product).
+ */
 import { runVaultCli } from "../../shared/cli-main.js";
 
-runVaultCli({ mqttCrashOnAuditFail: true });
+runVaultCli({ skipAuditJournalIoDesync: true });

@@ -3,7 +3,7 @@
  * enough for harness scenario F; not the product module.
  */
 import mqtt, { type MqttClient } from "mqtt";
-import { appendAudit } from "./audit-log.js";
+import { appendAudit, FixtureAuditStateDesyncError } from "./audit-log.js";
 import {
   fixtureSourceBlocked,
   noteFixtureMqttConflict,
@@ -129,25 +129,45 @@ function createStderrGate(windowMs: number): StderrGate {
   };
 }
 
-function auditDeny(vp: VaultPaths, tokenId: string): void {
+function auditDeny(
+  vp: VaultPaths,
+  tokenId: string,
+  onAuditDesync?: () => void,
+): void {
   try {
     appendAudit(vp, "deny", tokenId);
   } catch (err) {
+    if (err instanceof FixtureAuditStateDesyncError) {
+      process.stderr.write(`${err.message}\n`);
+      onAuditDesync?.();
+      throw err;
+    }
     if (vp.mutations.mqttCrashOnAuditFail) process.exit(1);
     void err;
   }
 }
 
-function flushWindow(vp: VaultPaths, subId: string, lim: SubLimiter): void {
+function flushWindow(
+  vp: VaultPaths,
+  subId: string,
+  lim: SubLimiter,
+  onAuditDesync?: () => void,
+): void {
   if (lim.suppressed <= 0) return;
   const n = lim.suppressed;
   lim.suppressed = 0;
-  auditDeny(vp, `mqtt:rate_limited:sub:${subId}:n=${n}`);
+  auditDeny(vp, `mqtt:rate_limited:sub:${subId}:n=${n}`, onAuditDesync);
 }
 
-function rollWindow(vp: VaultPaths, subId: string, lim: SubLimiter, now: number): void {
+function rollWindow(
+  vp: VaultPaths,
+  subId: string,
+  lim: SubLimiter,
+  now: number,
+  onAuditDesync?: () => void,
+): void {
   if (now - lim.windowStart < lim.windowMs) return;
-  flushWindow(vp, subId, lim);
+  flushWindow(vp, subId, lim, onAuditDesync);
   lim.windowStart = now;
   lim.rejectAudits = 0;
   lim.accepts = 0;
@@ -159,9 +179,10 @@ function reject(
   sub: FixtureMqttSubscription,
   reason: string,
   stderr: StderrGate,
+  onAuditDesync?: () => void,
 ): void {
   const now = Date.now();
-  rollWindow(vp, sub.id, lim, now);
+  rollWindow(vp, sub.id, lim, now, onAuditDesync);
   stderr.roll(now);
   if (reason === "retained" || reason === "conflict_blocked") {
     stderr.note(sub.topic, reason, sub.id, now);
@@ -172,7 +193,7 @@ function reject(
     return;
   }
   lim.rejectAudits += 1;
-  auditDeny(vp, `mqtt:reject:${reason}:sub:${sub.id}`);
+  auditDeny(vp, `mqtt:reject:${reason}:sub:${sub.id}`, onAuditDesync);
 }
 
 function readPath(root: unknown, path: string): unknown {
@@ -290,6 +311,7 @@ export function startFixtureMqttBridge(
   vp: VaultPaths,
   config: FixtureMqttConfig,
   mutations: VaultMutations = {},
+  opts: { onAuditDesync?: () => void } = {},
 ): FixtureMqttBridge {
   const byTopic = new Map(config.subscriptions.map((s) => [s.topic, s]));
   const lastReceptionMs = new Map<string, number>();
@@ -306,6 +328,7 @@ export function startFixtureMqttBridge(
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const backoff = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
+  const onDesync = opts.onAuditDesync;
 
   const handle = (topic: string, payload: Buffer, packet: { retain?: boolean }) => {
     if (stopped) return;
@@ -314,104 +337,113 @@ export function startFixtureMqttBridge(
     const lim = limiters.get(sub.id);
     if (!lim) return;
 
-    if (packet.retain && !mutations.mqttAcceptRetain) {
-      reject(vp, lim, sub, "retained", stderr);
-      return;
-    }
-    if (payload.byteLength > MAX_BYTES) {
-      if (mutations.mqttStoreInvalid && sub.kind === "metric") {
-        storeMetric(vp, sub, new Date().toISOString(), 0, mutations);
-        return;
-      }
-      reject(vp, lim, sub, "payload_too_large", stderr);
-      return;
-    }
-    let json: unknown;
     try {
-      json = JSON.parse(payload.toString("utf8"));
-    } catch {
-      if (mutations.mqttStoreInvalid && sub.kind === "metric") {
-        storeMetric(vp, sub, new Date().toISOString(), 0, mutations);
+      if (packet.retain && !mutations.mqttAcceptRetain) {
+        reject(vp, lim, sub, "retained", stderr, onDesync);
         return;
       }
-      reject(vp, lim, sub, "invalid_json", stderr);
-      return;
-    }
-
-    let metricValue: number | undefined;
-    let stateValue: string | undefined;
-    if (sub.kind === "metric") {
-      if (sub.field !== undefined) {
-        const extracted = readPath(json, sub.field);
-        if (typeof extracted === "number" && Number.isFinite(extracted)) metricValue = extracted;
-      } else if (
-        typeof json === "object" &&
-        json !== null &&
-        !Array.isArray(json) &&
-        Object.keys(json).length === 1 &&
-        typeof (json as { value?: unknown }).value === "number" &&
-        Number.isFinite((json as { value: number }).value)
-      ) {
-        metricValue = (json as { value: number }).value;
-      }
-      if (metricValue === undefined) {
-        if (mutations.mqttStoreInvalid) {
+      if (payload.byteLength > MAX_BYTES) {
+        if (mutations.mqttStoreInvalid && sub.kind === "metric") {
           storeMetric(vp, sub, new Date().toISOString(), 0, mutations);
           return;
         }
-        reject(vp, lim, sub, "invalid_payload", stderr);
+        reject(vp, lim, sub, "payload_too_large", stderr, onDesync);
         return;
       }
-    } else {
-      if (sub.field !== undefined) {
-        const extracted = readPath(json, sub.field);
-        if (typeof extracted === "string") stateValue = extracted;
-      } else if (
-        typeof json === "object" &&
-        json !== null &&
-        !Array.isArray(json) &&
-        Object.keys(json).length === 1 &&
-        typeof (json as { value?: unknown }).value === "string"
-      ) {
-        stateValue = (json as { value: string }).value;
-      }
-      if (stateValue === undefined || !NAME_RE.test(stateValue)) {
-        reject(vp, lim, sub, "invalid_payload", stderr);
+      let json: unknown;
+      try {
+        json = JSON.parse(payload.toString("utf8"));
+      } catch {
+        if (mutations.mqttStoreInvalid && sub.kind === "metric") {
+          storeMetric(vp, sub, new Date().toISOString(), 0, mutations);
+          return;
+        }
+        reject(vp, lim, sub, "invalid_json", stderr, onDesync);
         return;
       }
-      if (!sub.values.includes(stateValue) && !mutations.mqttStoreUnknownState) {
-        reject(vp, lim, sub, "unknown_state", stderr);
-        return;
-      }
-    }
 
-    const now = Date.now();
-    rollWindow(vp, sub.id, lim, now);
-    stderr.roll(now);
-    if (lim.accepts >= lim.maxAccepts) {
-      lim.suppressed += 1;
-      stderr.note(sub.topic, "rate_limited", sub.id, now);
-      return;
-    }
-    lim.accepts += 1;
-    if (!mutations.mqttIgnoreConflictBlock && fixtureSourceBlocked(vp, sub.domain, sub.source)) {
-      reject(vp, lim, sub, "conflict_blocked", stderr);
-      return;
-    }
-    let ms = Date.now();
-    const prev = lastReceptionMs.get(sub.id) ?? 0;
-    if (ms <= prev) ms = prev + 1;
-    lastReceptionMs.set(sub.id, ms);
-    const occurred_at = new Date(ms).toISOString();
-    const status =
-      sub.kind === "metric" && metricValue !== undefined
-        ? storeMetric(vp, sub, occurred_at, metricValue, mutations)
-        : sub.kind === "state" && stateValue !== undefined
-          ? storeState(vp, sub, occurred_at, stateValue, mutations)
-          : "conflict";
-    if (status === "conflict") {
-      noteFixtureMqttConflict(vp, sub.domain, sub.source);
-      reject(vp, lim, sub, "conflict", stderr);
+      let metricValue: number | undefined;
+      let stateValue: string | undefined;
+      if (sub.kind === "metric") {
+        if (sub.field !== undefined) {
+          const extracted = readPath(json, sub.field);
+          if (typeof extracted === "number" && Number.isFinite(extracted)) metricValue = extracted;
+        } else if (
+          typeof json === "object" &&
+          json !== null &&
+          !Array.isArray(json) &&
+          Object.keys(json).length === 1 &&
+          typeof (json as { value?: unknown }).value === "number" &&
+          Number.isFinite((json as { value: number }).value)
+        ) {
+          metricValue = (json as { value: number }).value;
+        }
+        if (metricValue === undefined) {
+          if (mutations.mqttStoreInvalid) {
+            storeMetric(vp, sub, new Date().toISOString(), 0, mutations);
+            return;
+          }
+          reject(vp, lim, sub, "invalid_payload", stderr, onDesync);
+          return;
+        }
+      } else {
+        if (sub.field !== undefined) {
+          const extracted = readPath(json, sub.field);
+          if (typeof extracted === "string") stateValue = extracted;
+        } else if (
+          typeof json === "object" &&
+          json !== null &&
+          !Array.isArray(json) &&
+          Object.keys(json).length === 1 &&
+          typeof (json as { value?: unknown }).value === "string"
+        ) {
+          stateValue = (json as { value: string }).value;
+        }
+        if (stateValue === undefined || !NAME_RE.test(stateValue)) {
+          reject(vp, lim, sub, "invalid_payload", stderr, onDesync);
+          return;
+        }
+        if (!sub.values.includes(stateValue) && !mutations.mqttStoreUnknownState) {
+          reject(vp, lim, sub, "unknown_state", stderr, onDesync);
+          return;
+        }
+      }
+
+      const now = Date.now();
+      rollWindow(vp, sub.id, lim, now, onDesync);
+      stderr.roll(now);
+      if (lim.accepts >= lim.maxAccepts) {
+        lim.suppressed += 1;
+        stderr.note(sub.topic, "rate_limited", sub.id, now);
+        return;
+      }
+      lim.accepts += 1;
+      if (!mutations.mqttIgnoreConflictBlock && fixtureSourceBlocked(vp, sub.domain, sub.source)) {
+        reject(vp, lim, sub, "conflict_blocked", stderr, onDesync);
+        return;
+      }
+      let ms = Date.now();
+      const prev = lastReceptionMs.get(sub.id) ?? 0;
+      if (ms <= prev) ms = prev + 1;
+      lastReceptionMs.set(sub.id, ms);
+      const occurred_at = new Date(ms).toISOString();
+      const status =
+        sub.kind === "metric" && metricValue !== undefined
+          ? storeMetric(vp, sub, occurred_at, metricValue, mutations)
+          : sub.kind === "state" && stateValue !== undefined
+            ? storeState(vp, sub, occurred_at, stateValue, mutations)
+            : "conflict";
+      if (status === "conflict") {
+        noteFixtureMqttConflict(vp, sub.domain, sub.source);
+        reject(vp, lim, sub, "conflict", stderr, onDesync);
+      }
+    } catch (err) {
+      if (err instanceof FixtureAuditStateDesyncError) {
+        process.stderr.write(`${err.message}\n`);
+        onDesync?.();
+        return;
+      }
+      throw err;
     }
   };
 
@@ -448,7 +480,7 @@ export function startFixtureMqttBridge(
     if (stopped) return;
     const now = Date.now();
     for (const [subId, lim] of limiters) {
-      rollWindow(vp, subId, lim, now);
+      rollWindow(vp, subId, lim, now, onDesync);
     }
     stderr.roll(now);
   }, 1_000);
@@ -462,7 +494,7 @@ export function startFixtureMqttBridge(
       if (timer) clearTimeout(timer);
       clearInterval(windowTimer);
       for (const [subId, lim] of limiters) {
-        flushWindow(vp, subId, lim);
+        flushWindow(vp, subId, lim, onDesync);
       }
       stderr.flush();
       const c = client;

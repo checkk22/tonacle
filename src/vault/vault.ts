@@ -1,5 +1,14 @@
-import { createHmac, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
 import {
   type AggregatePayload,
@@ -52,17 +61,29 @@ import {
   assertAuditSchema,
   assertAuditSchemaForChainVerify,
   assertControlSchema,
+  assertDataDirPathSafe,
   assertDomainSchema,
   AUDIT_ANCHOR_MISMATCH,
+  auditChainNotAuthenticMessage,
+  DATA_DIR_NOT_A_DIRECTORY,
+  DATA_DIR_NOT_EMPTY_FOR_CREATE,
   DATA_DIR_NOT_FOUND,
+  incompleteVaultMessage,
+  missingVaultFiles,
   precheckExistingSchema,
+  REQUIRED_VAULT_FILES,
   schemaIsEmpty,
+  vaultFilePresent,
+  vaultNotInitializedMessage,
 } from "../storage/schema-check.js";
 import { AUDIT_GENESIS, auditChainPayload } from "../contracts/audit.js";
 import {
-  auditChainAuthentic,
+  AUDIT_JOURNAL_INTACT,
+  assertResetArchivesIntact,
   auditMatchesAnchor,
+  diagnoseAuditChain,
   openAuditLog,
+  type AuditChainDiagnosis,
 } from "./audit.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { AppleHealthDailyRollup } from "./apple-health-daily.js";
@@ -369,82 +390,139 @@ function assertCanonicalStoredSources(
   }
 }
 
-function vaultHasDomainOrAuditFiles(dataDir: string): boolean {
-  if (existsSync(path.join(dataDir, DATA_FILES.audit))) return true;
-  return CLOSED_DOMAINS.some((domain) =>
-    existsSync(path.join(dataDir, DATA_FILES[domain])),
-  );
+/** Any of the six vault filenames present on disk (including empty stubs). */
+function vaultFilesTouched(dataDir: string): boolean {
+  return REQUIRED_VAULT_FILES.some((name) => existsSync(path.join(dataDir, name)));
 }
 
 function precheckVaultFiles(
   dataDir: string,
   master: Uint8Array,
-  opts: { auditChainVerify?: boolean; allowAuditReset?: boolean },
+  opts: { auditChainVerify?: boolean; requireInitialized?: boolean },
 ): void {
   if (!existsSync(dataDir)) return;
   for (const domain of CLOSED_DOMAINS) {
-    precheckExistingSchema(
-      path.join(dataDir, DATA_FILES[domain]),
-      keyProvider.deriveKeys(master, domain).domainKey,
-      assertDomainSchema,
-    );
+    const file = path.join(dataDir, DATA_FILES[domain]);
+    if (opts.requireInitialized) {
+      assertInitializedFile(file, keyProvider.deriveKeys(master, domain).domainKey, assertDomainSchema);
+    } else {
+      precheckExistingSchema(
+        file,
+        keyProvider.deriveKeys(master, domain).domainKey,
+        assertDomainSchema,
+      );
+    }
   }
   const auditPath = path.join(dataDir, DATA_FILES.audit);
   const controlPath = path.join(dataDir, CONTROL_DB_FILE);
-  // verify-audit accepts only missing append-only triggers (harness B5).
-  // It does not recreate them, and it opens every DB read-only.
-  if (!(opts.allowAuditReset && !existsSync(auditPath))) {
+  const auditAssert = opts.auditChainVerify
+    ? assertAuditSchemaForChainVerify
+    : assertAuditSchema;
+  if (opts.requireInitialized) {
+    assertInitializedFile(
+      auditPath,
+      keyProvider.deriveKeys(master, "health").auditDbKey,
+      auditAssert,
+    );
+    assertInitializedFile(controlPath, deriveControlKey(master), assertControlSchema);
+  } else {
     precheckExistingSchema(
       auditPath,
       keyProvider.deriveKeys(master, "health").auditDbKey,
-      opts.auditChainVerify ? assertAuditSchemaForChainVerify : assertAuditSchema,
+      auditAssert,
     );
+    precheckExistingSchema(controlPath, deriveControlKey(master), assertControlSchema);
   }
-  precheckExistingSchema(
-    controlPath,
-    deriveControlKey(master),
-    assertControlSchema,
-  );
-  if (!existsSync(auditPath) && existsSync(controlPath) && !opts.allowAuditReset) {
-    const control = openSqlCipher(controlPath, deriveControlKey(master), {
-      readonly: true,
-    });
-    try {
-      const anchor = schemaIsEmpty(control) ? undefined : control.readAuditAnchor();
-      if (anchor !== undefined && anchor.entry_count > 0) {
-        throw new Error(AUDIT_ANCHOR_MISMATCH);
-      }
-    } finally {
-      control.close();
+}
+
+function assertInitializedFile(
+  file: string,
+  key: Uint8Array,
+  assertSchema: (db: ReturnType<typeof openSqlCipher>) => void,
+): void {
+  if (!vaultFilePresent(file)) {
+    throw new Error(incompleteVaultMessage(path.dirname(file), [path.basename(file)]));
+  }
+  const db = openSqlCipher(file, key, { readonly: true });
+  try {
+    if (schemaIsEmpty(db)) {
+      throw new Error(incompleteVaultMessage(path.dirname(file), [path.basename(file)]));
     }
+    assertSchema(db);
+  } finally {
+    db.close();
   }
 }
 
 export function openVault(
   dataDir: string,
   master: Uint8Array,
-  opts: { auditChainVerify?: boolean; allowAuditReset?: boolean } = {},
+  opts: {
+    auditChainVerify?: boolean;
+    allowAuditReset?: boolean;
+    /** Admin/import: refuse when no vault files exist. Only serve creates. */
+    requireExistingVault?: boolean;
+  } = {},
 ) {
+  assertDataDirPathSafe(dataDir);
   const readOnly = Boolean(opts.auditChainVerify);
   const allowReset = Boolean(opts.allowAuditReset);
+  const requireExisting = Boolean(opts.requireExistingVault);
   if (readOnly && allowReset) {
     throw new Error("verify-audit and reset-audit are mutually exclusive");
   }
-  if ((readOnly || allowReset) && !existsSync(dataDir)) {
+  if (existsSync(dataDir) && !statSync(dataDir).isDirectory()) {
+    throw new Error(DATA_DIR_NOT_A_DIRECTORY);
+  }
+  if ((readOnly || allowReset || requireExisting) && !existsSync(dataDir)) {
     throw new Error(DATA_DIR_NOT_FOUND);
   }
-  precheckVaultFiles(dataDir, master, opts);
+
   const auditPath = path.join(dataDir, DATA_FILES.audit);
   const controlPath = path.join(dataDir, CONTROL_DB_FILE);
-  // Snapshot before domain open creates empty domain files on a new vault.
-  const existingContent = vaultHasDomainOrAuditFiles(dataDir);
-  const controlExisted = existsSync(controlPath);
-  if (readOnly && !controlExisted) {
-    throw new Error(AUDIT_ANCHOR_MISMATCH);
+  const missing = existsSync(dataDir) ? missingVaultFiles(dataDir) : [...REQUIRED_VAULT_FILES];
+  const touched = existsSync(dataDir) && vaultFilesTouched(dataDir);
+  const complete = missing.length === 0;
+  // R5: reset-audit may run when only audit.db is absent (other five present).
+  const auditMissingForReset =
+    allowReset &&
+    missing.length === 1 &&
+    missing[0] === DATA_FILES.audit;
+  // Creating a brand-new vault (serve only): absent dir, or empty dir with no vault files.
+  const creating =
+    !readOnly &&
+    !allowReset &&
+    !requireExisting &&
+    !complete &&
+    !touched &&
+    (!existsSync(dataDir) || readdirSync(dataDir).length === 0);
+
+  if (requireExisting || allowReset || readOnly) {
+    if (!touched) {
+      throw new Error(vaultNotInitializedMessage(dataDir));
+    }
+    if (!complete && !auditMissingForReset) {
+      throw new Error(incompleteVaultMessage(dataDir, missing));
+    }
+  } else if (!complete) {
+    if (touched) {
+      throw new Error(incompleteVaultMessage(dataDir, missing));
+    }
+    if (existsSync(dataDir) && readdirSync(dataDir).length > 0) {
+      throw new Error(DATA_DIR_NOT_EMPTY_FOR_CREATE);
+    }
   }
-  if (!controlExisted && existingContent) {
-    throw new Error(AUDIT_ANCHOR_MISMATCH);
+
+  // Schema / chmod only after completeness is decided — refuse must keep 0755.
+  if (complete) {
+    precheckVaultFiles(dataDir, master, {
+      ...(opts.auditChainVerify ? { auditChainVerify: true } : {}),
+      requireInitialized: true,
+    });
+  } else if (creating) {
+    precheckVaultFiles(dataDir, master, opts);
   }
+
   if (!readOnly) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     chmodSync(dataDir, 0o700);
@@ -453,15 +531,16 @@ export function openVault(
   const store = openDomainStore(
     dataDir,
     (domain) => keyProvider.deriveKeys(master, domain).domainKey,
-    { readonly: readOnly },
+    { readonly: readOnly, allowCreate: creating },
   );
   const controlDb = openSqlCipher(controlPath, deriveControlKey(master), {
     readonly: readOnly,
   });
   let auditDb: ReturnType<typeof openSqlCipher> | undefined;
+  let auditAbsent = false;
   try {
     if (schemaIsEmpty(controlDb)) {
-      if (readOnly || existingContent) {
+      if (readOnly || !creating) {
         throw new Error(AUDIT_ANCHOR_MISMATCH);
       }
       applyControlMigration(controlDb);
@@ -469,45 +548,54 @@ export function openVault(
     }
     assertControlSchema(controlDb);
     const anchor = controlDb.readAuditAnchor();
-    if (!existsSync(auditPath)) {
-      if (readOnly || ((anchor !== undefined && anchor.entry_count > 0) && !allowReset)) {
-        throw new Error(AUDIT_ANCHOR_MISMATCH);
+    if (!vaultFilePresent(auditPath)) {
+      if (auditMissingForReset) {
+        auditAbsent = true;
+      } else if (readOnly || !creating) {
+        throw new Error(incompleteVaultMessage(dataDir, missingVaultFiles(dataDir)));
       }
-      if (allowReset && anchor !== undefined && anchor.entry_count > 0) {
-        // reset-audit will replace the missing log; open an empty one first.
-        auditDb = openSqlCipher(auditPath, keys.auditDbKey);
+    }
+    if (!auditAbsent) {
+      if (auditDb === undefined) {
+        auditDb = openSqlCipher(auditPath, keys.auditDbKey, { readonly: readOnly });
+      }
+      const auditWasEmpty = schemaIsEmpty(auditDb);
+      if (auditWasEmpty) {
+        if (readOnly || !creating) {
+          throw new Error(incompleteVaultMessage(dataDir, [DATA_FILES.audit]));
+        }
         applyAuditMigration(auditDb);
-        assertAuditSchema(auditDb);
       }
-    }
-    if (auditDb === undefined) {
-      auditDb = openSqlCipher(auditPath, keys.auditDbKey, { readonly: readOnly });
-    }
-    const auditWasEmpty = schemaIsEmpty(auditDb);
-    if (auditWasEmpty) {
-      if (readOnly || ((anchor !== undefined && anchor.entry_count > 0) && !allowReset)) {
+      if (!schemaIsEmpty(auditDb)) {
+        if (readOnly) assertAuditSchemaForChainVerify(auditDb);
+        else assertAuditSchema(auditDb);
+      }
+      const diagnosis: AuditChainDiagnosis | { authentic: false; reason: "missing"; first_broken_index: null; entry_count: number } =
+        schemaIsEmpty(auditDb)
+          ? { authentic: false, reason: "missing", first_broken_index: null, entry_count: 0 }
+          : diagnoseAuditChain(auditDb, keys.auditChainHmacKey);
+      const authentic = diagnosis.authentic;
+      const relation = schemaIsEmpty(auditDb)
+        ? "broken"
+        : auditMatchesAnchor(auditDb, anchor, authentic);
+      if (!schemaIsEmpty(auditDb) && !authentic && !readOnly && !allowReset) {
+        const firstBroken =
+          diagnosis.authentic === false && diagnosis.reason === "chain_broken"
+            ? diagnosis.first_broken_index
+            : null;
+        throw new Error(auditChainNotAuthenticMessage(dataDir, firstBroken));
+      }
+      if (relation === "broken" && !readOnly && !allowReset) {
         throw new Error(AUDIT_ANCHOR_MISMATCH);
       }
-      applyAuditMigration(auditDb);
-    }
-    if (!schemaIsEmpty(auditDb)) {
-      if (readOnly) assertAuditSchemaForChainVerify(auditDb);
-      else assertAuditSchema(auditDb);
-    }
-    const relation = schemaIsEmpty(auditDb)
-      ? "broken"
-      : auditMatchesAnchor(
-          auditDb,
-          anchor,
-          auditChainAuthentic(auditDb, keys.auditChainHmacKey),
-        );
-    if (relation === "broken" && !readOnly && !allowReset) {
-      throw new Error(AUDIT_ANCHOR_MISMATCH);
-    }
-    if (relation === "recover" && !readOnly) {
-      const state = auditDb.auditLogState();
-      if (state.tip === undefined) throw new Error(AUDIT_ANCHOR_MISMATCH);
-      controlDb.writeAuditAnchor(state.count, state.tip);
+      if (relation === "recover" && !readOnly) {
+        const state = auditDb.auditLogState();
+        if (state.tip === undefined) throw new Error(AUDIT_ANCHOR_MISMATCH);
+        controlDb.writeAuditAnchor(state.count, state.tip);
+      }
+      if (!schemaIsEmpty(auditDb) && !allowReset) {
+        assertResetArchivesIntact(dataDir, auditDb.readAuditSnapshot().rows);
+      }
     }
   } catch (err) {
     store.close();
@@ -515,21 +603,35 @@ export function openVault(
     controlDb.close();
     throw err;
   }
-  if (auditDb === undefined) throw new Error(AUDIT_ANCHOR_MISMATCH);
+  if (auditDb === undefined && !auditAbsent) throw new Error(AUDIT_ANCHOR_MISMATCH);
   try {
     assertCanonicalStoredSources(controlDb, store);
   } catch (err) {
     store.close();
-    auditDb.close();
+    auditDb?.close();
     controlDb.close();
     throw err;
   }
-  let activeAuditDb = auditDb;
+  let activeAuditDb: ReturnType<typeof openSqlCipher> | undefined = auditDb;
 
-  let audit = openAuditLog(activeAuditDb, keys.auditChainHmacKey, controlDb, {
-    seedTip: !readOnly,
-    repairAnchor: !readOnly && !allowReset,
-  });
+  let audit = activeAuditDb
+    ? openAuditLog(activeAuditDb, keys.auditChainHmacKey, controlDb, {
+        seedTip: !readOnly && !auditAbsent,
+        repairAnchor: !readOnly && !allowReset,
+        ...(auditAbsent ? {} : { auditPath }),
+        dataDir,
+      })
+    : {
+        appendNow(): never {
+          throw new Error("audit log missing");
+        },
+        async append(): Promise<never> {
+          throw new Error("audit log missing");
+        },
+        verify() {
+          return { ok: false as const, reason: "chain_broken" as const };
+        },
+      };
   const tokens = createTokenService(controlDb);
   const record = (decision: AuditDecision, token_id: string) =>
     audit.append({ decision, token_id, ts: new Date().toISOString() });
@@ -539,13 +641,39 @@ export function openVault(
     previous_entry_count: number;
     previous_tip_hmac: string;
     resets: number;
+    archived_as: string | null;
+    archived_audit_sha256: string | null;
   } {
     if (!allowReset) throw new Error("reset-audit requires --acknowledge-loss");
     const previous = controlDb.readAuditAnchor();
     if (previous === undefined) throw new Error("audit anchor missing");
     const reset_at = new Date().toISOString();
+    const auditExisted = vaultFilePresent(auditPath) || existsSync(auditPath);
     let previous_audit_reset_hmac: string | null = null;
-    if (!schemaIsEmpty(activeAuditDb)) {
+    let archived_entry_count = 0;
+    let first_broken_index: number | null = null;
+    let reason:
+      | "chain_broken"
+      | "tip_mismatch"
+      | "anchor_mismatch"
+      | "missing" = "missing";
+
+    if (activeAuditDb !== undefined && !schemaIsEmpty(activeAuditDb)) {
+      const diagnosis = diagnoseAuditChain(activeAuditDb, keys.auditChainHmacKey);
+      archived_entry_count = diagnosis.entry_count;
+      if (diagnosis.authentic) {
+        const relation = auditMatchesAnchor(activeAuditDb, previous, true);
+        // R6: refuse reset when the journal is intact (authentic + anchor ok/recover).
+        if (relation !== "broken") {
+          throw new Error(AUDIT_JOURNAL_INTACT);
+        }
+        reason = "anchor_mismatch";
+      } else if (diagnosis.reason === "chain_broken") {
+        reason = "chain_broken";
+        first_broken_index = diagnosis.first_broken_index;
+      } else {
+        reason = "tip_mismatch";
+      }
       const { rows } = activeAuditDb.readAuditSnapshot();
       for (let i = rows.length - 1; i >= 0; i--) {
         const row = rows[i];
@@ -554,18 +682,72 @@ export function openVault(
           break;
         }
       }
+    } else {
+      reason = "missing";
     }
+
+    activeAuditDb?.close();
+    activeAuditDb = undefined;
+
+    let archived_as: string | null = null;
+    let archived_audit_sha256: string | null = null;
+    if (auditExisted) {
+      const stamp = reset_at.replace(/:/g, "-");
+      const archiveBase = path.join(dataDir, `audit.db.broken-${stamp}`);
+      const moves: Array<{ from: string; to: string }> = [
+        { from: auditPath, to: archiveBase },
+        { from: `${auditPath}-wal`, to: `${archiveBase}-wal` },
+        { from: `${auditPath}-shm`, to: `${archiveBase}-shm` },
+      ];
+      for (const m of moves) {
+        if (existsSync(m.to)) {
+          throw new Error(`audit archive target exists: ${path.basename(m.to)}`);
+        }
+      }
+      const done: Array<{ from: string; to: string }> = [];
+      try {
+        for (const m of moves) {
+          if (!existsSync(m.from)) continue;
+          // Archives must be regular files (R4); refuse symlinks.
+          if (!lstatSync(m.from).isFile()) {
+            throw new Error(
+              `audit archive source is not a regular file: ${path.basename(m.from)}`,
+            );
+          }
+          renameSync(m.from, m.to);
+          chmodSync(m.to, 0o600);
+          done.push(m);
+        }
+      } catch (err) {
+        for (const m of done.reverse()) {
+          try {
+            renameSync(m.to, m.from);
+          } catch {
+            // best-effort rollback
+          }
+        }
+        throw err;
+      }
+      archived_as = path.basename(archiveBase);
+      archived_audit_sha256 = createHash("sha256")
+        .update(readFileSync(archiveBase))
+        .digest("hex");
+    }
+
     const token_id = `audit_reset:${JSON.stringify({
       previous_entry_count: previous.entry_count,
       previous_tip_hmac: previous.tip_hmac,
       previous_audit_reset_hmac,
       reset_at,
+      archived_as,
+      archived_audit_sha256,
+      archived_entry_count,
+      first_broken_index,
+      reason,
+      expected_anchor_entry_count: previous.entry_count,
+      expected_anchor_tip_hmac: previous.tip_hmac,
     })}`;
-    activeAuditDb.close();
-    for (const suffix of ["", "-wal", "-shm"] as const) {
-      const file = `${auditPath}${suffix}`;
-      if (existsSync(file)) unlinkSync(file);
-    }
+
     const fresh = openSqlCipher(auditPath, keys.auditDbKey);
     applyAuditMigration(fresh);
     assertAuditSchema(fresh);
@@ -595,6 +777,8 @@ export function openVault(
     audit = openAuditLog(fresh, macKey, controlDb, {
       seedTip: false,
       repairAnchor: false,
+      auditPath,
+      dataDir,
     });
     const after = controlDb.readAuditAnchor();
     return {
@@ -602,6 +786,8 @@ export function openVault(
       previous_entry_count: previous.entry_count,
       previous_tip_hmac: previous.tip_hmac,
       resets: after?.reset_count ?? 0,
+      archived_as,
+      archived_audit_sha256,
     };
   }
 
@@ -1283,7 +1469,7 @@ export function openVault(
     resetAudit,
     close() {
       store.close();
-      activeAuditDb.close();
+      activeAuditDb?.close();
       controlDb.close();
     },
   };

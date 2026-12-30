@@ -12,6 +12,7 @@ import {
 import { openDomainDb } from "./domain-db.js";
 import {
   assertDomainSchema,
+  incompleteVaultMessage,
   precheckExistingSchema,
   schemaIsEmpty,
 } from "./schema-check.js";
@@ -95,10 +96,11 @@ export type DomainStore = DomainStoragePort<Domain> & {
 export function openDomainStore(
   dataDir: string,
   keyFor: (domain: Domain) => Uint8Array,
-  opts: { readonly?: boolean } = {},
+  opts: { readonly?: boolean; allowCreate?: boolean } = {},
 ): DomainStore {
   const handles = new Map<Domain, AnyDomainDb>();
   const connections = new Map<object, SealedSqlCipherDb>();
+  const allowCreate = opts.allowCreate === true;
 
   const opened: SealedSqlCipherDb[] = [];
   try {
@@ -106,6 +108,9 @@ export function openDomainStore(
       const file = path.join(dataDir, DATA_FILES[domain]);
       precheckExistingSchema(file, keyFor(domain), assertDomainSchema);
       if (opts.readonly && !existsSync(file)) continue;
+      if (!opts.readonly && !allowCreate && !existsSync(file)) {
+        throw new Error(incompleteVaultMessage(dataDir, [DATA_FILES[domain]]));
+      }
       const conn = openSqlCipher(
         file,
         keyFor(domain),
@@ -113,6 +118,9 @@ export function openDomainStore(
       );
       opened.push(conn);
       if (!opts.readonly && schemaIsEmpty(conn)) {
+        if (!allowCreate) {
+          throw new Error(incompleteVaultMessage(dataDir, [DATA_FILES[domain]]));
+        }
         conn.initializeDomain(SENSITIVITY_FLOOR[domain], () => {
           assertDomainSchema(conn);
         });

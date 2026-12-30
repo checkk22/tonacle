@@ -22,7 +22,11 @@ import {
   tryAcquireExclusiveServeLock,
   type HeldServeLock,
 } from "./vault/serve-lock.js";
-import { DATA_DIR_NOT_FOUND } from "./storage/schema-check.js";
+import {
+  assertDataDirPathSafe,
+  DATA_DIR_NOT_FOUND,
+} from "./storage/schema-check.js";
+import { AuditStateDesyncError } from "./vault/audit.js";
 import { openVault, type Vault } from "./vault/vault.js";
 
 const USAGE =
@@ -171,6 +175,7 @@ async function main(argv: string[]): Promise<void> {
   if (!serving && !adminOk) throw new Error(USAGE);
 
   const dataDir = need(flags, "data-dir");
+  assertDataDirPathSafe(dataDir);
   const source = keySource(flags);
   const bind = flags["http-bind"] ?? "127.0.0.1";
   const listenPort = integer(flags["http-port"] ?? "0", "http-port", 65535);
@@ -211,8 +216,9 @@ async function main(argv: string[]): Promise<void> {
     life.push({
       name: "flock",
       release: () => {
-        serveLock?.release();
+        const releasing = serveLock?.release();
         serveLock = undefined;
+        return releasing;
       },
     });
   } else if (sub === "reset-audit") {
@@ -227,9 +233,12 @@ async function main(argv: string[]): Promise<void> {
     vault = openVault(dataDir, await keyProvider.resolveMasterKey(source), {
       auditChainVerify: sub === "verify-audit",
       allowAuditReset: sub === "reset-audit",
+      // Only serve may create a vault; admin/import refuse an empty data-dir.
+      requireExistingVault: !serving,
     });
   } catch (err) {
-    serveLock?.release();
+    await serveLock?.release();
+    serveLock = undefined;
     throw err;
   }
 
@@ -251,12 +260,32 @@ async function main(argv: string[]): Promise<void> {
       process.stdout.write(`${JSON.stringify(await run(vault, flags, applePath))}\n`);
     } finally {
       vault.close();
-      serveLock?.release();
+      await serveLock?.release();
+      serveLock = undefined;
     }
     return;
   }
 
   let mqttBridge: MqttBridge | undefined;
+  let stopping = false;
+  const stop = (exitCode = 0) => {
+    if (stopping) return;
+    stopping = true;
+    // LIFO: HTTP → MQTT → vault → flock. On hang, process.exit drops the
+    // flock via stdin-pipe death — never release flock before the others.
+    life.stop().then(
+      () => {
+        process.exit(exitCode);
+      },
+      () => {
+        process.exit(exitCode);
+      },
+    );
+    setTimeout(() => {
+      process.exit(exitCode);
+    }, 5_000);
+  };
+
   try {
     const mqttConfigPath = flags["mqtt-config"];
     if (mqttConfigPath !== undefined) {
@@ -265,7 +294,15 @@ async function main(argv: string[]): Promise<void> {
         ingestPoint: (sub, occurred_at, value) => vault.ingestMqttPoint(sub, occurred_at, value),
         ingestState: (sub, occurred_at, value) => vault.ingestMqttState(sub, occurred_at, value),
         audit: (decision, token_id) => {
-          vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
+          try {
+            vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
+          } catch (err) {
+            if (err instanceof AuditStateDesyncError) {
+              process.stderr.write(`${err.message}\n`);
+              stop(1);
+            }
+            throw err;
+          }
         },
       });
       life.push({
@@ -286,6 +323,7 @@ async function main(argv: string[]): Promise<void> {
     ...(publicPort !== undefined ? { publicPort } : {}),
     containerBindAny,
     inContainer,
+    onAuditDesync: () => stop(1),
   });
   life.push({
     name: "http",
@@ -305,26 +343,8 @@ async function main(argv: string[]): Promise<void> {
     process.stdout.write(ready);
   }
 
-  let stopping = false;
-  const stop = () => {
-    if (stopping) return;
-    stopping = true;
-    // LIFO: HTTP → MQTT → vault → flock. On hang, process.exit drops the
-    // flock via stdin-pipe death — never release flock before the others.
-    life.stop().then(
-      () => {
-        process.exit(0);
-      },
-      () => {
-        process.exit(0);
-      },
-    );
-    setTimeout(() => {
-      process.exit(0);
-    }, 5_000);
-  };
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
+  process.once("SIGTERM", () => stop(0));
+  process.once("SIGINT", () => stop(0));
 }
 
 main(process.argv.slice(2)).catch((err: unknown) => {

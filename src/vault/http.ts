@@ -1,10 +1,13 @@
 import { lstatSync, type Stats } from "node:fs";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { AuditStateDesyncError } from "./audit.js";
 import { denialReply, handleMcp, type GatewayReply } from "./gateway.js";
 import type { Vault } from "./vault.js";
 
 export const MAX_BODY_BYTES = 64 * 1024;
+
+type GatewayReplyExt = GatewayReply & { desync?: boolean };
 
 const httpError = (status: number, code: string): GatewayReply => ({
   status,
@@ -139,6 +142,7 @@ export type StartServerOptions = {
   readonly publicPort?: number;
   readonly containerBindAny?: boolean;
   readonly inContainer?: boolean;
+  readonly onAuditDesync?: () => void;
 };
 
 async function readBody(req: IncomingMessage): Promise<string | null> {
@@ -187,24 +191,34 @@ export async function startServer(
     /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] ?? "";
 
   /** Every refusal of an identified token is audited once, whatever layer refused it. */
-  async function handle(req: IncomingMessage): Promise<GatewayReply> {
-    const reply = await route(req).catch(() =>
-      req.url === "/mcp" ? denialReply(null) : httpError(500, "INTERNAL"),
-    );
+  async function handle(req: IncomingMessage): Promise<GatewayReplyExt> {
+    let desync = false;
+    const reply = await route(req).catch((err: unknown): GatewayReply => {
+      if (err instanceof AuditStateDesyncError) {
+        process.stderr.write(`${err.message}\n`);
+        desync = true;
+        return req.url === "/mcp" ? denialReply(null) : httpError(500, "INTERNAL");
+      }
+      return req.url === "/mcp" ? denialReply(null) : httpError(500, "INTERNAL");
+    });
     const refused = reply.status >= 400 || (reply.body as { error?: unknown } | undefined)?.error !== undefined;
     // GET /mcp is the MCP client's routine probe for an optional event stream.
     const probe = req.method === "GET" && req.url === "/mcp" && reply.status === 405;
-    if (refused && !reply.audited && !probe) {
+    if (refused && !reply.audited && !probe && !desync) {
       try {
         const token_id = vault.tokens.auditIdOf(bearer(req));
         if (token_id !== "unknown") {
           await vault.audit.append({ decision: "deny", token_id, ts: new Date().toISOString() });
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof AuditStateDesyncError) {
+          process.stderr.write(`${err.message}\n`);
+          desync = true;
+        }
         // The request stays refused even if the audit log is unavailable.
       }
     }
-    return reply;
+    return desync ? { ...reply, desync: true } : reply;
   }
 
   async function route(req: IncomingMessage): Promise<GatewayReply> {
@@ -255,7 +269,13 @@ export async function startServer(
 
   const server = createServer({ requestTimeout: 10_000 }, (req, res) => {
     handle(req)
-      .then((reply) => send(res, reply))
+      .then((reply) => {
+        send(res, reply);
+        // Stop only after the 500 is on the wire so clients observe it.
+        if (reply.desync) {
+          setImmediate(() => opts.onAuditDesync?.());
+        }
+      })
       .catch(() => res.destroy());
   });
   server.listen(listenPort, bind);

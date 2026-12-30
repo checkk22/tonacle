@@ -98,8 +98,14 @@ export {
 } from "./mqtt-harness.js";
 export type { HarnessMqttConfig } from "./mqtt-harness.js";
 export { seedHomeStatePoints } from "./state-seed.js";
-export { startServer } from "./server.js";
-export { createWorkspace } from "./workspace.js";
+export { startServer, waitForServeExit } from "./server.js";
+export {
+  assertDataDirMode,
+  assertNoVaultDatabases,
+  createWorkspace,
+  ensureEmptyDataDir,
+  seedUnrelatedDataFile,
+} from "./workspace.js";
 export { connectMcp } from "./mcp.js";
 export { clearReadyFile, dbByteLength } from "./disk.js";
 
@@ -112,15 +118,29 @@ export {
 export { callToolCaptured, listToolNames, rawOpaqueErrorCanonical } from "./mcp.js";
 export { ingestEvent } from "./ingest.js";
 export { assertMcpAuthorityTable, postWithAuthority } from "./http-authority.js";
-export { mintIngestToken } from "./cli.js";
 export {
+  assertBrokenAuditArchive,
   countDecisions,
   countTokenId,
   dropAuditInsertAbort,
+  expectArchivedAuditChainInvalid,
   installAuditInsertAbort,
+  listBrokenAuditArchives,
   mutateAuditViaFile,
+  assertAuditResetArchiveFields,
+  assertAuditResetMissingFields,
+  breakAuditJournalFile,
+  parseAuditResetPayload,
+  replaceVaultDbWithSymlink,
+  tamperBrokenAuditArchive,
 } from "./audit.js";
-export { mintMcpToken, revokeToken, rotateToken, runTonacle } from "./cli.js";
+export {
+  mintIngestToken,
+  mintMcpToken,
+  revokeToken,
+  rotateToken,
+  runTonacle,
+} from "./cli.js";
 export { dbPath, readDbBytes } from "./disk.js";
 
 // Fixtures and contract constants

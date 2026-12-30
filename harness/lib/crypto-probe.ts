@@ -47,6 +47,19 @@ export function deriveControlKey(master: string): Buffer {
   );
 }
 
+/** Product-distinct chain HMAC key (info tonacle-audit-chain-hmac). */
+export function deriveAuditChainHmacKey(master: string): Buffer {
+  return Buffer.from(
+    hkdfSync(
+      "sha256",
+      Buffer.from(master, "utf8"),
+      Buffer.from(CRYPTO.hkdfSalt, "utf8"),
+      Buffer.from("tonacle-audit-chain-hmac", "utf8"),
+      32,
+    ),
+  );
+}
+
 /** Prove SQLCipher key isolation across domain DB files. */
 export function assertDistinctDomainKeys(
   dataDir: string,

@@ -9,11 +9,20 @@ import {
   openSync,
   readFileSync,
   readSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { VaultMutations } from "./types.js";
+import {
+  diagnoseFixtureAuditChain,
+  FixtureAuditStateDesyncError,
+  resetAuditWithArchive,
+  seedRuntimeAuditExpect,
+  verifyAuditChain,
+  verifyFixtureResetArchives,
+} from "./audit-log.js";
 import {
   ingest,
   loadVault,
@@ -21,7 +30,6 @@ import {
   mintMcp,
   revoke,
   rotateMcp,
-  verifyAuditChain,
 } from "./ops.js";
 import { importAppleHealth } from "./apple-health.js";
 import { importCsv } from "./csv-week.js";
@@ -32,8 +40,67 @@ import {
   tryAcquireExclusiveServeLock,
   type HeldServeLock,
 } from "./serve-lock.js";
-import type { Domain, McpTokenPolicy } from "../../../lib/contract.js";
+import {
+  CLOSED_DOMAINS,
+  DATA_FILES,
+  type Domain,
+  type McpTokenPolicy,
+} from "../../../lib/contract.js";
 import { TEST_MASTER_PASSPHRASE } from "../../../lib/contract.js";
+
+const REQUIRED_FIXTURE_FILES = [
+  ...CLOSED_DOMAINS.map((d) => DATA_FILES[d]),
+  DATA_FILES.audit,
+  "meta.db",
+] as const;
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function vaultFilePresent(
+  filePath: string,
+  mutations: VaultMutations = {},
+): boolean {
+  if (!existsSync(filePath)) return false;
+  try {
+    const st = mutations.followVaultSymlinks
+      ? statSync(filePath)
+      : lstatSync(filePath);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function missingFixtureVaultFiles(
+  dataDir: string,
+  mutations: VaultMutations = {},
+): string[] {
+  return REQUIRED_FIXTURE_FILES.filter(
+    (name) => !vaultFilePresent(path.join(dataDir, name), mutations),
+  );
+}
+
+function fixtureVaultTouched(dataDir: string): boolean {
+  return REQUIRED_FIXTURE_FILES.some((name) => existsSync(path.join(dataDir, name)));
+}
+
+function fixtureVaultComplete(
+  dataDir: string,
+  mutations: VaultMutations = {},
+): boolean {
+  return missingFixtureVaultFiles(dataDir, mutations).length === 0;
+}
+
+function auditMissingOnlyForReset(
+  dataDir: string,
+  mutations: VaultMutations,
+): boolean {
+  if (mutations.refuseMissingAuditReset) return false;
+  const missing = missingFixtureVaultFiles(dataDir, mutations);
+  return missing.length === 1 && missing[0] === DATA_FILES.audit;
+}
 
 type LifeResource = { name: string; release: () => void | Promise<void> };
 
@@ -258,22 +325,103 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   life.push({
     name: "flock",
     release: () => {
-      serveLock?.release();
+      const releasing = serveLock?.release();
       serveLock = undefined;
+      return releasing;
     },
   });
 
   const master = readMasterKey(argv);
+  if (fixtureVaultTouched(dataDir) && !fixtureVaultComplete(dataDir, mutations)) {
+    throw new Error(
+      `incomplete vault in ${shellSingleQuote(dataDir)}; missing: ${missingFixtureVaultFiles(dataDir, mutations).join(", ")}`,
+    );
+  }
   const vp = loadVault(dataDir, master, mutations);
+  seedRuntimeAuditExpect(vp);
+  if (!mutations.skipAuditOpenAuthenticCheck) {
+    const diagnosis = diagnoseFixtureAuditChain(vp);
+    if (!diagnosis.ok) {
+      const indexPart =
+        diagnosis.reason === "chain_broken"
+          ? ` (first broken index: ${diagnosis.first_broken_index})`
+          : "";
+      const dirArg = mutations.unquotedAuditChainDataDir
+        ? dataDir
+        : shellSingleQuote(dataDir);
+      throw new Error(
+        [
+          `audit chain is not authentic${indexPart}.`,
+          "Copy the data directory before any recovery action.",
+          "Restore a cold backup of the data directory.",
+          "If none is available, run:",
+          `tonacle admin reset-audit --acknowledge-loss --data-dir ${dirArg} --master-key-file <key>.`,
+          "That command archives the broken audit journal as audit.db.broken-<timestamp> and starts a new chain; domain data is preserved.",
+        ].join(" "),
+      );
+    }
+  }
+  if (!mutations.skipResetArchiveHashVerify) {
+    verifyFixtureResetArchives(vp);
+  }
   life.push({
     name: "vault",
     release: () => undefined,
   });
 
   let mqttStop: (() => Promise<void>) | undefined;
+  let stopping = false;
+  const httpHolder: { server?: ReturnType<typeof createServer> } = {};
+  const shutdown = (exitCode = 0) => {
+    if (stopping) return;
+    stopping = true;
+    const exitSoon = () => {
+      setTimeout(() => process.exit(exitCode), 5_000);
+    };
+    if (mutations.serveReleaseFlockFirst) {
+      // Mutant: free the flock before MQTT/HTTP teardown.
+      const mutantStop = async () => {
+        await serveLock?.release();
+        serveLock = undefined;
+        const wait = mqttStopDelayMs();
+        if (wait > 0) await delay(wait);
+        if (mqttStop) {
+          try {
+            await mqttStop();
+          } catch {
+            // ignore
+          }
+        }
+        await new Promise<void>((resolve) => {
+          httpHolder.server?.close(() => resolve());
+        });
+        process.exit(exitCode);
+      };
+      mutantStop().then(
+        () => undefined,
+        () => {
+          process.exit(exitCode);
+        },
+      );
+      exitSoon();
+      return;
+    }
+    life.stop().then(
+      () => {
+        process.exit(exitCode);
+      },
+      () => {
+        process.exit(exitCode);
+      },
+    );
+    exitSoon();
+  };
+
   if (mqttConfigPath) {
     const cfg = parseFixtureMqttConfig(readFixtureMqttConfigFile(mqttConfigPath), mutations);
-    const bridge = startFixtureMqttBridge(vp, cfg, mutations);
+    const bridge = startFixtureMqttBridge(vp, cfg, mutations, {
+      onAuditDesync: () => shutdown(1),
+    });
     mqttStop = () => bridge.stop();
     life.push({
       name: "mqtt",
@@ -335,13 +483,26 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
     handle().then(
       () => undefined,
       (err: unknown) => {
+        const desync = err instanceof FixtureAuditStateDesyncError;
         const msg = err instanceof Error ? err.message : String(err);
-        if (!res.headersSent) writeJson(res, 500, { error: { code: "INTERNAL", message: "error" } });
-        else res.end();
-        process.stderr.write(`request error: ${msg.includes(TEST_MASTER_PASSPHRASE) ? "redacted" : msg}\n`);
+        if (!res.headersSent) {
+          writeJson(
+            res,
+            500,
+            desync
+              ? { error: { code: "INTERNAL" } }
+              : { error: { code: "INTERNAL", message: "error" } },
+          );
+        } else res.end();
+        process.stderr.write(
+          `${desync ? msg : `request error: ${msg.includes(TEST_MASTER_PASSPHRASE) ? "redacted" : msg}`}\n`,
+        );
+        // Stop after the 500 is written so clients observe status 500.
+        if (desync) setImmediate(() => shutdown(1));
       },
     );
   });
+  httpHolder.server = server;
 
   await new Promise<void>((resolve) => {
     server.listen(port, bind, () => resolve());
@@ -365,53 +526,8 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
       }),
   });
 
-  let stopping = false;
-  const shutdown = () => {
-    if (stopping) return;
-    stopping = true;
-    const exitSoon = () => {
-      setTimeout(() => process.exit(0), 5_000);
-    };
-    if (mutations.serveReleaseFlockFirst) {
-      // Mutant: free the flock before MQTT/HTTP teardown.
-      const mutantStop = async () => {
-        serveLock?.release();
-        serveLock = undefined;
-        const wait = mqttStopDelayMs();
-        if (wait > 0) await delay(wait);
-        if (mqttStop) {
-          try {
-            await mqttStop();
-          } catch {
-            // ignore
-          }
-        }
-        await new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        });
-        process.exit(0);
-      };
-      mutantStop().then(
-        () => undefined,
-        () => {
-          process.exit(0);
-        },
-      );
-      exitSoon();
-      return;
-    }
-    life.stop().then(
-      () => {
-        process.exit(0);
-      },
-      () => {
-        process.exit(0);
-      },
-    );
-    exitSoon();
-  };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", () => shutdown(0));
+  process.on("SIGINT", () => shutdown(0));
 }
 
 async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void> {
@@ -421,6 +537,21 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
   const dataDir = flag(rest, "--data-dir");
   if (!dataDir) throw new Error("--data-dir required");
   if (!existsSync(dataDir)) throw new Error("data dir not found");
+  if (!mutations.adminCreatesMissingVault) {
+    if (!fixtureVaultTouched(dataDir)) {
+      throw new Error(
+        `no vault in ${shellSingleQuote(dataDir)}; create one with tonacle serve --data-dir ${shellSingleQuote(dataDir)}`,
+      );
+    }
+    if (
+      !fixtureVaultComplete(dataDir, mutations) &&
+      !(sub === "reset-audit" && auditMissingOnlyForReset(dataDir, mutations))
+    ) {
+      throw new Error(
+        `incomplete vault in ${shellSingleQuote(dataDir)}; missing: ${missingFixtureVaultFiles(dataDir, mutations).join(", ")}`,
+      );
+    }
+  }
 
   if (sub === "reset-audit") {
     if (!hasFlag(rest, "--acknowledge-loss")) {
@@ -432,10 +563,11 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
     }
     try {
       const master = readMasterKey(rest);
-      loadVault(dataDir, master, mutations);
-      process.stdout.write(`${JSON.stringify({ ok: true, resets: 1 })}\n`);
+      const vp = loadVault(dataDir, master, mutations);
+      const result = resetAuditWithArchive(vp);
+      process.stdout.write(`${JSON.stringify(result)}\n`);
     } finally {
-      lock.release();
+      await lock.release();
     }
     return;
   }
@@ -480,6 +612,12 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
     return;
   }
   if (sub === "verify-audit") {
+    try {
+      verifyFixtureResetArchives(vp);
+    } catch {
+      process.stdout.write(`${JSON.stringify({ ok: false, reason: "chain_broken" })}\n`);
+      process.exit(1);
+    }
     const result = verifyAuditChain(vp);
     if (result.ok) {
       process.stdout.write(`${JSON.stringify({ ok: true, entries: result.entries })}\n`);

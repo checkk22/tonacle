@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { AuditDecision } from "../contracts/audit.js";
 import { permissionDenied, toWireDenial } from "../contracts/denial.js";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
+import { AuditStateDesyncError } from "./audit.js";
 import { freshRequestId, policyEvaluator, type Vault } from "./vault.js";
 
 const toolName = (domain: string) => `${domain}_aggregate`;
@@ -29,7 +30,7 @@ async function dispatch(
   vault: Vault,
   rawToken: string,
   request: { method: string; params?: unknown },
-  state: { audited: boolean },
+  state: { audited: boolean; desync: boolean },
 ): Promise<Result> {
   const now = new Date();
   const requestId = freshRequestId();
@@ -59,7 +60,13 @@ async function dispatch(
     // An empty list is the refusal of this method for an identified token.
     const token_id = vault.tokens.auditIdOf(rawToken);
     if (domains.length === 0 && token_id !== "unknown") {
-      await vault.audit.append({ decision: "deny", token_id, ts: now.toISOString() });
+      try {
+        await vault.audit.append({ decision: "deny", token_id, ts: now.toISOString() });
+        state.audited = true;
+      } catch (err) {
+        if (err instanceof AuditStateDesyncError) state.desync = true;
+        throw err;
+      }
     }
     return {
       tools: domains.map((domain) => ({
@@ -76,13 +83,20 @@ async function dispatch(
   }
   if (request.method !== "tools/call") throw new Error("denied");
 
-  const log = (decision: AuditDecision) => {
+  const log = async (decision: AuditDecision) => {
+    try {
+      await vault.audit.append({
+        decision,
+        token_id: verified?.token.token_id ?? vault.tokens.auditIdOf(rawToken),
+        ts: now.toISOString(),
+      });
+    } catch (err) {
+      if (err instanceof AuditStateDesyncError) state.desync = true;
+      throw err;
+    }
+    // Only after a durable append — otherwise HTTP would skip the secondary
+    // deny audit and never set desync when the SDK turns a throw into a reply.
     state.audited = true;
-    return vault.audit.append({
-      decision,
-      token_id: verified?.token.token_id ?? vault.tokens.auditIdOf(rawToken),
-      ts: now.toISOString(),
-    });
   };
 
   let payload = null;
@@ -123,7 +137,7 @@ export async function handleMcp(
   rawToken: string,
   request: Request,
 ): Promise<GatewayReply> {
-  const state = { audited: false };
+  const state = { audited: false, desync: false };
   let id: unknown = null;
   const server = new Server(
     { name: "tonacle", version: "0.1.0" },
@@ -141,6 +155,8 @@ export async function handleMcp(
     });
     await server.connect(transport);
     const response = await transport.handleRequest(request, { parsedBody: message });
+    // SDK may turn a thrown desync into an error reply; surface it anyway.
+    if (state.desync) throw new AuditStateDesyncError();
     if (response.status === 202) return { status: 202, body: undefined };
     const reply = (await response.json()) as { result?: unknown; error?: unknown };
     // Whatever the SDK produced, only a result or the opaque envelope goes out.
@@ -148,7 +164,8 @@ export async function handleMcp(
       return { ...denialReply(id, response.status), audited: state.audited };
     }
     return { status: 200, body: { jsonrpc: "2.0", id, result: reply.result } };
-  } catch {
+  } catch (err) {
+    if (err instanceof AuditStateDesyncError) throw err;
     return { ...denialReply(id), audited: state.audited };
   } finally {
     await server.close();
