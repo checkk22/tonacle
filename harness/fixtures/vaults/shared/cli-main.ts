@@ -373,11 +373,10 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
     };
     if (mutations.serveReleaseFlockFirst) {
       // Mutant: free the flock before MQTT/HTTP teardown.
+      // No product/fixture env delay — F5 slows MQTT via the broker proxy.
       const mutantStop = async () => {
         await serveLock?.release();
         serveLock = undefined;
-        const wait = mqttStopDelayMs();
-        if (wait > 0) await delay(wait);
         if (mqttStop) {
           try {
             await mqttStop();
