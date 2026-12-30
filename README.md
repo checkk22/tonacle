@@ -103,7 +103,7 @@ docker compose up --build -d
 - Clé maître via secret Docker (`secrets/master.key` → `/run/secrets/master_key`), lue avec `--master-key-file` (`O_NOFOLLOW` + fichier régulier mode `0400`/`0600`) — **jamais** en variable d’environnement. Sur l’hôte : `sudo chown 10001:10001 <clé> && sudo chmod 0400`.
 - Port publié sur `127.0.0.1:8787` uniquement (v0.1 : loopback hôte seulement ; l’accès LAN viendra plus tard derrière un reverse proxy TLS). Dans le conteneur : `--http-bind 0.0.0.0 --public-port 8787 --container-bind-any` (CMD de l’image) ; détection conteneur via `/.dockerenv` ou `/run/.containerenv` (fichier régulier appartenant à root) — pas de variable d’environnement. Allowlist Host/Origin exacte `127.0.0.1:8787` / `localhost:8787`. Hors conteneur, `0.0.0.0` est refusé (une variable d’environnement ne suffit pas) ; `::` est toujours refusé.
 - Conteneur `read_only`, `cap_drop: [ALL]` (aucune `cap_add`), `no-new-privileges`.
-- Isolation du client IA : voir [docs/isoler-coffre-client-ia.md](docs/isoler-coffre-client-ia.md).
+- Isolation du client IA : voir [docs/isoler-coffre-client-ia.md](docs/isoler-coffre-client-ia.md). Branchement Cursor / Claude Desktop : [docs/clients-ia.md](docs/clients-ia.md) (`npm run docker:prove-mcp`).
 
 Admin (jetons, audit) pendant que `serve` tourne — l’UID par défaut est déjà `10001` :
 
