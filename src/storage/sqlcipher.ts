@@ -574,7 +574,14 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       return raw
         .prepare(
           `SELECT type, name, tbl_name, sql FROM sqlite_schema
-           WHERE name NOT LIKE 'sqlite_%'
+           WHERE name NOT IN (
+             'sqlite_sequence',
+             'sqlite_stat1',
+             'sqlite_stat2',
+             'sqlite_stat3',
+             'sqlite_stat4'
+           )
+             AND name NOT GLOB 'sqlite_autoindex_*'
            ORDER BY type, name`,
         )
         .all() as {

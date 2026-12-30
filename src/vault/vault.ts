@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
   type AggregatePayload,
@@ -32,7 +32,13 @@ import { normalizeInstant } from "../contracts/time.js";
 import { newRequestId } from "../contracts/tokens.js";
 import { openDomainStore } from "../storage/domains.js";
 import { applyAuditMigration, applyControlMigration } from "../storage/migrate.js";
-import { assertAuditSchema, assertControlSchema } from "../storage/schema-check.js";
+import {
+  assertAuditSchema,
+  assertControlSchema,
+  assertDomainSchema,
+  precheckExistingSchema,
+  schemaIsEmpty,
+} from "../storage/schema-check.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { openAuditLog } from "./audit.js";
 import {
@@ -149,7 +155,29 @@ function weekSeries(
   return series.length > 0 ? series.slice(-MAX_WEEK_BUCKETS) : null;
 }
 
+function precheckVaultFiles(dataDir: string, master: Uint8Array): void {
+  if (!existsSync(dataDir)) return;
+  for (const domain of CLOSED_DOMAINS) {
+    precheckExistingSchema(
+      path.join(dataDir, DATA_FILES[domain]),
+      keyProvider.deriveKeys(master, domain).domainKey,
+      assertDomainSchema,
+    );
+  }
+  precheckExistingSchema(
+    path.join(dataDir, DATA_FILES.audit),
+    keyProvider.deriveKeys(master, "health").auditDbKey,
+    assertAuditSchema,
+  );
+  precheckExistingSchema(
+    path.join(dataDir, CONTROL_DB_FILE),
+    deriveControlKey(master),
+    assertControlSchema,
+  );
+}
+
 export function openVault(dataDir: string, master: Uint8Array) {
+  precheckVaultFiles(dataDir, master);
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   chmodSync(dataDir, 0o700);
   const keys = keyProvider.deriveKeys(master, "health");
@@ -157,14 +185,13 @@ export function openVault(dataDir: string, master: Uint8Array) {
     dataDir,
     (domain) => keyProvider.deriveKeys(master, domain).domainKey,
   );
-  const auditDb = openSqlCipher(path.join(dataDir, DATA_FILES.audit), keys.auditDbKey);
-  applyAuditMigration(auditDb);
-  const controlDb = openSqlCipher(
-    path.join(dataDir, CONTROL_DB_FILE),
-    deriveControlKey(master),
-  );
-  applyControlMigration(controlDb);
+  const auditPath = path.join(dataDir, DATA_FILES.audit);
+  const auditDb = openSqlCipher(auditPath, keys.auditDbKey);
+  const controlPath = path.join(dataDir, CONTROL_DB_FILE);
+  const controlDb = openSqlCipher(controlPath, deriveControlKey(master));
   try {
+    if (schemaIsEmpty(auditDb)) applyAuditMigration(auditDb);
+    if (schemaIsEmpty(controlDb)) applyControlMigration(controlDb);
     assertAuditSchema(auditDb);
     assertControlSchema(controlDb);
   } catch (err) {

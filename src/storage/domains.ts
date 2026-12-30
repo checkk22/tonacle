@@ -10,7 +10,11 @@ import {
 } from "../contracts/sensitivity.js";
 import { openDomainDb } from "./domain-db.js";
 import { applyDomainMigration } from "./migrate.js";
-import { assertDomainSchema } from "./schema-check.js";
+import {
+  assertDomainSchema,
+  precheckExistingSchema,
+  schemaIsEmpty,
+} from "./schema-check.js";
 import {
   openSqlCipher,
   type FrozenWeekKey,
@@ -63,10 +67,13 @@ export function openDomainStore(
   try {
     for (const domain of CLOSED_DOMAINS) {
       const file = path.join(dataDir, DATA_FILES[domain]);
+      precheckExistingSchema(file, keyFor(domain), assertDomainSchema);
       const conn = openSqlCipher(file, keyFor(domain));
       opened.push(conn);
-      applyDomainMigration(conn);
-      conn.installSensitivityFloor(SENSITIVITY_FLOOR[domain]);
+      if (schemaIsEmpty(conn)) {
+        applyDomainMigration(conn);
+        conn.installSensitivityFloor(SENSITIVITY_FLOOR[domain]);
+      }
       assertDomainSchema(conn);
       const handle = Object.freeze(openDomainDb(domain, file)) as AnyDomainDb;
       handles.set(domain, handle);
