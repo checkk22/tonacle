@@ -19,5 +19,9 @@ jobs:
       - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
         with:
           node-version: "22"
+      - name: Install host deps (SDK + pinned mcp-remote for client proof)
+        run: npm ci
       - name: Build image and run install smoke (no registry push)
         run: node scripts/docker-smoke.mjs
+      - name: Prove Streamable HTTP + mcp-remote stdio clients against Docker vault
+        run: npm run docker:prove-mcp

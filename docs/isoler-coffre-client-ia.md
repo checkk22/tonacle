@@ -61,6 +61,8 @@ Le client appelle `http://127.0.0.1:8787/mcp` avec `Authorization: Bearer <jeton
 
 Le serveur refuse tout `Host` hors `127.0.0.1:8787` / `localhost:8787` et tout `Origin` présent hors `http://127.0.0.1:8787` / `http://localhost:8787` (protection DNS rebinding ; pas de wildcard). Les cas refusés incluent notamment : Host absent, `evil.test`, mauvais port, `Origin: null`, `https://…`, Origin sur un autre port, Origin externe.
 
+Guide pas à pas Cursor + Claude Desktop (`mcp-remote`), rotation, checklist : [clients-ia.md](./clients-ia.md). Preuve CI : `npm run docker:prove-mcp`.
+
 ## Rotation en cas de fuite
 
 1. `tonacle admin revoke-token --token-id <id>` (via `docker compose exec` côté admin).
