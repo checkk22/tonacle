@@ -110,6 +110,19 @@ export function mutateAuditViaFile(
   const file = dbPath(opts.dataDir, "audit");
   const db = openSqlCipher(file, key);
   runWithCleanupSync(() => {
+    // Snapshot trigger SQL before drop so flip-decision can restore them.
+    // Leaving triggers dropped makes serve fail on schema mismatch and hides
+    // the authentic-chain open check (tip/count still match after a flip).
+    const triggerSql = (
+      db
+        .prepare(
+          `SELECT sql FROM sqlite_master
+           WHERE type = 'trigger'
+             AND (tbl_name = 'audit_entries' OR IFNULL(sql,'') LIKE '%audit_entries%')
+             AND sql IS NOT NULL`,
+        )
+        .all() as Array<{ sql: string }>
+    ).map((r) => r.sql);
     dropAuditTriggers(db);
 
     const rows = db
@@ -123,6 +136,9 @@ export function mutateAuditViaFile(
       const deny = rows.find((e) => e.decision === "deny");
       if (!deny) throw new Error("no deny row to flip");
       db.prepare("UPDATE audit_entries SET decision = 'allow' WHERE id = ?").run(deny.id);
+      for (const sql of triggerSql) {
+        db.exec(sql);
+      }
       return;
     }
     if (op === "delete-middle") {

@@ -12,8 +12,10 @@ import {
   assertEqual,
   assertLessThan,
   assertNoRawTokensOnDisk,
+  assertNoVaultDatabases,
   assertNotEqual,
   assertExcludes,
+  assertServeRefusesToStart,
   b4SmallBucketPolicy,
   b6PublicCappedPolicy,
   callToolCaptured,
@@ -21,6 +23,7 @@ import {
   dbPath,
   describe,
   emptyDomainsPolicy,
+  ensureEmptyDataDir,
   expectAuditChainInvalid,
   expectAuditChainValid,
   expectOpaqueDenial,
@@ -38,6 +41,7 @@ import {
   revokeToken,
   runTonacle,
   scenarioTest,
+  seedUnrelatedDataFile,
   sensitivityDowngradeEvents,
   withMcpSession,
   withOpenFd,
@@ -510,6 +514,113 @@ describe("Scenario B — merge-blocking invariants", () => {
             /* server accepted stdin master key */
           },
         );
+      });
+    },
+  );
+
+  scenarioTest(
+    "B9 serve refuses when an audit link is altered without recomputing HMACs",
+    async () => {
+      await withVaultSession(async (session) => {
+        const witness = await positiveWitnessHealthRead(session);
+        await withOpenMcp(witness, async () => {
+          await callToolCaptured(witness, "finance_aggregate", { metric: "x" });
+          await expectAuditChainValid({
+            dataDir: session.ws.dataDir,
+            masterKeyFile: session.ws.masterKeyFile,
+          });
+        });
+        // Stop serve but keep the on-disk vault (session.stop() would wipe it).
+        await session.server.stop();
+        mutateAuditViaFile(
+          {
+            dataDir: session.ws.dataDir,
+            masterKeyFile: session.ws.masterKeyFile,
+          },
+          "flip-decision",
+        );
+        await expectAuditChainInvalid({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+        });
+        await assertServeRefusesToStart({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+          readyFile: session.ws.readyFile + ".b9",
+          stderrIncludes: "audit chain is not authentic",
+        });
+      });
+    },
+  );
+
+  scenarioTest(
+    "B10 admin refuses an empty or unrelated data-dir; only serve creates a vault",
+    async () => {
+      await withWorkspace(async (ws) => {
+        ensureEmptyDataDir(ws);
+        const resetEmpty = await runTonacle([
+          "admin",
+          "reset-audit",
+          "--acknowledge-loss",
+          "--data-dir",
+          ws.dataDir,
+          "--master-key-file",
+          ws.masterKeyFile,
+        ]);
+        assertNotEqual(resetEmpty.code, 0, "reset-audit on empty data-dir");
+        assertEqual(
+          resetEmpty.stderr.includes("no vault in " + ws.dataDir),
+          true,
+          "empty data-dir message names the path",
+        );
+        assertEqual(
+          resetEmpty.stderr.includes("tonacle serve --data-dir " + ws.dataDir),
+          true,
+          "empty data-dir message names serve",
+        );
+        assertNoVaultDatabases(ws.dataDir);
+
+        seedUnrelatedDataFile(ws, "notes.txt");
+        const resetJunk = await runTonacle([
+          "admin",
+          "reset-audit",
+          "--acknowledge-loss",
+          "--data-dir",
+          ws.dataDir,
+          "--master-key-file",
+          ws.masterKeyFile,
+        ]);
+        assertNotEqual(resetJunk.code, 0, "reset-audit on unrelated file");
+        assertEqual(
+          resetJunk.stderr.includes("tonacle serve --data-dir " + ws.dataDir),
+          true,
+          "unrelated file message names serve",
+        );
+        assertNoVaultDatabases(ws.dataDir);
+
+        const importCsv = await runTonacle([
+          "admin",
+          "import-csv",
+          "--data-dir",
+          ws.dataDir,
+          "--master-key-file",
+          ws.masterKeyFile,
+          "--domain",
+          "health",
+          "--source",
+          "x",
+          "--sensitivity",
+          "secret",
+          "--file",
+          ws.masterKeyFile,
+        ]);
+        assertNotEqual(importCsv.code, 0, "import-csv on non-vault data-dir");
+        assertEqual(
+          importCsv.stderr.includes("no vault in " + ws.dataDir),
+          true,
+          "import-csv message names the path",
+        );
+        assertNoVaultDatabases(ws.dataDir);
       });
     },
   );

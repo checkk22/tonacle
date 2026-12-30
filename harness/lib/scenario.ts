@@ -99,7 +99,12 @@ export {
 export type { HarnessMqttConfig } from "./mqtt-harness.js";
 export { seedHomeStatePoints } from "./state-seed.js";
 export { startServer } from "./server.js";
-export { createWorkspace } from "./workspace.js";
+export {
+  assertNoVaultDatabases,
+  createWorkspace,
+  ensureEmptyDataDir,
+  seedUnrelatedDataFile,
+} from "./workspace.js";
 export { connectMcp } from "./mcp.js";
 export { clearReadyFile, dbByteLength } from "./disk.js";
 

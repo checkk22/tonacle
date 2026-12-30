@@ -290,11 +290,15 @@ L'ancre dans `control.db` protège contre un attaquant **sans** clé maître qui
 
 Chaque append d'audit écrit d'abord `audit.db`, puis avance l'ancre (`entry_count`, `tip_hmac`, `reset_count`) dans `control.db`. L'ouverture exige toujours que le HMAC de l'entrée n° `entry_count` de l'ancre (ou `GENESIS` si le compte vaut 0) soit égal à `tip_hmac`. Un écart authentique borné (au plus 2 entrées, y compris depuis une ancre à 0/`GENESIS`) peut être rattrapé au démarrage ; un échec d'écriture de l'ancre bloque ensuite toute opération auditée jusqu'au redémarrage.
 
-`tonacle admin verify-audit` est strictement en lecture seule (aucun chmod, aucune création). Un `--data-dir` absent est refusé (`data dir not found`) pour toute commande `admin` : seul `serve` initialise un coffre.
+`tonacle admin verify-audit` est strictement en lecture seule (aucun chmod, aucune création). Un `--data-dir` absent est refusé (`data dir not found`) pour toute commande `admin` : seul `serve` initialise un coffre. Un dossier existant mais vide, ou qui ne contient que des fichiers sans rapport avec le coffre, est également refusé par toute commande `admin` / import (message `no vault in <path>; create one with tonacle serve --data-dir <path>`).
 
-`serve` et `reset-audit` prennent un verrou exclusif `flock(1)` util-linux sur le data-dir. Ce verrou ne fonctionne que sous Linux. Si le binaire `flock` est absent, la commande refuse avec `serve lock unavailable` et ne crée rien.
+`serve` et `reset-audit` prennent un verrou exclusif `flock(1)` util-linux sur le data-dir. **Ce verrou est Linux-only** (binaire `flock` d’util-linux) : c’est un prérequis à lever avant toute release qui annoncerait macOS ou Windows. Si le binaire `flock` est absent ou ne peut pas être lancé, la commande refuse avec `serve lock unavailable` et ne crée rien. Un `--data-dir` qui pointe vers un fichier (et non un répertoire) est refusé avec `data dir is not a directory`.
+
+À l’ouverture, `serve` refuse si la chaîne d’audit n’est pas authentique (`audit chain is not authentic`), même lorsque le nombre d’entrées et le tip correspondent encore à l’ancre (un lien modifié sans recalcul des HMAC).
 
 Si le journal manque ou a été remis en arrière alors que les données de domaine sont intactes, le message indique `tonacle admin reset-audit --acknowledge-loss` (clé maître obligatoire ; refusé tant que `serve` tourne). Cette commande démarre une nouvelle chaîne, écrit une première entrée permanente `audit_reset` (ancien compte, ancien tip, date, et `previous_audit_reset_hmac` = HMAC de l'entrée `audit_reset` précédente lu **avant** l'effacement, ou `null` au premier reset). On ne conserve pas l'id d'une entrée supprimée. `verify-audit` authentifie la chaîne HMAC restante (une altération du champ sans HMAC valide échoue) et incrémente le compteur de réinitialisations. Après le wipe, `verify-audit` ne peut plus relire l'entrée `audit_reset` précédente pour recomparer son HMAC : le lien cryptographique conservé est uniquement la valeur enregistrée. Une perte non déclarée reste refusée.
+
+Les coffres créés avant le merge de #21 (chaîne `audit_reset` avec `previous_audit_reset_id`) ne sont pas pris en charge : il faut les recréer (nouveau data-dir + réimport).
 
 Une restauration complète et cohérente du dossier, faite à froid, rouvre le coffre normalement.
 

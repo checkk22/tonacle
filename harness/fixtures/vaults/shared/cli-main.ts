@@ -32,8 +32,21 @@ import {
   tryAcquireExclusiveServeLock,
   type HeldServeLock,
 } from "./serve-lock.js";
-import type { Domain, McpTokenPolicy } from "../../../lib/contract.js";
+import {
+  CLOSED_DOMAINS,
+  DATA_FILES,
+  type Domain,
+  type McpTokenPolicy,
+} from "../../../lib/contract.js";
 import { TEST_MASTER_PASSPHRASE } from "../../../lib/contract.js";
+
+function fixtureVaultPresent(dataDir: string): boolean {
+  if (existsSync(path.join(dataDir, DATA_FILES.audit))) return true;
+  if (existsSync(path.join(dataDir, "meta.db"))) return true;
+  return CLOSED_DOMAINS.some((domain) =>
+    existsSync(path.join(dataDir, DATA_FILES[domain])),
+  );
+}
 
 type LifeResource = { name: string; release: () => void | Promise<void> };
 
@@ -265,6 +278,10 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
 
   const master = readMasterKey(argv);
   const vp = loadVault(dataDir, master, mutations);
+  if (!mutations.skipAuditOpenAuthenticCheck) {
+    const chain = verifyAuditChain(vp);
+    if (!chain.ok) throw new Error("audit chain is not authentic");
+  }
   life.push({
     name: "vault",
     release: () => undefined,
@@ -421,6 +438,11 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
   const dataDir = flag(rest, "--data-dir");
   if (!dataDir) throw new Error("--data-dir required");
   if (!existsSync(dataDir)) throw new Error("data dir not found");
+  if (!mutations.adminCreatesMissingVault && !fixtureVaultPresent(dataDir)) {
+    throw new Error(
+      `no vault in ${dataDir}; create one with tonacle serve --data-dir ${dataDir}`,
+    );
+  }
 
   if (sub === "reset-audit") {
     if (!hasFlag(rest, "--acknowledge-loss")) {

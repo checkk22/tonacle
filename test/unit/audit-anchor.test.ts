@@ -18,6 +18,7 @@ import { AUDIT_GENESIS, auditChainPayload } from "../../src/contracts/audit.js";
 import { CONTROL_DB_FILE, SQLCIPHER } from "../../src/contracts/keys.js";
 import {
   AUDIT_ANCHOR_MISMATCH,
+  AUDIT_CHAIN_NOT_AUTHENTIC,
   DATA_DIR_NOT_FOUND,
 } from "../../src/storage/schema-check.js";
 import {
@@ -98,6 +99,34 @@ describe("audit chain anchor in control.db", () => {
       db.exec(trigger.sql);
     });
     expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+    const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
+    expect(chain.audit.verify()).toEqual({ ok: false, reason: "chain_broken" });
+    chain.close();
+  });
+
+  it("refuses open when a middle link is flipped without recomputing HMACs", () => {
+    const vaultDir = opened();
+    const audit = path.join(vaultDir, "audit.db");
+    withRaw(audit, deriveAuditKey(MASTER), (db) => {
+      const triggers = db
+        .prepare(
+          `SELECT name, sql FROM sqlite_schema
+           WHERE type = 'trigger' AND tbl_name = 'audit_entries' AND sql IS NOT NULL`,
+        )
+        .all() as Array<{ name: string; sql: string }>;
+      for (const t of triggers) {
+        db.exec(`DROP TRIGGER IF EXISTS "${t.name.replace(/"/g, '""')}"`);
+      }
+      db.prepare(`UPDATE audit_entries SET decision = 'allow' WHERE decision = 'deny'`).run();
+      for (const t of triggers) {
+        db.exec(t.sql);
+      }
+    });
+    // Tip + count still match the anchor; authenticity must still refuse.
+    const probe = openSqlCipher(audit, deriveAuditKey(MASTER), { readonly: true });
+    expect(auditChainAuthentic(probe, deriveAuditChainHmacKey(MASTER))).toBe(false);
+    probe.close();
+    expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_CHAIN_NOT_AUTHENTIC);
     const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
     expect(chain.audit.verify()).toEqual({ ok: false, reason: "chain_broken" });
     chain.close();

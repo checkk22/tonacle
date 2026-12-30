@@ -4,7 +4,14 @@
  * The lock only works on Linux (util-linux `flock`).
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import type { Writable } from "node:stream";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -51,18 +58,26 @@ async function waitReady(
   return existsSync(readyFile);
 }
 
+type HoldResult =
+  | { ok: true; lock: HeldServeLock }
+  | { ok: false; reason: "busy" | "unavailable" };
+
 async function hold(
   dataDir: string,
   timeoutMs: number,
   opts: { mkdir: boolean },
-): Promise<HeldServeLock | undefined> {
+): Promise<HoldResult> {
   const flockBin = resolveFlockBinary();
-  if (flockBin === undefined) return undefined;
+  if (flockBin === undefined) return { ok: false, reason: "unavailable" };
+
+  if (existsSync(dataDir) && !statSync(dataDir).isDirectory()) {
+    throw new Error("data dir is not a directory");
+  }
 
   if (opts.mkdir) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   } else if (!existsSync(dataDir)) {
-    return undefined;
+    return { ok: false, reason: "busy" };
   }
 
   const readyFile = readyPath();
@@ -85,36 +100,47 @@ async function hold(
   if (!ok) {
     stdin?.destroy();
     child.kill("SIGKILL");
-    return undefined;
+    if (spawnFailed || child.exitCode === null) {
+      return { ok: false, reason: "unavailable" };
+    }
+    return { ok: false, reason: "busy" };
   }
   return {
-    release() {
-      try {
-        stdin?.destroy();
-      } catch {
-        // ignore
-      }
-      if (child.exitCode === null) {
+    ok: true,
+    lock: {
+      release() {
         try {
-          child.kill("SIGKILL");
+          stdin?.destroy();
         } catch {
           // ignore
         }
-      }
+        if (child.exitCode === null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
+      },
     },
   };
 }
 
 export async function acquireServeLock(dataDir: string): Promise<HeldServeLock> {
   if (resolveFlockBinary() === undefined) throw new Error("serve lock unavailable");
-  const locked = await hold(dataDir, 5_000, { mkdir: true });
-  if (locked === undefined) throw new Error("serve lock unavailable");
-  return locked;
+  const held = await hold(dataDir, 5_000, { mkdir: true });
+  if (!held.ok) throw new Error("serve lock unavailable");
+  return held.lock;
 }
 
 export async function tryAcquireExclusiveServeLock(
   dataDir: string,
 ): Promise<HeldServeLock | undefined> {
   if (resolveFlockBinary() === undefined) throw new Error("serve lock unavailable");
-  return hold(dataDir, 2_000, { mkdir: false });
+  const held = await hold(dataDir, 2_000, { mkdir: false });
+  if (!held.ok) {
+    if (held.reason === "unavailable") throw new Error("serve lock unavailable");
+    return undefined;
+  }
+  return held.lock;
 }

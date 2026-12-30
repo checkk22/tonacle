@@ -107,7 +107,7 @@ export async function startServer(opts: {
     child.stdin.end();
   }
 
-  const ready = await waitForReadyFile(opts.readyFile, child, 20_000);
+  const ready = await waitForReadyFile(opts.readyFile, child, 20_000, () => stderr);
   return {
     baseUrl: ready.baseUrl,
     port: ready.port,
@@ -135,19 +135,29 @@ export async function startServer(opts: {
   };
 }
 
+export class ServeStartRefusedError extends Error {
+  readonly stderr: string;
+  readonly code: number | null;
+  constructor(code: number | null, stderr: string) {
+    super(
+      `server exited before ready (code=${code}). stderr will be inspected by canaries.`,
+    );
+    this.name = "ServeStartRefusedError";
+    this.stderr = stderr;
+    this.code = code;
+  }
+}
+
 async function waitForReadyFile(
   readyFile: string,
   child: ChildProcess,
   timeoutMs: number,
+  readStderr: () => string,
 ): Promise<{ port: number; baseUrl: string }> {
   return new Promise((resolve, reject) => {
     const onExit = (code: number | null) => {
       cleanup();
-      reject(
-        new Error(
-          `server exited before ready (code=${code}). stderr will be inspected by canaries.`,
-        ),
-      );
+      reject(new ServeStartRefusedError(code, readStderr()));
     };
 
     const tryRead = () => {

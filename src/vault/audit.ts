@@ -92,7 +92,8 @@ export function auditChainAuthentic(
     }
     prev = row.hmac;
   }
-  return tip === prev;
+  // A freshly migrated log may not have seeded tip yet; treat missing as GENESIS.
+  return (tip ?? AUDIT_GENESIS) === prev;
 }
 
 export function anchoredPrefixMatches(
@@ -114,7 +115,11 @@ export function auditMatchesAnchor(
   if (!anchoredPrefixMatches(db, anchor)) return "broken";
   const state = db.auditLogState();
   const tip = state.tip ?? AUDIT_GENESIS;
-  if (state.count === anchor.entry_count && tip === anchor.tip_hmac) return "match";
+  // Tip + count alone are not enough: a middle link can be altered without
+  // touching the tip HMAC. Match requires a fully authentic chain.
+  if (state.count === anchor.entry_count && tip === anchor.tip_hmac) {
+    return authenticChain ? "match" : "broken";
+  }
   const gap = state.count - anchor.entry_count;
   if (authenticChain && gap >= 1 && gap <= MAX_ANCHOR_RECOVER) {
     return "recover";

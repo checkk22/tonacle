@@ -16,6 +16,16 @@ export const AUDIT_ANCHOR_MISMATCH = [
 
 export const DATA_DIR_NOT_FOUND = "data dir not found";
 
+export const DATA_DIR_NOT_A_DIRECTORY = "data dir is not a directory";
+
+/** Open refuses when a middle audit link was altered without recomputing HMACs. */
+export const AUDIT_CHAIN_NOT_AUTHENTIC = "audit chain is not authentic";
+
+/** Admin/import refuse an existing empty (or non-vault) data-dir; only serve creates. */
+export function vaultNotInitializedMessage(dataDir: string): string {
+  return `no vault in ${dataDir}; create one with tonacle serve --data-dir ${dataDir}`;
+}
+
 export const VAULT_SCHEMA_MISMATCH = [
   "vault schema mismatch; recreate the data directory.",
   "Recreating the data directory erases all data stored in that folder.",

@@ -145,6 +145,16 @@ export type VaultMutations = {
    * Product ignores this env; the mutant reintroduces it.
    */
   trustEnvContainer?: boolean;
+  /**
+   * Serve skips the audit-chain authenticity check at open
+   * (targets scenario B9).
+   */
+  skipAuditOpenAuthenticCheck?: boolean;
+  /**
+   * Admin commands create a vault layout in an empty data-dir
+   * (targets scenario B10). Product refuses; only serve creates.
+   */
+  adminCreatesMissingVault?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {

@@ -227,6 +227,8 @@ async function main(argv: string[]): Promise<void> {
     vault = openVault(dataDir, await keyProvider.resolveMasterKey(source), {
       auditChainVerify: sub === "verify-audit",
       allowAuditReset: sub === "reset-audit",
+      // Only serve may create a vault; admin/import refuse an empty data-dir.
+      requireExistingVault: !serving,
     });
   } catch (err) {
     serveLock?.release();

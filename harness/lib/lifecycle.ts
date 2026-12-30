@@ -9,7 +9,11 @@ import { deriveAuditKey } from "./crypto-probe.js";
 import { dbPath } from "./disk.js";
 import { openSqlCipher, type SqlDb } from "./sqlcipher.js";
 import { connectMcp, type McpSession } from "./mcp.js";
-import { startServer, type MasterKeyMode } from "./server.js";
+import {
+  ServeStartRefusedError,
+  startServer,
+  type MasterKeyMode,
+} from "./server.js";
 import {
   assertRawMcpBodiesClean,
   bootVaultSession,
@@ -144,7 +148,10 @@ export async function withTempServer(
   await runWithCleanup(() => fn(server), () => server.stop());
 }
 
-/** Serve must exit before ready when mqtt-config is refused (mode / schema). */
+/**
+ * Serve must exit before ready (mqtt-config refused, inauthentic audit, …).
+ * When `stderrIncludes` is set, the refusal stderr must contain that text.
+ */
 export async function assertServeRefusesToStart(opts: {
   dataDir: string;
   masterKeyFile: string;
@@ -154,12 +161,24 @@ export async function assertServeRefusesToStart(opts: {
   publicPort?: number;
   containerBindAny?: boolean;
   env?: NodeJS.ProcessEnv;
+  stderrIncludes?: string;
 }): Promise<void> {
   try {
     const server = await startServer(opts);
     await server.stop();
-  } catch {
-    return;
+  } catch (err) {
+    if (err instanceof ServeStartRefusedError) {
+      if (
+        opts.stderrIncludes !== undefined &&
+        !err.stderr.includes(opts.stderrIncludes)
+      ) {
+        throw new Error(
+          `serve refused but stderr missing ${JSON.stringify(opts.stderrIncludes)}: ${err.stderr}`,
+        );
+      }
+      return;
+    }
+    throw err;
   }
   // MQTT mutants (e.g. F18) match on "mqtt-config should have been refused";
   // container-bind mutants (I1) match the shorter phrase.

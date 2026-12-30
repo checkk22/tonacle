@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import {
   type AggregatePayload,
@@ -54,9 +54,12 @@ import {
   assertControlSchema,
   assertDomainSchema,
   AUDIT_ANCHOR_MISMATCH,
+  AUDIT_CHAIN_NOT_AUTHENTIC,
+  DATA_DIR_NOT_A_DIRECTORY,
   DATA_DIR_NOT_FOUND,
   precheckExistingSchema,
   schemaIsEmpty,
+  vaultNotInitializedMessage,
 } from "../storage/schema-check.js";
 import { AUDIT_GENESIS, auditChainPayload } from "../contracts/audit.js";
 import {
@@ -423,22 +426,34 @@ function precheckVaultFiles(
 export function openVault(
   dataDir: string,
   master: Uint8Array,
-  opts: { auditChainVerify?: boolean; allowAuditReset?: boolean } = {},
+  opts: {
+    auditChainVerify?: boolean;
+    allowAuditReset?: boolean;
+    /** Admin/import: refuse when no vault files exist. Only serve creates. */
+    requireExistingVault?: boolean;
+  } = {},
 ) {
   const readOnly = Boolean(opts.auditChainVerify);
   const allowReset = Boolean(opts.allowAuditReset);
+  const requireExisting = Boolean(opts.requireExistingVault);
   if (readOnly && allowReset) {
     throw new Error("verify-audit and reset-audit are mutually exclusive");
   }
-  if ((readOnly || allowReset) && !existsSync(dataDir)) {
+  if (existsSync(dataDir) && !statSync(dataDir).isDirectory()) {
+    throw new Error(DATA_DIR_NOT_A_DIRECTORY);
+  }
+  if ((readOnly || allowReset || requireExisting) && !existsSync(dataDir)) {
     throw new Error(DATA_DIR_NOT_FOUND);
   }
-  precheckVaultFiles(dataDir, master, opts);
   const auditPath = path.join(dataDir, DATA_FILES.audit);
   const controlPath = path.join(dataDir, CONTROL_DB_FILE);
   // Snapshot before domain open creates empty domain files on a new vault.
   const existingContent = vaultHasDomainOrAuditFiles(dataDir);
   const controlExisted = existsSync(controlPath);
+  if (requireExisting && !controlExisted && !existingContent) {
+    throw new Error(vaultNotInitializedMessage(dataDir));
+  }
+  precheckVaultFiles(dataDir, master, opts);
   if (readOnly && !controlExisted) {
     throw new Error(AUDIT_ANCHOR_MISMATCH);
   }
@@ -494,13 +509,15 @@ export function openVault(
       if (readOnly) assertAuditSchemaForChainVerify(auditDb);
       else assertAuditSchema(auditDb);
     }
+    const authentic = schemaIsEmpty(auditDb)
+      ? false
+      : auditChainAuthentic(auditDb, keys.auditChainHmacKey);
     const relation = schemaIsEmpty(auditDb)
       ? "broken"
-      : auditMatchesAnchor(
-          auditDb,
-          anchor,
-          auditChainAuthentic(auditDb, keys.auditChainHmacKey),
-        );
+      : auditMatchesAnchor(auditDb, anchor, authentic);
+    if (!schemaIsEmpty(auditDb) && !authentic && !readOnly && !allowReset) {
+      throw new Error(AUDIT_CHAIN_NOT_AUTHENTIC);
+    }
     if (relation === "broken" && !readOnly && !allowReset) {
       throw new Error(AUDIT_ANCHOR_MISMATCH);
     }
