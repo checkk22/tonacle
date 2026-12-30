@@ -80,9 +80,9 @@ mqtt.publish("home/hall/temp", "{\"sensors\":{\"temp\":21.5}}");
 
 ### Home Assistant (porte + présence)
 
-Exemple prêt à copier sous [`docs/home-assistant-mqtt/`](docs/home-assistant-mqtt/) : Mosquitto avec ACL (utilisateur `ha` en écriture seule sur deux topics exacts ; utilisateur `tonacle` en lecture seule), automatisations `mqtt.publish` (`retain: false`, payload `{"value":…}`) pour `binary_sensor` porte (`on`/`off`) et `person` (`home`/`not_home`), plus la config MQTT tonacle `kind: "state"`.
+Exemple prêt à copier sous [`docs/home-assistant-mqtt/`](docs/home-assistant-mqtt/) : Mosquitto avec ACL (utilisateur `ha` en écriture seule sur deux topics exacts ; utilisateur `tonacle` en lecture seule), automatisations `mqtt.publish` (`retain: false`, payload `{"value":…}`) pour une porte et une présence (exemples `binary_sensor.front_door` / `person.alice` à remplacer), plus la config MQTT tonacle `kind: "state"` (copier le JSON, `chmod 0600`, générer les mots de passe — jamais garder les placeholders). Le compose publie le broker en `127.0.0.1:1883` ; hors machine locale, `mqtts://` et `broker.ca` sont obligatoires.
 
-`mqtt_statestream` publie en **retain** (codé en dur dans le core HA) : tonacle rejette ces messages. Si vous citez Statestream, limitez-le avec `include.entities` listant uniquement la porte et la présence — jamais un domaine entier. Voir le README du dossier pour l’ACL, les YAML et le script de preuve conteneur.
+`mqtt_statestream` publie en **retain** (codé en dur dans le core HA) : tonacle rejette ces messages. Si vous citez Statestream, limitez-le avec `include.entities` listant uniquement vos entités — jamais un domaine entier. Voir le README du dossier pour l’ACL, les YAML et le script de preuve conteneur.
 
 ## Installation
 

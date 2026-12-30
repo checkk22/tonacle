@@ -1,3 +1,4 @@
+# Exemples : remplacez binary_sensor.front_door et person.alice par vos entités.
 - id: tonacle_publish_front_door
   alias: "Tonacle — publier binary_sensor.front_door"
   mode: queued

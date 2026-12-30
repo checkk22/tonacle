@@ -2,7 +2,7 @@
   "broker": {
     "url": "mqtt://127.0.0.1:1883",
     "username": "tonacle",
-    "password": "tonacle-secret"
+    "password": "CHANGE_ME_GENERATE_WITH_OPENSSL"
   },
   "subscriptions": [
     {

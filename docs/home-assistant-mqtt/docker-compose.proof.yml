@@ -1,6 +1,6 @@
 # Overlay preuve : ACL + utilisateur probe (lecture #) pour assert les refus d'écriture.
-# host.docker.internal : certains environnements Docker bloquent le trafic inter-conteneurs
-# alors que le port publié du broker reste joignable via la passerelle.
+# network_mode: host pour HA : le broker n'est publié qu'en 127.0.0.1:1883 (R1) ;
+# le trafic inter-conteneurs ou via la passerelle ne suffit pas pour joindre ce bind.
 services:
   mosquitto:
     volumes:
@@ -9,5 +9,6 @@ services:
       - ./mosquitto/passwd:/mosquitto/config/passwd:ro
 
   homeassistant:
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    network_mode: host
+    # Incompatible with network_mode: host — clear the base compose port mapping.
+    ports: !reset []

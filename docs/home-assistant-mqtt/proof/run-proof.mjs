@@ -10,7 +10,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -18,7 +17,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import mqtt from "mqtt";
@@ -32,11 +31,13 @@ const HA_CFG = path.join(DOC, "homeassistant");
 const MOSQ = path.join(DOC, "mosquitto");
 
 const HA_USER = "ha";
-const HA_PASS = "ha-secret";
 const TONACLE_USER = "tonacle";
-const TONACLE_PASS = "tonacle-secret";
 const TOPIC_DOOR = "tonacle/home/front_door";
 const TOPIC_PRESENCE = "tonacle/home/presence";
+/** Filled by writePasswd() — same shell commands as the README. */
+let HA_PASS = "";
+let TONACLE_PASS = "";
+let PROBE_PASS = "";
 
 const evidence = { steps: [] };
 function note(step, data = {}) {
@@ -131,24 +132,40 @@ async function haToken(base, code) {
 }
 
 function writePasswd() {
+  // Run the README bash block from docs/home-assistant-mqtt/ verbatim
+  // (plus a proof-only `probe` login inserted before the documented chown/chmod).
   const passwd = path.join(MOSQ, "passwd");
   rmSync(passwd, { force: true });
-  let r = sh(`mosquitto_passwd -b -c ${JSON.stringify(passwd)} ${HA_USER} ${HA_PASS}`);
-  if (r.status !== 0) throw new Error(`mosquitto_passwd ha: ${r.stderr}`);
-  r = sh(`mosquitto_passwd -b ${JSON.stringify(passwd)} ${TONACLE_USER} ${TONACLE_PASS}`);
-  if (r.status !== 0) throw new Error(`mosquitto_passwd tonacle: ${r.stderr}`);
-  // Bind-mount into eclipse-mosquitto (uid mosquitto): must be world-readable here.
-  chmodSync(passwd, 0o644);
-  // Proof-only observer to assert HA cannot publish outside the two topics.
-  // Production acl (mosquitto/acl) has no probe user — see writeProofAcl().
-  r = sh(`mosquitto_passwd -b ${JSON.stringify(passwd)} probe probe-secret`);
-  if (r.status !== 0) throw new Error(`mosquitto_passwd probe: ${r.stderr}`);
+  const script = [
+    `cd ${JSON.stringify(DOC)}`,
+    'HA_PASS="$(openssl rand -base64 24)"',
+    'TONACLE_PASS="$(openssl rand -base64 24)"',
+    'PROBE_PASS="$(openssl rand -base64 24)"',
+    'mosquitto_passwd -b -c mosquitto/passwd ha "$HA_PASS"',
+    'mosquitto_passwd -b mosquitto/passwd tonacle "$TONACLE_PASS"',
+    'mosquitto_passwd -b mosquitto/passwd probe "$PROBE_PASS"',
+    "sudo chown 1883:1883 mosquitto/passwd",
+    "sudo chmod 0640 mosquitto/passwd",
+    'printf "%s\\n%s\\n%s\\n" "$HA_PASS" "$TONACLE_PASS" "$PROBE_PASS"',
+  ].join("\n");
+  const r = spawnSync(script, { shell: "/bin/bash", encoding: "utf8" });
+  if (r.status !== 0) {
+    throw new Error(`passwd (README commands) failed: ${r.stderr || r.stdout}`);
+  }
+  const lines = (r.stdout || "").trim().split("\n").filter(Boolean);
+  if (lines.length < 3) {
+    throw new Error(`passwd script did not print three secrets: ${JSON.stringify(r.stdout)}`);
+  }
+  HA_PASS = lines[lines.length - 3];
+  TONACLE_PASS = lines[lines.length - 2];
+  PROBE_PASS = lines[lines.length - 1];
 }
 
 function writeProofAcl() {
   // Same rules as mosquitto/acl, plus a read-only probe for the denial test.
+  const aclProof = path.join(MOSQ, "acl.proof");
   writeFileSync(
-    path.join(MOSQ, "acl.proof"),
+    aclProof,
     `${readFileSync(path.join(MOSQ, "acl"), "utf8").trim()}
 
 # Proof-only observer (not for production).
@@ -156,7 +173,13 @@ user probe
 topic read #
 `,
   );
-  chmodSync(path.join(MOSQ, "acl.proof"), 0o644);
+  // Same ownership model as passwd (eclipse-mosquitto:2 → 1883).
+  const own = sh(
+    `sudo chown 1883:1883 ${JSON.stringify(aclProof)} && sudo chmod 0640 ${JSON.stringify(aclProof)}`,
+  );
+  if (own.status !== 0) {
+    throw new Error(`acl.proof ownership failed: ${own.stderr || own.stdout}`);
+  }
 }
 
 function mqttOnce(urlOpts, fn) {
@@ -206,7 +229,8 @@ function writeHaStorage() {
               domain: "mqtt",
               title: "Mosquitto",
               data: {
-                broker: "host.docker.internal",
+                // Host-published 127.0.0.1:1883; HA proof overlay uses network_mode: host.
+                broker: "127.0.0.1",
                 port: 1883,
                 username: HA_USER,
                 password: HA_PASS,
@@ -263,6 +287,41 @@ async function main() {
   let up = compose("up -d");
   if (up.status !== 0) {
     throw new Error(`compose up failed: ${up.stderr || up.stdout}`);
+  }
+
+  // R1: 127.0.0.1:1883 must not answer on a non-loopback host address.
+  {
+    const lanIps = Object.values(networkInterfaces())
+      .flat()
+      .filter((a) => a && a.family === "IPv4" && !a.internal)
+      .map((a) => a.address);
+    evidence.lanIps = lanIps;
+    for (const ip of lanIps) {
+      const probe = await new Promise((resolve) => {
+        const c = mqtt.connect(`mqtt://${ip}:1883`, {
+          username: TONACLE_USER,
+          password: TONACLE_PASS,
+          reconnectPeriod: 0,
+          connectTimeout: 2_000,
+        });
+        const done = (ok, detail) => {
+          try {
+            c.end(true);
+          } catch {
+            // ignore
+          }
+          resolve({ ip, ok, detail });
+        };
+        c.once("connect", () => done(true, "connected"));
+        c.once("error", (e) => done(false, String(e?.message || e)));
+        setTimeout(() => done(false, "timeout"), 2_500);
+      });
+      note("LAN MQTT probe", probe);
+      if (probe.ok) {
+        throw new Error(`MQTT reachable on LAN address ${ip}:1883 — expected 127.0.0.1 bind only`);
+      }
+    }
+    evidence.lanMqttUnreachable = true;
   }
 
   const haBase = "http://127.0.0.1:8123";
@@ -449,7 +508,7 @@ async function main() {
   {
     const other = "tonacle/home/other_sensor";
     const seen = await mqttOnce(
-      { username: "probe", password: "probe-secret", clientId: "proof-probe" },
+      { username: "probe", password: PROBE_PASS, clientId: "proof-probe" },
       (sub) =>
         new Promise((resolve) => {
           const got = [];
@@ -489,8 +548,31 @@ async function main() {
   const vaultDir = path.join(work, "vault");
   const ready = path.join(work, "ready.json");
   const mqttFile = path.join(work, "mqtt.json");
-  copyFileSync(path.join(DOC, "tonacle.mqtt.json"), mqttFile);
-  chmodSync(mqttFile, 0o600);
+  // README: cp example → edit password → chmod 0600 (never keep the placeholder).
+  {
+    const src = path.join(DOC, "tonacle.mqtt.json");
+    const cp = spawnSync(`cp ${JSON.stringify(src)} ${JSON.stringify(mqttFile)}`, {
+      shell: "/bin/bash",
+      encoding: "utf8",
+    });
+    if (cp.status !== 0) {
+      throw new Error(`cp tonacle.mqtt.json failed: ${cp.stderr || cp.stdout}`);
+    }
+    const mqttCfg = JSON.parse(readFileSync(mqttFile, "utf8"));
+    if (mqttCfg.broker.password === "CHANGE_ME_GENERATE_WITH_OPENSSL") {
+      mqttCfg.broker.password = TONACLE_PASS;
+    } else {
+      throw new Error("example mqtt config must use CHANGE_ME_GENERATE_WITH_OPENSSL placeholder");
+    }
+    writeFileSync(mqttFile, `${JSON.stringify(mqttCfg, null, 2)}\n`);
+    const mode = spawnSync(`chmod 0600 ${JSON.stringify(mqttFile)}`, {
+      shell: "/bin/bash",
+      encoding: "utf8",
+    });
+    if (mode.status !== 0) {
+      throw new Error(`chmod 0600 mqtt config failed: ${mode.stderr || mode.stdout}`);
+    }
+  }
 
   serve = spawn(
     process.execPath,
