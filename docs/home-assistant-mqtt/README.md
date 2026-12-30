@@ -1,5 +1,7 @@
 # Home Assistant → Mosquitto (ACL) → tonacle
 
+En v0.1, Home Assistant doit tourner sur la même machine que le coffre (par exemple HA Container), car le broker n'écoute que sur 127.0.0.1. HA OS sur une machine séparée (Raspberry Pi, etc.) n'est pas pris en charge en v0.1 ; il viendra avec l'accès LAN derrière TLS.
+
 Exemple prêt à copier : une **porte** et une **présence** publiées vers tonacle en `kind: "state"`, vocabulaire fermé exact. Les entités `binary_sensor.front_door` et `person.alice` sont des **exemples** — remplacez-les par vos propres entités Home Assistant partout (YAML, ACL, souscriptions).
 
 Un état rare (alarme, absence courte) fait disparaître toute sa semaine.  
