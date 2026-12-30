@@ -479,6 +479,69 @@ export const ENV_ACCESS_MUTANTS = Object.freeze([
     reason: 'import from "node:process" is forbidden',
     needle: "import from \"node:process\" is forbidden",
   },
+  {
+    id: "env-create-require",
+    fixture: "test/fixtures/env-access-mutants/create-require.ts",
+    reason: "createRequire is forbidden in product sources",
+    needle: "createRequire is forbidden",
+  },
+  {
+    id: "env-module-create-require",
+    fixture: "test/fixtures/env-access-mutants/module-create-require.ts",
+    reason: "createRequire is forbidden in product sources",
+    needle: "createRequire is forbidden",
+  },
+  {
+    id: "env-dynamic-import-node-process",
+    fixture: "test/fixtures/env-access-mutants/dynamic-import-node-process.ts",
+    reason: 'import("node:process") is forbidden',
+    needle: 'import("node:process") is forbidden',
+  },
+  {
+    id: "env-dynamic-import-concat",
+    fixture: "test/fixtures/env-access-mutants/dynamic-import-concat.ts",
+    reason:
+      "import() only allowed with a string literal specifier (no concatenation or template expressions)",
+    needle: "import() only allowed with a string literal",
+  },
+  {
+    id: "env-get-builtin-module",
+    fixture: "test/fixtures/env-access-mutants/get-builtin-module.ts",
+    reason:
+      "process.getBuiltinModule is not on the process member whitelist",
+    needle: "process.getBuiltinModule is not on the process member whitelist",
+  },
+  {
+    id: "env-eval-process",
+    fixture: "test/fixtures/env-access-mutants/eval-process.ts",
+    reason: "eval is forbidden in product sources",
+    needle: "eval is forbidden",
+  },
+  {
+    id: "env-new-function",
+    fixture: "test/fixtures/env-access-mutants/new-function.ts",
+    reason: "new Function is forbidden in product sources",
+    needle: "new Function is forbidden",
+  },
+  {
+    id: "env-globalthis-dynamic-key",
+    fixture: "test/fixtures/env-access-mutants/globalthis-dynamic-key.ts",
+    reason:
+      "globalThis[...] with a non-literal key is forbidden",
+    needle: "with a non-literal key is forbidden",
+  },
+  {
+    id: "env-evil-mjs",
+    fixture: "test/fixtures/env-access-mutants/evil-mjs.mjs",
+    reason: 'import("node:process") is forbidden',
+    needle: 'import("node:process") is forbidden',
+  },
+  {
+    id: "env-process-as-main-module",
+    fixture: "test/fixtures/env-access-mutants/process-as-main-module.ts",
+    reason: "process.mainModule is not on the process member whitelist",
+    needle: "process.mainModule is not on the process member whitelist",
+  },
 ]);
 
 /**
@@ -505,9 +568,10 @@ export function validateEnvAccessMutants(repoRoot = root) {
     }
   }
   const fixturesDir = path.join(repoRoot, "test/fixtures/env-access-mutants");
+  const fixtureExts = [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"];
   if (existsSync(fixturesDir)) {
     for (const name of readdirSync(fixturesDir).sort()) {
-      if (!name.endsWith(".ts")) continue;
+      if (!fixtureExts.some((ext) => name.endsWith(ext))) continue;
       const rel = `test/fixtures/env-access-mutants/${name}`;
       if (!ENV_ACCESS_MUTANTS.some((m) => m.fixture === rel)) {
         errors.push(`on-disk env-access fixture "${rel}" is not in ENV_ACCESS_MUTANTS`);

@@ -257,6 +257,8 @@ export default [
       "eslint.config.js",
       "scripts/**",
       "test/fixtures/lint-boundaries/**",
+      // Deliberate AST-scan mutants (createRequire / eval / as any / …).
+      "test/fixtures/env-access-mutants/**",
       // Lint only via unit test `--no-ignore` so it hits scenarios config.
       "harness/scenarios/_lint_bypass_fixture.ts",
     ],

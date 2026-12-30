@@ -1,16 +1,23 @@
 /**
- * AST scanner — definitive process / env rules for product sources:
+ * AST scanner — definitive process / env / dynamic-entry rules for product
+ * sources under `src/` and `dist/src/`.
  *
- * (a) Identifier `process` is only allowed as the object of a non-computed
- *     property access whose name is not `env` (`process.stderr`, …). The sole
- *     exception is `process.env.X` / `process.env["X"]` with a string/identifier
- *     literal key on that file's whitelist. Any other use of `process` as a
- *     value is refused (alias, argument, default, return, destructure, spread,
- *     `process[...]`).
- * (b) `.process` / `["process"]` on globalThis|global|self|window, any import
- *     from `process` / `node:process`, and `require("process"|"node:process")`
- *     are refused.
- * (c) `import.meta.env` is refused.
+ * Dynamic entry (whitelist):
+ * - `import()` only with a string literal that is neither `process` nor
+ *   `node:process` (no template-with-expression, no concatenation).
+ * - `createRequire` refused everywhere; `require` refused everywhere (none
+ *   used legitimately in product ESM).
+ * - Any call whose argument unwraps to the literal `process` /
+ *   `node:process` is refused.
+ *
+ * `process` members: only {@link PROCESS_MEMBER_WHITELIST}. `process.env`
+ * further requires a literal key on {@link ENV_WHITELIST} for that file.
+ * `process` as a value is refused. Global `*.process` / `*["process"]`,
+ * imports from `process`/`node:process`, `import.meta.env`, `eval` /
+ * `Function` / `.constructor`, and non-literal indexing of
+ * globalThis|global|self|window are refused.
+ *
+ * D1: unwrap `as` / `satisfies` / `!` / `<T>x` / parentheses before classifying.
  */
 import {
   existsSync,
@@ -47,8 +54,41 @@ export const ENV_WHITELIST: readonly EnvWhitelistEntry[] = Object.freeze([
   },
 ]);
 
+/**
+ * Non-env `process.<member>` names actually used by the product (src/).
+ * Everything else on `process` is refused — including getBuiltinModule,
+ * mainModule, binding, _linkedBinding, dlopen.
+ */
+export const PROCESS_MEMBER_WHITELIST: ReadonlySet<string> = new Set([
+  "argv",
+  "env",
+  "exit",
+  "exitCode",
+  "getuid",
+  "once",
+  "pid",
+  "stderr",
+  "stdout",
+]);
+
+/** Sorted list form of {@link PROCESS_MEMBER_WHITELIST} for docs / tests. */
+export const PROCESS_MEMBER_WHITELIST_LIST: readonly string[] = Object.freeze(
+  [...PROCESS_MEMBER_WHITELIST].sort(),
+);
+
+/** R1: product trees are scanned for these extensions. */
+export const SCAN_EXTENSIONS: readonly string[] = Object.freeze([
+  ".ts",
+  ".mts",
+  ".cts",
+  ".js",
+  ".mjs",
+  ".cjs",
+]);
+
 const PROCESS_MODULE_SPECIFIERS = new Set(["process", "node:process"]);
 const GLOBAL_OBJECT_NAMES = new Set(["globalThis", "global", "self", "window"]);
+const FORBIDDEN_GLOBAL_MEMBERS = new Set(["process", "eval", "Function"]);
 
 function relativePosix(root: string, file: string): string {
   return path.relative(root, file).split(path.sep).join("/");
@@ -58,7 +98,7 @@ function whitelistKeysFor(fileRel: string): Set<string> {
   const normalized = fileRel
     .replace(/^dist\/src\//, "")
     .replace(/^src\//, "")
-    .replace(/\.js$/, ".ts");
+    .replace(/\.(js|mjs|cjs|mts|cts)$/, ".ts");
   const keys = new Set<string>();
   for (const entry of ENV_WHITELIST) {
     if (entry.file === normalized || entry.file === fileRel) {
@@ -68,8 +108,46 @@ function whitelistKeysFor(fileRel: string): Set<string> {
   return keys;
 }
 
+function scriptKindFor(fileRel: string): ts.ScriptKind {
+  if (
+    fileRel.endsWith(".ts") ||
+    fileRel.endsWith(".mts") ||
+    fileRel.endsWith(".cts")
+  ) {
+    return ts.ScriptKind.TS;
+  }
+  return ts.ScriptKind.JS;
+}
+
+/** D1: peel assertions / parentheses before classifying an expression. */
+export function unwrapExpression(node: ts.Expression): ts.Expression {
+  let cur: ts.Expression = node;
+  for (;;) {
+    if (ts.isParenthesizedExpression(cur)) {
+      cur = cur.expression;
+      continue;
+    }
+    if (ts.isAsExpression(cur) || ts.isSatisfiesExpression(cur)) {
+      cur = cur.expression;
+      continue;
+    }
+    if (ts.isNonNullExpression(cur)) {
+      cur = cur.expression;
+      continue;
+    }
+    if (ts.isTypeAssertionExpression(cur)) {
+      cur = cur.expression;
+      continue;
+    }
+    break;
+  }
+  return cur;
+}
+
 function staticStringKey(node: ts.Expression | undefined): string | undefined {
-  if (node !== undefined && ts.isStringLiteralLike(node)) return node.text;
+  if (node === undefined) return undefined;
+  const inner = unwrapExpression(node);
+  if (ts.isStringLiteralLike(inner)) return inner.text;
   return undefined;
 }
 
@@ -78,7 +156,13 @@ function isProcessId(node: ts.Node): node is ts.Identifier {
 }
 
 function isGlobalObjectId(node: ts.Node): boolean {
-  return ts.isIdentifier(node) && GLOBAL_OBJECT_NAMES.has(node.text);
+  const inner = ts.isExpression(node) ? unwrapExpression(node) : node;
+  return ts.isIdentifier(inner) && GLOBAL_OBJECT_NAMES.has(inner.text);
+}
+
+function globalObjectName(node: ts.Expression): string {
+  const inner = unwrapExpression(node);
+  return ts.isIdentifier(inner) ? inner.text : "global";
 }
 
 /** Skip type-only mentions (`type X = typeof process`). */
@@ -88,7 +172,9 @@ function isTypeContext(node: ts.Node): boolean {
     const parent: ts.Node = cur.parent;
     if (ts.isTypeQueryNode(parent) && parent.exprName === cur) return true;
     if (ts.isTypeNode(parent)) return true;
-    if (ts.isImportDeclaration(parent) && parent.importClause?.isTypeOnly) return true;
+    if (ts.isImportDeclaration(parent) && parent.importClause?.isTypeOnly) {
+      return true;
+    }
     if (
       ts.isImportSpecifier(parent) &&
       (parent.isTypeOnly || parent.parent.parent.parent.importClause?.isTypeOnly)
@@ -109,12 +195,13 @@ function pushViolation(
   out.push({ file, variable, reason });
 }
 
-function requireSpecifier(node: ts.CallExpression): string | undefined {
-  const callee = node.expression;
-  if (!(ts.isIdentifier(callee) && callee.text === "require")) return undefined;
-  if (node.arguments.length < 1) return undefined;
-  const arg = node.arguments[0];
-  if (arg && ts.isStringLiteralLike(arg)) return arg.text;
+function isImportCall(node: ts.CallExpression): boolean {
+  return node.expression.kind === ts.SyntaxKind.ImportKeyword;
+}
+
+function calleeName(node: ts.CallExpression): string | undefined {
+  const cal = unwrapExpression(node.expression);
+  if (ts.isIdentifier(cal)) return cal.text;
   return undefined;
 }
 
@@ -215,7 +302,7 @@ function scanSource(
       );
     }
 
-    // (b) import … from "process" | "node:process"
+    // Import … from "process" | "node:process"
     if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
       const spec = node.moduleSpecifier.text;
       if (PROCESS_MODULE_SPECIFIERS.has(spec)) {
@@ -239,52 +326,233 @@ function scanSource(
       }
     }
 
-    // (b) require("process") | require("node:process")
-    if (ts.isCallExpression(node)) {
-      const spec = requireSpecifier(node);
-      if (spec !== undefined && PROCESS_MODULE_SPECIFIERS.has(spec)) {
+    // createRequire: named / default / namespace import binding
+    if (ts.isImportDeclaration(node) && node.importClause) {
+      const clause = node.importClause;
+      if (clause.name?.text === "createRequire") {
         pushViolation(
           violations,
           fileRel,
-          "process",
-          `require(${JSON.stringify(spec)}) is forbidden`,
+          "createRequire",
+          "createRequire is forbidden in product sources",
+        );
+      }
+      if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) {
+          const imported = (el.propertyName ?? el.name).text;
+          if (imported === "createRequire" || el.name.text === "createRequire") {
+            pushViolation(
+              violations,
+              fileRel,
+              "createRequire",
+              "createRequire is forbidden in product sources",
+            );
+          }
+        }
+      }
+    }
+
+    // CallExpression rules: import(), require, createRequire, eval, Function,
+    // literal process/node:process args.
+    if (ts.isCallExpression(node)) {
+      if (isImportCall(node)) {
+        const arg0 = node.arguments[0];
+        if (arg0 === undefined) {
+          pushViolation(
+            violations,
+            fileRel,
+            "import()",
+            "import() requires a string literal specifier",
+          );
+        } else {
+          const inner = unwrapExpression(arg0);
+          if (!ts.isStringLiteralLike(inner)) {
+            pushViolation(
+              violations,
+              fileRel,
+              "import()",
+              "import() only allowed with a string literal specifier (no concatenation or template expressions)",
+            );
+          } else if (PROCESS_MODULE_SPECIFIERS.has(inner.text)) {
+            pushViolation(
+              violations,
+              fileRel,
+              "process",
+              `import(${JSON.stringify(inner.text)}) is forbidden`,
+            );
+          }
+          // else: literal string that is not process / node:process — allowed
+        }
+      }
+
+      const name = calleeName(node);
+      if (name === "require") {
+        pushViolation(
+          violations,
+          fileRel,
+          "require",
+          "require is forbidden in product ESM sources",
+        );
+      }
+      if (name === "createRequire") {
+        pushViolation(
+          violations,
+          fileRel,
+          "createRequire",
+          "createRequire is forbidden in product sources",
+        );
+      }
+      if (name === "eval") {
+        pushViolation(
+          violations,
+          fileRel,
+          "eval",
+          "eval is forbidden in product sources",
+        );
+      }
+      if (name === "Function") {
+        pushViolation(
+          violations,
+          fileRel,
+          "Function",
+          "Function is forbidden in product sources",
+        );
+      }
+
+      // Any call arg that unwraps to literal "process" | "node:process"
+      for (const arg of node.arguments) {
+        const key = staticStringKey(arg);
+        if (key !== undefined && PROCESS_MODULE_SPECIFIERS.has(key)) {
+          pushViolation(
+            violations,
+            fileRel,
+            "process",
+            `call argument ${JSON.stringify(key)} is forbidden`,
+          );
+        }
+      }
+    }
+
+    // new Function(...)
+    if (ts.isNewExpression(node)) {
+      const ctor = unwrapExpression(node.expression);
+      if (ts.isIdentifier(ctor) && ctor.text === "Function") {
+        pushViolation(
+          violations,
+          fileRel,
+          "Function",
+          "new Function is forbidden in product sources",
+        );
+      }
+      if (
+        ts.isPropertyAccessExpression(ctor) &&
+        ctor.name.text === "Function" &&
+        isGlobalObjectId(ctor.expression)
+      ) {
+        pushViolation(
+          violations,
+          fileRel,
+          "Function",
+          "new Function is forbidden in product sources",
         );
       }
     }
 
-    // (b) globalThis.process / global["process"] / …
-    if (ts.isPropertyAccessExpression(node) && node.name.text === "process") {
-      if (isGlobalObjectId(node.expression)) {
+    // module.createRequire / *.createRequire / ["createRequire"]
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === "createRequire"
+    ) {
+      pushViolation(
+        violations,
+        fileRel,
+        "createRequire",
+        "createRequire is forbidden in product sources",
+      );
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const key = staticStringKey(node.argumentExpression);
+      if (key === "createRequire") {
         pushViolation(
           violations,
           fileRel,
-          "process",
-          `${(node.expression as ts.Identifier).text}.process is forbidden`,
+          "createRequire",
+          "createRequire is forbidden in product sources",
+        );
+      }
+    }
+
+    // .constructor on any expression (product never uses it; refuse all)
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === "constructor"
+    ) {
+      pushViolation(
+        violations,
+        fileRel,
+        "constructor",
+        ".constructor access is forbidden in product sources",
+      );
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const key = staticStringKey(node.argumentExpression);
+      if (key === "constructor") {
+        pushViolation(
+          violations,
+          fileRel,
+          "constructor",
+          ".constructor access is forbidden in product sources",
+        );
+      }
+    }
+
+    // globalThis.process / global["process"] / globalThis.Function / …
+    if (ts.isPropertyAccessExpression(node) && isGlobalObjectId(node.expression)) {
+      if (FORBIDDEN_GLOBAL_MEMBERS.has(node.name.text)) {
+        pushViolation(
+          violations,
+          fileRel,
+          node.name.text,
+          `${globalObjectName(node.expression)}.${node.name.text} is forbidden`,
         );
       }
     }
     if (ts.isElementAccessExpression(node) && isGlobalObjectId(node.expression)) {
       const key = staticStringKey(node.argumentExpression);
-      if (key === "process") {
+      if (key === undefined) {
         pushViolation(
           violations,
           fileRel,
-          "process",
-          `${(node.expression as ts.Identifier).text}["process"] is forbidden`,
+          "<dynamic>",
+          `${globalObjectName(node.expression)}[...] with a non-literal key is forbidden`,
+        );
+      } else if (FORBIDDEN_GLOBAL_MEMBERS.has(key)) {
+        pushViolation(
+          violations,
+          fileRel,
+          key,
+          `${globalObjectName(node.expression)}[${JSON.stringify(key)}] is forbidden`,
         );
       }
     }
 
-    // (a) identifier `process`
+    // (a) identifier `process` — member whitelist
     if (isProcessId(node) && !isTypeContext(node)) {
       const parent = node.parent;
 
-      // process.X (non-computed)
       if (ts.isPropertyAccessExpression(parent) && parent.expression === node) {
-        if (parent.name.text === "env") {
+        const member = parent.name.text;
+        if (!PROCESS_MEMBER_WHITELIST.has(member)) {
+          pushViolation(
+            violations,
+            fileRel,
+            member,
+            `process.${member} is not on the process member whitelist`,
+          );
+        } else if (member === "env") {
           checkProcessEnvParent(violations, fileRel, allowedKeys, parent);
         }
-        // else process.stderr / process.exit / … — allowed
+        // else: whitelisted non-env member — allowed
       } else if (
         ts.isElementAccessExpression(parent) &&
         parent.expression === node
@@ -297,42 +565,110 @@ function scanSource(
         );
       } else {
         // process as a value: alias, argument, default, return, destructure, spread…
-        pushViolation(
-          violations,
-          fileRel,
-          "process",
-          "process used as a value is forbidden; only process.<member> (except bare process.env) is allowed",
-        );
-        if (
-          ts.isVariableDeclaration(parent) &&
-          parent.initializer === node &&
-          ts.isIdentifier(parent.name)
+        // Skip when process is inside `(process as any)` etc. — the outer as-expression
+        // parent will re-visit; only flag when the immediate parent (after being the
+        // subject of unwrap) still treats process as a value. If parent is as/satisfies/!
+        // /paren/type-assertion, the unwrapped parent of that chain is checked when we
+        // see process under the outer expression's parent… but visit walks process first.
+        // Handle: if process is wrapped, check the outermost unwrap parent's use.
+        let outer: ts.Node = node;
+        while (
+          outer.parent &&
+          (ts.isParenthesizedExpression(outer.parent) ||
+            ts.isAsExpression(outer.parent) ||
+            ts.isSatisfiesExpression(outer.parent) ||
+            ts.isNonNullExpression(outer.parent) ||
+            ts.isTypeAssertionExpression(outer.parent)) &&
+          (outer.parent as ts.AsExpression).expression === outer
         ) {
-          processAliases.add(parent.name.text);
+          outer = outer.parent;
         }
-        if (
-          ts.isBinaryExpression(parent) &&
-          parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-          parent.right === node &&
-          ts.isIdentifier(parent.left)
-        ) {
-          processAliases.add(parent.left.text);
-        }
-        if (
-          ts.isParameter(parent) &&
-          parent.initializer === node &&
-          ts.isIdentifier(parent.name)
-        ) {
-          processAliases.add(parent.name.text);
+        if (outer !== node) {
+          // Re-classify using the wrapped node as the expression position.
+          const wrapParent = outer.parent;
+          if (
+            ts.isPropertyAccessExpression(wrapParent) &&
+            wrapParent.expression === outer
+          ) {
+            const member = wrapParent.name.text;
+            if (!PROCESS_MEMBER_WHITELIST.has(member)) {
+              pushViolation(
+                violations,
+                fileRel,
+                member,
+                `process.${member} is not on the process member whitelist`,
+              );
+            } else if (member === "env") {
+              checkProcessEnvParent(
+                violations,
+                fileRel,
+                allowedKeys,
+                wrapParent,
+              );
+            }
+          } else if (
+            ts.isElementAccessExpression(wrapParent) &&
+            wrapParent.expression === outer
+          ) {
+            pushViolation(
+              violations,
+              fileRel,
+              staticStringKey(wrapParent.argumentExpression) ?? "<dynamic>",
+              "process[...] is forbidden; use non-computed property access",
+            );
+          } else {
+            pushViolation(
+              violations,
+              fileRel,
+              "process",
+              "process used as a value is forbidden; only process.<member> (except bare process.env) is allowed",
+            );
+            if (
+              ts.isVariableDeclaration(wrapParent) &&
+              wrapParent.initializer === outer &&
+              ts.isIdentifier(wrapParent.name)
+            ) {
+              processAliases.add(wrapParent.name.text);
+            }
+          }
+        } else {
+          pushViolation(
+            violations,
+            fileRel,
+            "process",
+            "process used as a value is forbidden; only process.<member> (except bare process.env) is allowed",
+          );
+          if (
+            ts.isVariableDeclaration(parent) &&
+            parent.initializer === node &&
+            ts.isIdentifier(parent.name)
+          ) {
+            processAliases.add(parent.name.text);
+          }
+          if (
+            ts.isBinaryExpression(parent) &&
+            parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            parent.right === node &&
+            ts.isIdentifier(parent.left)
+          ) {
+            processAliases.add(parent.left.text);
+          }
+          if (
+            ts.isParameter(parent) &&
+            parent.initializer === node &&
+            ts.isIdentifier(parent.name)
+          ) {
+            processAliases.add(parent.name.text);
+          }
         }
       }
     }
 
-    // Track process.env aliases (default param / const env = process.env) for follow-on access.
+    // Track process.env aliases
     if (
       ts.isPropertyAccessExpression(node) &&
       node.name.text === "env" &&
-      isProcessId(node.expression)
+      isProcessId(unwrapExpression(node.expression))
     ) {
       const parent = node.parent;
       if (
@@ -414,14 +750,14 @@ function scanSource(
       }
     }
 
-    // Destructuring that pulls env (or anything) from process — process as value
-    // already flagged when initializer is the identifier; also flag env extract.
+    // Destructuring that pulls env from process
     if (
       ts.isVariableDeclaration(node) &&
       node.initializer &&
       ts.isObjectBindingPattern(node.name)
     ) {
-      if (isProcessId(node.initializer)) {
+      const init = unwrapExpression(node.initializer);
+      if (isProcessId(init)) {
         for (const el of node.name.elements) {
           const key =
             el.propertyName && ts.isIdentifier(el.propertyName)
@@ -443,6 +779,11 @@ function scanSource(
   return violations;
 }
 
+/**
+ * `__type_tests__` is excluded: tsconfig.build.json exclude + never imported
+ * by product modules (only read as files by test/unit/type-tests-inventory).
+ * Dist never contains `contracts/__type_tests__`.
+ */
 export function listSourceFiles(dir: string, exts: readonly string[]): string[] {
   if (!existsSync(dir)) return [];
   const out: string[] = [];
@@ -465,16 +806,13 @@ export function listSourceFiles(dir: string, exts: readonly string[]): string[] 
 export function scanFile(repoRoot: string, absolutePath: string): EnvAccessViolation[] {
   const fileRel = relativePosix(repoRoot, absolutePath);
   const text = readFileSync(absolutePath, "utf8");
-  const scriptKind = absolutePath.endsWith(".ts")
-    ? ts.ScriptKind.TS
-    : ts.ScriptKind.JS;
-  return scanSource(fileRel, text, scriptKind);
+  return scanSource(fileRel, text, scriptKindFor(fileRel));
 }
 
 export function scanTree(
   repoRoot: string,
   treeRel: string,
-  exts: readonly string[],
+  exts: readonly string[] = SCAN_EXTENSIONS,
 ): EnvAccessViolation[] {
   const dir = path.join(repoRoot, treeRel);
   const files = listSourceFiles(dir, exts);
@@ -490,6 +828,5 @@ export function scanSnippet(
   fileRel: string,
   text: string,
 ): EnvAccessViolation[] {
-  const kind = fileRel.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS;
-  return scanSource(fileRel, text, kind);
+  return scanSource(fileRel, text, scriptKindFor(fileRel));
 }
