@@ -23,6 +23,7 @@ import {
   vaultNotInitializedMessage,
 } from "../../src/storage/schema-check.js";
 import {
+  acquireServeLock,
   FLOCK_BINARIES,
   resolveFlockBinary,
   SERVE_LOCK_UNAVAILABLE,
@@ -236,6 +237,9 @@ describe("admin CLI hardening", () => {
     const { dataDir, masterKeyFile } = workspace();
     const vault = openVault(dataDir, MASTER);
     vault.close();
+    // Intact journals refuse reset (#23); remove audit.db so reset is allowed
+    // and flock acquisition with empty PATH is what we exercise.
+    unlinkSync(path.join(dataDir, "audit.db"));
     const reset = await runTonacle(
       [
         "admin",
@@ -248,6 +252,7 @@ describe("admin CLI hardening", () => {
       ],
       { envReplace: { PATH: "" } },
     );
+    expect(reset.stderr, reset.stderr).toBe("");
     expect(reset.code).toBe(0);
   });
 
@@ -327,55 +332,36 @@ describe("admin CLI hardening", () => {
     expect(reset.stderr).not.toMatch(/EEXIST/);
   });
 
-  it("reset-audit when flock fails to launch says serve lock unavailable", async () => {
+  it("reset-audit while the flock is held is refused as busy, not unavailable", async () => {
     const { dataDir, masterKeyFile } = workspace();
     const vault = openVault(dataDir, MASTER);
     vault.close();
-    const binDir = mkdtempSync(path.join(tmpdir(), "tonacle-bad-flock-"));
-    dirs.push(binDir);
-    // Directory named flock passes X_OK but spawn fails (EISDIR) → unavailable.
-    mkdirSync(path.join(binDir, "flock"), { mode: 0o755 });
-    chmodSync(path.join(binDir, "flock"), 0o755);
-    const reset = await runTonacle(
-      [
-        "admin",
-        "reset-audit",
-        "--acknowledge-loss",
-        "--data-dir",
-        dataDir,
-        "--master-key-file",
-        masterKeyFile,
-      ],
-      { env: { PATH: binDir } },
-    );
-    expect(reset.code).not.toBe(0);
-    expect(reset.stderr).toContain(SERVE_LOCK_UNAVAILABLE);
-    expect(reset.stderr).not.toContain("refuse reset-audit while serve is running");
-  });
-
-  it("fake flock exiting nonzero (not 1) is serve lock unavailable", async () => {
-    const { dataDir, masterKeyFile } = workspace();
-    const vault = openVault(dataDir, MASTER);
-    vault.close();
-    const binDir = mkdtempSync(path.join(tmpdir(), "tonacle-fake-flock-"));
-    dirs.push(binDir);
-    writeFileSync(path.join(binDir, "flock"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
-    chmodSync(path.join(binDir, "flock"), 0o755);
-    const reset = await runTonacle(
-      [
-        "admin",
-        "reset-audit",
-        "--acknowledge-loss",
-        "--data-dir",
-        dataDir,
-        "--master-key-file",
-        masterKeyFile,
-      ],
-      { env: { PATH: binDir } },
-    );
-    expect(reset.code).not.toBe(0);
-    expect(reset.stderr).toContain(SERVE_LOCK_UNAVAILABLE);
-    expect(reset.stderr).not.toContain("refuse reset-audit while serve is running");
+    const before = readdirSync(dataDir).sort();
+    const held = await acquireServeLock(dataDir);
+    try {
+      const reset = await runTonacle(
+        [
+          "admin",
+          "reset-audit",
+          "--acknowledge-loss",
+          "--data-dir",
+          dataDir,
+          "--master-key-file",
+          masterKeyFile,
+        ],
+        { envReplace: { PATH: "" } },
+      );
+      expect(reset.code).not.toBe(0);
+      expect(reset.stderr).toContain("refuse reset-audit while serve is running");
+      expect(reset.stderr).not.toContain(SERVE_LOCK_UNAVAILABLE);
+      expect(readdirSync(dataDir).sort()).toEqual(before);
+      expect(existsSync(path.join(dataDir, CONTROL_DB_FILE))).toBe(true);
+      const reopened = openVault(dataDir, MASTER, { auditChainVerify: true });
+      expect(reopened.audit.verify()).toMatchObject({ ok: true, resets: 0 });
+      reopened.close();
+    } finally {
+      await held.release();
+    }
   });
 
   it("empty control.db alone: import-csv refuses and keeps 0755", async () => {
