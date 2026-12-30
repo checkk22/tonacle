@@ -62,9 +62,11 @@ EXPOSE 8787
 USER root
 ENTRYPOINT ["/entrypoint.sh"]
 # Master key is staged by entrypoint to /tmp/tonacle-master-key (mode 0600, UID 10001).
+# --http-bind 0.0.0.0 is required inside the container; Host/Origin allowlist
+# stays exact 127.0.0.1:<public-port> / localhost:<public-port> (published host port).
 CMD ["node", "dist/src/cli.js", "serve", \
      "--data-dir", "/data", \
      "--master-key-file", "/tmp/tonacle-master-key", \
-     "--http-host", "0.0.0.0", \
+     "--http-bind", "0.0.0.0", \
      "--http-port", "8787", \
-     "--listen-in-container"]
+     "--public-port", "8787"]

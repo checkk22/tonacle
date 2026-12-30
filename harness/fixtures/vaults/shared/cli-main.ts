@@ -188,8 +188,10 @@ export function runVaultCli(mutations: VaultMutations = {}): void {
 
 async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void> {
   const dataDir = flag(argv, "--data-dir");
-  const host = flag(argv, "--http-host") ?? "127.0.0.1";
+  const bind =
+    flag(argv, "--http-bind") ?? flag(argv, "--http-host") ?? "127.0.0.1";
   const port = Number(flag(argv, "--http-port") ?? "0");
+  const publicPortFlag = flag(argv, "--public-port");
   const readyFile = flag(argv, "--ready-file");
   const mqttConfigPath = flag(argv, "--mqtt-config");
   if (!dataDir || !readyFile) throw new Error("serve requires --data-dir and --ready-file");
@@ -226,9 +228,28 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
     });
   }
 
+  let authorities: string[] = [];
+
   const server = createServer((req, res) => {
     const handle = async () => {
       const url = req.url ?? "/";
+      const authority = req.headers.host;
+      // Mutant acceptAnyHost: skip Host only; Origin allowlist always enforced.
+      if (
+        !mutations.acceptAnyHost &&
+        (!authority || !authorities.includes(authority.toLowerCase()))
+      ) {
+        writeJson(res, 403, { error: { code: "FORBIDDEN" } });
+        return;
+      }
+      const origin = req.headers.origin;
+      if (
+        origin !== undefined &&
+        !authorities.some((a) => origin === `http://${a}`)
+      ) {
+        writeJson(res, 403, { error: { code: "FORBIDDEN" } });
+        return;
+      }
       if (req.method === "POST" && url.startsWith("/ingest")) {
         const raw = await readBody(req);
         const auth = req.headers.authorization ?? "";
@@ -266,14 +287,19 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   });
 
   await new Promise<void>((resolve) => {
-    server.listen(port, host, () => resolve());
+    server.listen(port, bind, () => resolve());
   });
   const addr = server.address();
   if (!addr || typeof addr === "string") throw new Error("bind failed");
-  const baseUrl = `http://${host}:${addr.port}`;
+  const authorityPort =
+    publicPortFlag !== undefined ? Number(publicPortFlag) : addr.port;
+  authorities = [`127.0.0.1:${authorityPort}`, `localhost:${authorityPort}`];
+  const baseUrl = `http://127.0.0.1:${authorityPort}`;
   mkdirSync(path.dirname(readyFile), { recursive: true });
-  writeFileSync(readyFile, `${JSON.stringify({ port: addr.port, baseUrl })}\n`);
-
+  writeFileSync(
+    readyFile,
+    `${JSON.stringify({ port: addr.port, publicPort: authorityPort, baseUrl })}\n`,
+  );
   life.push({
     name: "http",
     release: () =>

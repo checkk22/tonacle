@@ -20,6 +20,7 @@
     "mutants:aggregate": "node scripts/aggregate-mutant-shards.mjs",
     "verify": "node scripts/verify.mjs",
     "docker:smoke": "node scripts/docker-smoke.mjs",
+    "docker:isolation": "node scripts/docker-isolation.mjs",
     "gitleaks:probe": "node scripts/gitleaks-harness-probe.mjs"
   },
   "devDependencies": {

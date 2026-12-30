@@ -15,6 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -142,6 +143,127 @@ function assertReadOnlyFs() {
     "echo ok > /data/.smoke-write && rm -f /data/.smoke-write && echo EXIT:$?",
   ]);
   if (!dataWrite.stdout.includes("EXIT:0")) fail("write to /data must succeed");
+}
+
+function postMcpAuthority(opts) {
+  const body = opts.body ?? JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/list",
+    params: {},
+  });
+  const omitHost = opts.hostHeader === undefined || opts.hostHeader === null;
+  // HTTP/1.1 without Host → Node 400 before the app; use HTTP/1.0 for absent Host.
+  if (omitHost) {
+    return new Promise((resolve, reject) => {
+      import("node:net").then(({ connect }) => {
+        const lines = [
+          "POST /mcp HTTP/1.0",
+          "content-type: application/json",
+          "accept: application/json, text/event-stream",
+          `content-length: ${Buffer.byteLength(body)}`,
+        ];
+        if (opts.origin !== undefined) lines.push(`origin: ${opts.origin}`);
+        if (opts.authorization) lines.push(`authorization: ${opts.authorization}`);
+        const payload = `${lines.join("\r\n")}\r\n\r\n${body}`;
+        const sock = connect({ host: "127.0.0.1", port: PORT }, () => sock.write(payload));
+        const chunks = [];
+        sock.on("data", (c) => chunks.push(c));
+        sock.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          const split = raw.indexOf("\r\n\r\n");
+          const head = split >= 0 ? raw.slice(0, split) : raw;
+          const bodyText = split >= 0 ? raw.slice(split + 4) : "";
+          const m = /^HTTP\/\d+\.\d+ (\d+)/.exec(head.split("\r\n")[0] ?? "");
+          resolve({ status: m ? Number(m[1]) : 0, body: bodyText });
+        });
+        sock.on("error", reject);
+      }, reject);
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const headers = {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "content-length": String(Buffer.byteLength(body)),
+      host: opts.hostHeader,
+    };
+    if (opts.origin !== undefined) headers.origin = opts.origin;
+    if (opts.authorization) headers.authorization = opts.authorization;
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port: PORT,
+        path: "/mcp",
+        method: "POST",
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/** Closed /mcp Host/Origin denial table via the published Docker port. */
+async function assertRebindingViaPublishedPort(mcpToken) {
+  const auth = `Bearer ${mcpToken}`;
+  const good = `127.0.0.1:${PORT}`;
+  const denials = [
+    { id: "host-absent", hostHeader: null, origin: undefined },
+    { id: "host-evil", hostHeader: "evil.test", origin: undefined },
+    { id: "host-localhost-wrong-port", hostHeader: `localhost:${PORT + 1}`, origin: undefined },
+    { id: "origin-null", hostHeader: good, origin: "null" },
+    { id: "origin-https", hostHeader: good, origin: `https://localhost:${PORT}` },
+    {
+      id: "origin-localhost-wrong-port",
+      hostHeader: good,
+      origin: `http://localhost:${PORT + 1}`,
+    },
+    { id: "origin-evil", hostHeader: good, origin: "http://evil.test" },
+  ];
+  for (const row of denials) {
+    const r = await postMcpAuthority({
+      hostHeader: row.hostHeader,
+      origin: row.origin,
+      authorization: auth,
+    });
+    log(`rebinding ${row.id}: ${r.status} ${r.body}`);
+    if (r.status !== 403) fail(`${row.id}: expected 403, got ${r.status}`);
+    if (r.body !== '{"error":{"code":"FORBIDDEN"}}') {
+      fail(`${row.id}: unexpected body ${r.body}`);
+    }
+  }
+  const evil = await postMcpAuthority({ hostHeader: "evil.test", authorization: auth });
+  if (evil.status !== 403 || evil.body !== '{"error":{"code":"FORBIDDEN"}}') {
+    fail(`Host evil.test must be 403 FORBIDDEN, got ${evil.status} ${evil.body}`);
+  } else log("rebinding Host evil.test → 403");
+
+  const okAbsent = await postMcpAuthority({ hostHeader: good, authorization: auth });
+  log(`rebinding good Host Origin absent: ${okAbsent.status}`);
+  if (okAbsent.status === 403 && okAbsent.body === '{"error":{"code":"FORBIDDEN"}}') {
+    fail("good Host Origin absent must not be Host/Origin FORBIDDEN");
+  }
+
+  const okExact = await postMcpAuthority({
+    hostHeader: good,
+    origin: `http://${good}`,
+    authorization: auth,
+  });
+  log(`rebinding good Host Origin exact: ${okExact.status}`);
+  if (okExact.status === 403 && okExact.body === '{"error":{"code":"FORBIDDEN"}}') {
+    fail("good Host Origin exact must not be Host/Origin FORBIDDEN");
+  }
+  log("rebinding table via published port OK");
 }
 
 function assertLoopbackOnly() {
@@ -376,6 +498,8 @@ async function flow() {
   const mcp = JSON.parse(mcpMint.stdout);
   log(`mcp token_id=${mcp.token_id}`);
 
+  await assertRebindingViaPublishedPort(mcp.token);
+
   const mcpRes = await fetch(`${URL}/mcp`, {
     method: "POST",
     headers: {
@@ -428,6 +552,14 @@ async function flow() {
   if (!mcp2Text.includes('"count"')) fail("data not persistent across restart");
 }
 
+function runIsolation() {
+  const r = sh(["node", path.join(ROOT, "scripts/docker-isolation.mjs")], { allowFail: true });
+  process.stdout.write(r.stdout ?? "");
+  process.stderr.write(r.stderr ?? "");
+  if (r.status !== 0) fail("docker-isolation.mjs failed");
+  else log("docker-isolation OK");
+}
+
 async function main() {
   mkdirSync(secretsDir, { recursive: true });
   writeFileSync(keyFile, `${MASTER_KEY}\n`, { mode: 0o600 });
@@ -453,6 +585,7 @@ async function main() {
     assertLoopbackOnly();
     assertKeyAbsentFromContainerInspect();
     await flow();
+    runIsolation();
   } finally {
     const logs = compose(["logs", "--no-color", SERVICE], { allowFail: true });
     log("--- compose logs ---");

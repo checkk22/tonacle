@@ -131,6 +131,10 @@ export type VaultMutations = {
   mqttAllowObjectPrototypeState?: boolean;
   /** MQTT: ignore the (domain, source) conflict block (targets F12). */
   mqttIgnoreConflictBlock?: boolean;
+  /**
+   * HTTP: skip Host allowlist only (Origin still enforced). Targets H1.
+   */
+  acceptAnyHost?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {

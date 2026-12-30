@@ -121,7 +121,7 @@ describe("admin CLI hardening", () => {
     expect(existsSync(dataDir)).toBe(false);
   });
 
-  it("serve refuses non-loopback --http-host without --listen-in-container", async () => {
+  it("serve refuses --http-bind 0.0.0.0 without --public-port", async () => {
     const { dataDir, masterKeyFile } = workspace();
     const serve = await runTonacle(
       [
@@ -130,7 +130,7 @@ describe("admin CLI hardening", () => {
         dataDir,
         "--master-key-file",
         masterKeyFile,
-        "--http-host",
+        "--http-bind",
         "0.0.0.0",
         "--http-port",
         "0",
@@ -138,24 +138,23 @@ describe("admin CLI hardening", () => {
       { timeoutMs: 8_000 },
     );
     expect(serve.code).not.toBe(0);
-    expect(serve.stderr).toMatch(/loopback/);
+    expect(serve.stderr).toMatch(/public-port|http-bind/);
     expect(existsSync(dataDir)).toBe(false);
   });
 
-  it("serve --listen-in-container warns and advertises loopback baseUrl", async () => {
+  it("serve --http-bind 0.0.0.0 --public-port warns and advertises loopback baseUrl", async () => {
     const { root, dataDir, masterKeyFile } = workspace();
     const readyFile = path.join(root, "ready.json");
     const server = await startHarnessServer({
       dataDir,
       masterKeyFile,
       readyFile,
-      host: "0.0.0.0",
-      listenInContainer: true,
+      bind: "0.0.0.0",
+      publicPort: 28787,
     });
     try {
-      expect(server.stderr).toMatch(/listen-in-container/);
-      expect(server.stderr).toMatch(/0\.0\.0\.0/);
-      expect(server.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(server.stderr).toMatch(/http-bind|public-port|0\.0\.0\.0/);
+      expect(server.baseUrl).toBe("http://127.0.0.1:28787");
     } finally {
       await server.stop();
     }

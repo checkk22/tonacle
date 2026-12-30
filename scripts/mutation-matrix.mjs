@@ -56,6 +56,7 @@ export const SCENARIO_IDS = Object.freeze([
   "G4",
   "G5",
   "G6",
+  "H1",
 ]);
 
 /**
@@ -327,6 +328,12 @@ export const MUTANTS = Object.freeze([
     scenarios: ["F12"],
     reason: "Opaque denial expected",
   },
+  {
+    id: "accept-any-host",
+    bin: "dist/harness/fixtures/vaults/mutants/accept-any-host/cli.js",
+    scenarios: ["H1"],
+    reason: "Host evil.test must be 403",
+  },
 ]);
 
 /** CI shard count — keep in sync with .github/workflows/verify.yml matrix.shard. */
@@ -340,6 +347,7 @@ const SCENARIO_FILE_BY_LETTER = Object.freeze({
   E: "harness/scenarios/e-apple-health.test.ts",
   F: "harness/scenarios/f-mqtt-ingest.test.ts",
   G: "harness/scenarios/g-access-periods.test.ts",
+  H: "harness/scenarios/h-http-authority.test.ts",
 });
 
 /**

@@ -10,44 +10,77 @@ const httpError = (status: number, code: string): GatewayReply => ({
   body: { error: { code } },
 });
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1"]);
-/** All-interfaces binds allowed only with `--listen-in-container`. */
-const CONTAINER_BIND_HOSTS = new Set(["0.0.0.0", "::"]);
+const LOOPBACK_BINDS = new Set(["127.0.0.1", "::1"]);
+/** All-interfaces binds — only with an explicit `--public-port` (container publish). */
+const CONTAINER_BINDS = new Set(["0.0.0.0", "::"]);
 
-export function isLoopbackHost(host: string): boolean {
-  return LOOPBACK_HOSTS.has(host);
+export function isLoopbackBind(bind: string): boolean {
+  return LOOPBACK_BINDS.has(bind);
 }
 
-export function isContainerBindHost(host: string): boolean {
-  return CONTAINER_BIND_HOSTS.has(host);
+export function isContainerBind(bind: string): boolean {
+  return CONTAINER_BINDS.has(bind);
 }
 
+/** @deprecated Prefer {@link assertHttpBind}; kept for call sites that only need loopback. */
 export function assertLoopback(host: string): void {
-  if (!isLoopbackHost(host)) {
-    throw new Error("--http-host must be a loopback address (127.0.0.1 or ::1)");
+  if (!isLoopbackBind(host)) {
+    throw new Error("--http-bind must be a loopback address (127.0.0.1 or ::1)");
   }
 }
 
+export type HttpBindConfig = {
+  /** Address passed to `server.listen`. */
+  readonly bind: string;
+  /** Port passed to `server.listen` (`0` = ephemeral). */
+  readonly listenPort: number;
+  /**
+   * Port used in the Host/Origin allowlist (`127.0.0.1:<publicPort>` /
+   * `localhost:<publicPort>`). Required when `bind` is `0.0.0.0` or `::`.
+   * Defaults to the actual listen port when binding loopback.
+   */
+  readonly publicPort?: number;
+};
+
 /**
- * Resolve the listen host. Non-loopback is refused unless `listenInContainer`
- * and the host is an explicit all-interfaces bind (`0.0.0.0` / `::`).
+ * Non-loopback bind is refused unless it is an explicit all-interfaces address
+ * and `publicPort` is set (published host port). No wildcards.
  */
-export function assertHttpHost(host: string, listenInContainer: boolean): void {
-  if (isLoopbackHost(host)) return;
-  if (listenInContainer && isContainerBindHost(host)) return;
-  throw new Error(
-    listenInContainer
-      ? "--http-host with --listen-in-container must be 0.0.0.0 or ::"
-      : "--http-host must be a loopback address (127.0.0.1 or ::1)",
-  );
+export function assertHttpBind(cfg: HttpBindConfig): void {
+  if (isLoopbackBind(cfg.bind)) {
+    if (cfg.publicPort !== undefined) {
+      integerPort(cfg.publicPort, "public-port");
+    }
+    return;
+  }
+  if (!isContainerBind(cfg.bind)) {
+    throw new Error("--http-bind must be 127.0.0.1, ::1, or (with --public-port) 0.0.0.0 or ::");
+  }
+  if (cfg.publicPort === undefined) {
+    throw new Error("--public-port is required when --http-bind is 0.0.0.0 or ::");
+  }
+  integerPort(cfg.publicPort, "public-port");
 }
 
-export function containerListenWarning(host: string): string {
-  return `warning: --listen-in-container binds ${host}; publish the port on 127.0.0.1 on the host only\n`;
+export function containerBindWarning(bind: string, publicPort: number): string {
+  return `warning: --http-bind ${bind} with --public-port ${publicPort}; publish only on 127.0.0.1 on the host\n`;
+}
+
+function integerPort(value: number, name: string): number {
+  if (!Number.isInteger(value) || value < 1 || value > 65535) {
+    throw new Error(`invalid --${name}`);
+  }
+  return value;
+}
+
+/** Exact allowlist — never wildcards, never the container bind address. */
+export function publicAuthorities(publicPort: number): readonly string[] {
+  const p = integerPort(publicPort, "public-port");
+  return [`127.0.0.1:${p}`, `localhost:${p}`];
 }
 
 export type StartServerOptions = {
-  readonly listenInContainer?: boolean;
+  readonly publicPort?: number;
 };
 
 async function readBody(req: IncomingMessage): Promise<string | null> {
@@ -76,13 +109,16 @@ function send(res: ServerResponse, { status, body, retryAfterSec }: GatewayReply
 
 export async function startServer(
   vault: Vault,
-  host: string,
-  port: number,
+  bind: string,
+  listenPort: number,
   opts: StartServerOptions = {},
 ) {
-  const listenInContainer = opts.listenInContainer === true;
-  assertHttpHost(host, listenInContainer);
-  let authorities: string[] = [];
+  const cfg: HttpBindConfig =
+    opts.publicPort === undefined
+      ? { bind, listenPort }
+      : { bind, listenPort, publicPort: opts.publicPort };
+  assertHttpBind(cfg);
+  let authorities: readonly string[] = [];
 
   const bearer = (req: IncomingMessage) =>
     /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] ?? "";
@@ -159,20 +195,18 @@ export async function startServer(
       .then((reply) => send(res, reply))
       .catch(() => res.destroy());
   });
-  server.listen(port, host);
+  server.listen(listenPort, bind);
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("bind failed");
-  // Container all-interfaces bind: clients reach the published loopback port.
-  const publicHost = isContainerBindHost(host) ? "127.0.0.1" : host === "::1" ? "[::1]" : host;
-  const self = `${publicHost}:${address.port}`;
-  authorities = [self.toLowerCase(), `localhost:${address.port}`];
-  if (publicHost === "127.0.0.1") {
-    authorities.push(`[::1]:${address.port}`);
-  }
+  const authorityPort = cfg.publicPort ?? address.port;
+  authorities = publicAuthorities(authorityPort);
+  const publicHost = "127.0.0.1";
+  const self = `${publicHost}:${authorityPort}`;
 
   return {
     port: address.port,
+    publicPort: authorityPort,
     baseUrl: `http://${self}`,
     close: () =>
       new Promise<void>((resolve) => {

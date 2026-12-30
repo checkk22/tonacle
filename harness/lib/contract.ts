@@ -255,7 +255,7 @@ export const CRYPTO = {
  *   tonacle serve
  *     --data-dir <dir>
  *     --master-key-file <path> | --master-key-fd <n> | --master-key-stdin
- *     --http-host 127.0.0.1 --http-port 0 --ready-file <path>
+ *     --http-bind 127.0.0.1 --http-port 0 [--public-port N] --ready-file <path>
  *   Forbidden: --master-key <value>, TONACLE_MASTER_KEY / MASTER_KEY env.
  *
  *   tonacle admin mint-mcp-token|rotate-token|revoke-token|mint-ingest-token|verify-audit|import-csv|import-apple-health|reset-audit

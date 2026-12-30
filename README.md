@@ -92,7 +92,8 @@ docker compose up --build -d
 
 - Volume nommé monté sur `/data` (mode `0700`, propriétaire UID `10001` non-root).
 - Clé maître via secret Docker (`secrets/master.key` → `/run/secrets/master_key`), recopiée par l’entrypoint en `/tmp/tonacle-master-key` (mode `0600`, UID `10001`) puis lue avec `--master-key-file` — **jamais** en variable d’environnement.
-- Port publié sur `127.0.0.1:8787` uniquement. Dans le conteneur, `serve` écoute sur `0.0.0.0` seulement avec `--listen-in-container` (avertissement sur stderr) ; hors de ce drapeau, toute interface non loopback est refusée.
+- Port publié sur `127.0.0.1:8787` uniquement. Dans le conteneur : `--http-bind 0.0.0.0 --public-port 8787` (écoute all-interfaces + allowlist Host/Origin exacte `127.0.0.1:8787` / `localhost:8787` — pas de wildcard). Hors de ces drapeaux, toute interface non loopback est refusée.
+- Isolation du client IA : voir [docs/isoler-coffre-client-ia.md](docs/isoler-coffre-client-ia.md).
 - Conteneur `read_only`, `cap_drop: [ALL]`, `no-new-privileges`.
 
 Admin (jetons, audit) pendant que `serve` tourne :
