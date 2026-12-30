@@ -41,7 +41,7 @@ export type DomainStore = DomainStoragePort<Domain> & {
     db: AnyDomainDb,
     key: FrozenWeekKey,
   ): { count: number; avg: number } | undefined;
-  freezeWeek(db: AnyDomainDb, row: FrozenWeekRow): void;
+  freezeWeek(db: AnyDomainDb, row: FrozenWeekRow): { count: number; avg: number };
   importRecords(
     db: AnyDomainDb,
     records: readonly DomainRecord[],
@@ -117,7 +117,7 @@ export function openDomainStore(
       return connection(db).getFrozenWeek(key);
     },
     freezeWeek(db, row) {
-      connection(db).freezeWeek(row);
+      return connection(db).freezeWeek(row);
     },
     async tombstone(db, marker) {
       connection(db).tombstoneRecord(marker);

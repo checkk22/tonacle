@@ -89,7 +89,7 @@ Le fichier commence par l'en-tête exact `occurred_at,metric,value`, sans guille
 
 Une seule ligne invalide annule tout l'import. Un point déjà importé avec la même clé `(source, metric, occurred_at)`, la même valeur et la même sensibilité effective est ignoré ; tout autre écart (valeur ou sensibilité) fait échouer l'import, sans modifier le point en place. Cette unicité ne concerne que les points importés : `/ingest` reste en ajout seul, donc une mesure reçue par les deux voies compte deux fois. Chaque tentative est inscrite dans l'audit sous l'identifiant `admin:import-csv`.
 
-`/ingest` applique la même validation d'horodatage que l'import, refuse les noms de métrique hors grammaire, et stocke la forme UTC. L'import indique aussi `excluded_frozen` : points nouvellement stockés dont la semaine ISO est déjà figée pour cette métrique.
+`/ingest` applique la même validation d'horodatage que l'import, refuse les noms de métrique hors grammaire, et stocke la forme UTC. L'import indique aussi `excluded_frozen` : points nouvellement stockés exclus pour au moins une politique (la semaine ISO est déjà figée sous une clé). Un jeton qui n'a pas encore gelé cette semaine peut encore les publier.
 
 ## Limites des agrégats
 

@@ -150,9 +150,13 @@ export type SealedSqlCipherDb = {
   getFrozenWeek(key: FrozenWeekKey): { count: number; avg: number } | undefined;
   /** True if any policy key has frozen this metric+week. */
   hasFrozenWeek(metric: string, week: string): boolean;
-  /** Insert-only; existing rows are left unchanged (late points stay unpublished). */
-  freezeWeek(row: FrozenWeekRow): void;
+  /**
+   * BEGIN IMMEDIATE check-then-insert; always returns the stored snapshot.
+   * Concurrent writers wait on busy_timeout rather than SQLITE_BUSY.
+   */
+  freezeWeek(row: FrozenWeekRow): { count: number; avg: number };
   tryInsertOrReplaceFrozenWeek(row: FrozenWeekRow): void;
+  tryInsertOrReplaceFrozenWeekByRowid(rowid: number, row: FrozenWeekRow): void;
   tryUpdateFrozenWeekAvg(key: FrozenWeekKey, avg: number): void;
   tryDeleteFrozenWeek(key: FrozenWeekKey): void;
   insertToken(row: TokenRow): void;
@@ -180,6 +184,7 @@ function openRaw(
   db.pragma(sqlcipherKeyPragma(key));
   db.pragma("trusted_schema=OFF");
   db.pragma("recursive_triggers=ON");
+  db.pragma("busy_timeout=5000");
   return db;
 }
 
@@ -462,16 +467,23 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       );
     },
     freezeWeek(row) {
-      // Check-then-insert: no_replace forbids INSERT OR IGNORE on an existing key.
-      if (sealed.getFrozenWeek(row)) return;
-      raw
-        .prepare(
-          `INSERT INTO frozen_weeks
-             (metric, week, max_sensitivity, min_bucket_size, not_before, count, avg, frozen_at)
-           VALUES
-             (@metric, @week, @max_sensitivity, @min_bucket_size, @not_before, @count, @avg, @frozen_at)`,
-        )
-        .run(row);
+      return raw
+        .transaction(() => {
+          const existing = sealed.getFrozenWeek(row);
+          if (existing) return existing;
+          raw
+            .prepare(
+              `INSERT INTO frozen_weeks
+                 (metric, week, max_sensitivity, min_bucket_size, not_before, count, avg, frozen_at)
+               VALUES
+                 (@metric, @week, @max_sensitivity, @min_bucket_size, @not_before, @count, @avg, @frozen_at)`,
+            )
+            .run(row);
+          const stored = sealed.getFrozenWeek(row);
+          if (!stored) throw new Error("frozen_weeks insert produced no row");
+          return stored;
+        })
+        .immediate();
     },
     tryInsertOrReplaceFrozenWeek(row): void {
       raw
@@ -482,6 +494,16 @@ function seal(raw: RawDb): SealedSqlCipherDb {
              (@metric, @week, @max_sensitivity, @min_bucket_size, @not_before, @count, @avg, @frozen_at)`,
         )
         .run(row);
+    },
+    tryInsertOrReplaceFrozenWeekByRowid(rowid, row): void {
+      raw
+        .prepare(
+          `INSERT OR REPLACE INTO frozen_weeks
+             (rowid, metric, week, max_sensitivity, min_bucket_size, not_before, count, avg, frozen_at)
+           VALUES
+             (@rowid, @metric, @week, @max_sensitivity, @min_bucket_size, @not_before, @count, @avg, @frozen_at)`,
+        )
+        .run({ ...row, rowid });
     },
     tryUpdateFrozenWeekAvg(key, avg): void {
       raw

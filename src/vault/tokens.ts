@@ -2,7 +2,12 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
 import { McpPolicySchema, type AggregateOnlyPolicy } from "../contracts/policy.js";
-import { iso8601ExpiresAt } from "../contracts/time.js";
+import {
+  isUtcMondayMidnight,
+  iso8601ExpiresAt,
+  nextUtcMondayMidnight,
+  normalizeInstant,
+} from "../contracts/time.js";
 import {
   IngestCapabilityTokenSchema,
   type CapabilityToken,
@@ -30,9 +35,27 @@ export function isBoundToRequest(
   );
 }
 
+function notBeforeHint(input: unknown): string | undefined {
+  if (input === null || typeof input !== "object" || !("not_before" in input)) {
+    return undefined;
+  }
+  const raw = (input as { not_before: unknown }).not_before;
+  if (typeof raw !== "string") return undefined;
+  const canonical = normalizeInstant(raw);
+  if (canonical === undefined || isUtcMondayMidnight(canonical)) return undefined;
+  return nextUtcMondayMidnight(canonical);
+}
+
 export function parseAggregatePolicy(input: unknown): AggregateOnlyPolicy {
   const parsed = McpPolicySchema.safeParse(input);
-  if (!parsed.success) throw new Error("invalid MCP policy");
+  if (!parsed.success) {
+    const hint = notBeforeHint(input);
+    throw new Error(
+      hint === undefined
+        ? "invalid MCP policy"
+        : `invalid MCP policy: not_before must be Monday 00:00:00.000 UTC; use ${hint}`,
+    );
+  }
   if (parsed.data.mode !== "aggregate_only") {
     throw new Error("filtered policy is not supported; use aggregate_only");
   }
