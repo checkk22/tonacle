@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdirSync, readFileSync, writeFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { VaultMutations } from "./types.js";
 import {
   ingest,
@@ -14,8 +15,41 @@ import { importAppleHealth } from "./apple-health.js";
 import { importCsv } from "./csv-week.js";
 import { handleMcpHttp } from "./mcp-http.js";
 import { parseFixtureMqttConfig, startFixtureMqttBridge } from "./mqtt-bridge.js";
+import {
+  acquireServeLock,
+  tryAcquireExclusiveServeLock,
+  type HeldServeLock,
+} from "./serve-lock.js";
 import type { Domain, McpTokenPolicy } from "../../../lib/contract.js";
 import { TEST_MASTER_PASSPHRASE } from "../../../lib/contract.js";
+
+type LifeResource = { name: string; release: () => void | Promise<void> };
+
+function createLife() {
+  const stack: LifeResource[] = [];
+  return {
+    push(resource: LifeResource) {
+      stack.push(resource);
+    },
+    async stop() {
+      while (stack.length > 0) {
+        const top = stack.pop();
+        if (top === undefined) break;
+        try {
+          await top.release();
+        } catch {
+          // keep unwinding
+        }
+      }
+    },
+  };
+}
+
+function mqttStopDelayMs(): number {
+  const raw = process.env["TONACLE_TEST_DELAY_MQTT_STOP_MS"];
+  if (raw === undefined || raw === "" || !/^\d+$/.test(raw)) return 0;
+  return Number(raw);
+}
 
 function flag(argv: string[], name: string): string | undefined {
   const i = argv.indexOf(name);
@@ -87,7 +121,7 @@ export function runVaultCli(mutations: VaultMutations = {}): void {
       return;
     }
     if (cmd === "admin") {
-      cmdAdmin(argv.slice(1), mutations);
+      await cmdAdmin(argv.slice(1), mutations);
       return;
     }
     process.stderr.write("usage: tonacle <serve|admin> ...\n");
@@ -114,8 +148,23 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   const readyFile = flag(argv, "--ready-file");
   const mqttConfigPath = flag(argv, "--mqtt-config");
   if (!dataDir || !readyFile) throw new Error("serve requires --data-dir and --ready-file");
+
+  const life = createLife();
+  let serveLock: HeldServeLock | undefined = await acquireServeLock(dataDir);
+  life.push({
+    name: "flock",
+    release: () => {
+      serveLock?.release();
+      serveLock = undefined;
+    },
+  });
+
   const master = readMasterKey(argv);
   const vp = loadVault(dataDir, master, mutations);
+  life.push({
+    name: "vault",
+    release: () => undefined,
+  });
 
   let mqttStop: (() => Promise<void>) | undefined;
   if (mqttConfigPath) {
@@ -126,6 +175,14 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
     const cfg = parseFixtureMqttConfig(readFileSync(mqttConfigPath, "utf8"));
     const bridge = startFixtureMqttBridge(vp, cfg, mutations);
     mqttStop = () => bridge.stop();
+    life.push({
+      name: "mqtt",
+      release: async () => {
+        const wait = mqttStopDelayMs();
+        if (wait > 0) await delay(wait);
+        if (mqttStop) await mqttStop();
+      },
+    });
   }
 
   const server = createServer((req, res) => {
@@ -173,24 +230,88 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   mkdirSync(path.dirname(readyFile), { recursive: true });
   writeFileSync(readyFile, `${JSON.stringify({ port: addr.port, baseUrl })}\n`);
 
+  life.push({
+    name: "http",
+    release: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      }),
+  });
+
+  let stopping = false;
   const shutdown = () => {
-    const done = () => server.close(() => process.exit(0));
-    if (mqttStop) {
-      void mqttStop().then(done, done);
+    if (stopping) return;
+    stopping = true;
+    const exitSoon = () => {
+      setTimeout(() => process.exit(0), 5_000);
+    };
+    if (mutations.serveReleaseFlockFirst) {
+      // Mutant: free the flock before MQTT/HTTP teardown.
+      const mutantStop = async () => {
+        serveLock?.release();
+        serveLock = undefined;
+        const wait = mqttStopDelayMs();
+        if (wait > 0) await delay(wait);
+        if (mqttStop) {
+          try {
+            await mqttStop();
+          } catch {
+            // ignore
+          }
+        }
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        });
+        process.exit(0);
+      };
+      mutantStop().then(
+        () => undefined,
+        () => {
+          process.exit(0);
+        },
+      );
+      exitSoon();
       return;
     }
-    done();
+    life.stop().then(
+      () => {
+        process.exit(0);
+      },
+      () => {
+        process.exit(0);
+      },
+    );
+    exitSoon();
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
 }
 
-function cmdAdmin(argv: string[], mutations: VaultMutations): void {
+async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void> {
   const sub = argv[0];
   if (!sub) throw new Error("admin subcommand required");
   const rest = argv.slice(1);
   const dataDir = flag(rest, "--data-dir");
   if (!dataDir) throw new Error("--data-dir required");
+
+  if (sub === "reset-audit") {
+    if (!hasFlag(rest, "--acknowledge-loss")) {
+      throw new Error("reset-audit requires --acknowledge-loss");
+    }
+    const lock = await tryAcquireExclusiveServeLock(dataDir);
+    if (lock === undefined) {
+      throw new Error("refuse reset-audit while serve is running");
+    }
+    try {
+      const master = readMasterKey(rest);
+      loadVault(dataDir, master, mutations);
+      process.stdout.write(`${JSON.stringify({ ok: true, resets: 1 })}\n`);
+    } finally {
+      lock.release();
+    }
+    return;
+  }
+
   const master = readMasterKey(rest);
   const vp = loadVault(dataDir, master, mutations);
 

@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import type { MasterKeySource } from "./contracts/keys.js";
 import { MqttConfigSchema, type MqttConfig } from "./contracts/mqtt.js";
 import { assertLoopback, startServer } from "./vault/http.js";
 import { keyProvider } from "./vault/keys.js";
 import { startMqttBridge, type MqttBridge } from "./vault/mqtt-bridge.js";
+import {
+  createServeLifecycle,
+  mqttStopDelayMs,
+} from "./vault/serve-lifecycle.js";
 import {
   acquireServeLock,
   tryAcquireExclusiveServeLock,
@@ -177,10 +182,19 @@ async function main(argv: string[]): Promise<void> {
     }
   }
 
+  const life = createServeLifecycle();
   let serveLock: HeldServeLock | undefined;
+
   if (serving) {
     // Flock before any vault write (openVault creates DBs) and before MQTT.
     serveLock = await acquireServeLock(dataDir);
+    life.push({
+      name: "flock",
+      release: () => {
+        serveLock?.release();
+        serveLock = undefined;
+      },
+    });
   } else if (sub === "reset-audit") {
     serveLock = await tryAcquireExclusiveServeLock(dataDir);
     if (serveLock === undefined) {
@@ -197,6 +211,19 @@ async function main(argv: string[]): Promise<void> {
   } catch (err) {
     serveLock?.release();
     throw err;
+  }
+
+  if (serving) {
+    life.push({
+      name: "vault",
+      release: () => {
+        try {
+          vault.close();
+        } catch {
+          // ignore
+        }
+      },
+    });
   }
 
   if (!serving && run) {
@@ -220,14 +247,26 @@ async function main(argv: string[]): Promise<void> {
           vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
         },
       });
+      life.push({
+        name: "mqtt",
+        release: async () => {
+          const wait = mqttStopDelayMs();
+          if (wait > 0) await delay(wait);
+          if (mqttBridge) await mqttBridge.stop();
+        },
+      });
     }
   } catch (err) {
-    serveLock?.release();
-    vault.close();
+    await life.stop();
     throw err;
   }
 
   const server = await startServer(vault, host, port);
+  life.push({
+    name: "http",
+    release: () => server.close(),
+  });
+
   const ready = `${JSON.stringify({ port: server.port, baseUrl: server.baseUrl })}\n`;
   const readyFile = flags["ready-file"];
   if (readyFile) {
@@ -236,33 +275,24 @@ async function main(argv: string[]): Promise<void> {
   } else {
     process.stdout.write(ready);
   }
+
+  let stopping = false;
   const stop = () => {
-    // Release the directory flock before async teardown so a quick SIGKILL
-    // from the harness cannot leave an orphan holder across restart.
-    serveLock?.release();
-    serveLock = undefined;
-    const done = () => {
-      try {
-        vault.close();
-      } catch {
-        // ignore
-      }
+    if (stopping) return;
+    stopping = true;
+    // LIFO: HTTP → MQTT → vault → flock. On hang, process.exit drops the
+    // flock via stdin-pipe death — never release flock before the others.
+    life.stop().then(
+      () => {
+        process.exit(0);
+      },
+      () => {
+        process.exit(0);
+      },
+    );
+    setTimeout(() => {
       process.exit(0);
-    };
-    void (async () => {
-      try {
-        if (mqttBridge) await mqttBridge.stop();
-      } catch {
-        // ignore
-      }
-      try {
-        await server.close();
-      } catch {
-        // ignore
-      }
-      done();
-    })();
-    setTimeout(done, 2_000);
+    }, 5_000);
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);

@@ -24,6 +24,8 @@ export async function startServer(opts: {
   host?: string;
   masterKeyMode?: MasterKeyMode;
   mqttConfigFile?: string;
+  /** Extra env for the serve child (e.g. TONACLE_TEST_DELAY_MQTT_STOP_MS). */
+  env?: NodeJS.ProcessEnv;
 }): Promise<RunningServer> {
   const host = opts.host ?? "127.0.0.1";
   const mode = opts.masterKeyMode ?? { type: "file" };
@@ -73,7 +75,7 @@ export async function startServer(opts: {
       : args;
 
   const child = spawn(command, childArgs, {
-    env: { ...process.env },
+    env: { ...process.env, ...opts.env },
     stdio,
   });
 
