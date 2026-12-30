@@ -1,0 +1,108 @@
+# Home Assistant → Mosquitto (ACL) → tonacle
+
+En v0.1, Home Assistant doit tourner sur la même machine que le coffre (par exemple HA Container), car le broker n'écoute que sur 127.0.0.1. HA OS sur une machine séparée (Raspberry Pi, etc.) n'est pas pris en charge en v0.1 ; il viendra avec l'accès LAN derrière TLS.
+
+Exemple prêt à copier : une **porte** et une **présence** publiées vers tonacle en `kind: "state"`, vocabulaire fermé exact. Les entités `binary_sensor.front_door` et `person.alice` sont des **exemples** — remplacez-les par vos propres entités Home Assistant partout (YAML, ACL, souscriptions).
+
+Un état rare (alarme, absence courte) fait disparaître toute sa semaine.  
+Ce qui est garanti : ni le nombre ni l'heure de l'état rare ne sortent.  
+Ce qui n'est pas garanti : sur un capteur à cadence fixe, une semaine masquée signale qu'un état rare s'est produit — ne jamais écrire qu'une absence est invisible.  
+Pour plus de semaines visibles : baisser `min_bucket_size` en connaissance de cause, ou se limiter aux métriques.
+
+## Piège : `mqtt_statestream` et `retain`
+
+Dans le core Home Assistant (`homeassistant/components/mqtt_statestream/__init__.py`), chaque publication est :
+
+```python
+await mqtt.async_publish(hass, f"{mybase}state", payload, 1, True)
+#                                                      qos=1  retain=True
+```
+
+Tonacle **rejette** tout message MQTT `retain` (`mqtt:reject:retained:sub:<id>`). Le payload Statestream est en outre l’état brut (`on`), pas `{"value":"on"}`.
+
+**Ne pointez pas tonacle sur Statestream.** Utilisez des automatisations `mqtt.publish` avec `retain: false` (fichiers de ce dossier). Si vous documentez Statestream, limitez-le ainsi — jamais un domaine entier ni un include global :
+
+```yaml
+mqtt_statestream:
+  base_topic: ha_statestream
+  include:
+    entities:
+      - binary_sensor.front_door   # exemple — remplacez
+      - person.alice               # exemple — remplacez
+```
+
+## Fichiers
+
+| Fichier | Rôle |
+| --- | --- |
+| `mosquitto/mosquitto.conf` | Listener, auth, ACL |
+| `mosquitto/acl` | `ha` write-only sur 2 topics ; `tonacle` read-only |
+| `mosquitto/passwd.example` | Comment générer `passwd` |
+| `homeassistant/configuration.yaml` | HA + include automations |
+| `homeassistant/automations.yaml` | `mqtt.publish` porte + présence (exemples) |
+| `tonacle.mqtt.json` | Souscriptions `kind: state` (à copier, pas à committer tel quel) |
+| `docker-compose.yml` | Mosquitto + HA (port MQTT loopback) |
+| `proof/run-proof.mjs` | Preuve conteneur réelle |
+
+## ACL Mosquitto (copier)
+
+`acl_file` est **obligatoire**. Sans lui, tout compte authentifié lit et écrit tous les topics.
+
+```
+user ha
+topic write tonacle/home/front_door
+topic write tonacle/home/presence
+
+user tonacle
+topic read tonacle/home/front_door
+topic read tonacle/home/presence
+```
+
+Génération des mots de passe (depuis `docs/home-assistant-mqtt/` ; ne gardez **jamais** de secret d’exemple) :
+
+```bash
+HA_PASS="$(openssl rand -base64 24)"
+TONACLE_PASS="$(openssl rand -base64 24)"
+mosquitto_passwd -b -c mosquitto/passwd ha "$HA_PASS"
+mosquitto_passwd -b mosquitto/passwd tonacle "$TONACLE_PASS"
+# Image eclipse-mosquitto:2 : uid/gid mosquitto = 1883. Le fichier est monté
+# en lecture seule ; Mosquitto doit pouvoir l'ouvrir.
+sudo chown 1883:1883 mosquitto/passwd
+sudo chmod 0640 mosquitto/passwd
+```
+
+Notez `$HA_PASS` / `$TONACLE_PASS` pour la config MQTT HA et la copie de `tonacle.mqtt.json`. `0640` + propriétaire `1883:1883` : seul l’utilisateur/groupe Mosquitto du conteneur lit le fichier. Alternative plus large : `chmod 0644` (tout le monde sur l’hôte peut lire le hash) — à éviter hors démo. Un simple `chmod 0600` sans `chown` laisse le fichier à votre uid hôte : le processus `mosquitto` (1883) obtient `Unable to open pwfile` et le broker s’arrête.
+
+Dans `mosquitto.conf`, gardez `listener 1883` **sans** adresse. Un `listener 1883 127.0.0.1` *dans* le conteneur rendrait le broker injoignable depuis HA, tonacle et le port publié.
+
+`docker-compose.yml` publie le broker en `127.0.0.1:1883:1883` (loopback hôte uniquement). Dès que le broker n’est pas sur la même machine que tonacle, `mqtts://` et `broker.ca` sont obligatoires.
+
+## Souscription tonacle (copier)
+
+1. Copiez `tonacle.mqtt.json` hors du dépôt (ne committez pas vos secrets).
+2. Remplacez `username` / `password` par `$TONACLE_PASS` (jamais le placeholder `CHANGE_ME_GENERATE_WITH_OPENSSL`).
+3. Ajustez les topics / `state` / `values` à vos entités.
+4. `chmod 0600` sur la copie — sinon `serve --mqtt-config` refuse le fichier.
+
+```bash
+cp tonacle.mqtt.json /chemin/prive/tonacle.mqtt.json
+# éditer password="$TONACLE_PASS" (et topics si besoin)
+chmod 0600 /chemin/prive/tonacle.mqtt.json
+# tonacle serve --mqtt-config /chemin/prive/tonacle.mqtt.json …
+```
+
+## Automatisations HA (copier)
+
+Voir `homeassistant/automations.yaml` : exemples `binary_sensor.front_door` et `person.alice` — remplacez par vos entités ; payload `{"value":"…"}`, `retain: false`, `qos: 0`.
+
+Configurer l’intégration MQTT (UI) avec l’utilisateur `ha` / `$HA_PASS` vers le broker.
+
+## Preuve
+
+```bash
+npm run build
+node docs/home-assistant-mqtt/proof/run-proof.mjs
+# PROOF_CLEAN=1 pour arrêter les conteneurs à la fin
+```
+
+La preuve exécute les commandes de génération `passwd` / `chown` / `chmod` ci-dessus telles quelles, puis vérifie : refus de publish par `tonacle`, refus d’écriture HA hors des 2 topics, rejet `retained` après reconnexion (comportement Statestream : un abonné déjà connecté reçoit le live sans bit retain), import porte/présence via les automatisations HA, absence de fuite `light.kitchen`, lecture MCP de comptes sur une semaine ISO close (5 `on` + 5 `off`, palier B1), port MQTT non joignable depuis l’IP LAN de l’hôte.

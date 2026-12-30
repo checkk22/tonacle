@@ -1,0 +1,9 @@
+# Home Assistant may publish only the two tonacle topics (exact, no wildcards).
+user ha
+topic write tonacle/home/front_door
+topic write tonacle/home/presence
+
+# Tonacle is subscribe-only on those same exact topics (no write).
+user tonacle
+topic read tonacle/home/front_door
+topic read tonacle/home/presence

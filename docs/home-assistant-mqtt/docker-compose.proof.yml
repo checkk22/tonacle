@@ -1,0 +1,14 @@
+# Overlay preuve : ACL + utilisateur probe (lecture #) pour assert les refus d'écriture.
+# network_mode: host pour HA : le broker n'est publié qu'en 127.0.0.1:1883 (R1) ;
+# le trafic inter-conteneurs ou via la passerelle ne suffit pas pour joindre ce bind.
+services:
+  mosquitto:
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/acl.proof:/mosquitto/config/acl:ro
+      - ./mosquitto/passwd:/mosquitto/config/passwd:ro
+
+  homeassistant:
+    network_mode: host
+    # Incompatible with network_mode: host — clear the base compose port mapping.
+    ports: !reset []
