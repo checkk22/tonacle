@@ -99,7 +99,8 @@ Même coffre que ci-dessus (`D`, `V`, `tonacle`, `serve` sur le port 8787). Plac
 node dist/src/cli.js serve "${V[@]}" --http-port 8787 &
 PID=$!; sleep 1
 
-# Streaming XML (pas de chargement entier) ; types HealthKit hors table fermée ignorés.
+# Streaming XML → transaction SQL préparée une fois (pas de tableaux intermédiaires).
+# DTD interne iOS (ELEMENT/ATTLIST) accepté ; ENTITY/SYSTEM/PUBLIC refusés.
 tonacle admin import-apple-health "${V[@]}" --source montre-demo "$D/export.xml"
 # {"read":N,"imported":N,"duplicates":0,"ignored_by_type":{...},"rejected_by_reason":{...},"excluded_frozen":0}
 tonacle admin import-apple-health "${V[@]}" --source montre-demo "$D/export.xml"  # idempotent
@@ -122,7 +123,7 @@ tonacle admin verify-audit "${V[@]}"
 kill "$PID"
 ```
 
-Correspondance fermée (extrait) : `HeartRate` → `heart_rate` (count/min), `RestingHeartRate` → `resting_heart_rate`, `StepCount` → `steps`, `BodyMass` → `body_mass` (kg ; lb/g convertis), `HeartRateVariabilitySDNN` → `hrv_sdnn` (ms), sommeil endormi → `sleep_minutes`. Types et unités inconnus : ignorés et comptés par type. Dates : `startDate` Apple (`yyyy-MM-dd HH:mm:ss ±HHmm`) → UTC. Bornes : fichier ≤ 2 GiB, ≤ 1 000 000 enregistrements mappés (exports montre réels). DTD / entités externes refusées. Même unicité `(source, metric, occurred_at)` que le CSV. Audit : `admin:import-apple-health`.
+Correspondance fermée (extrait) : `HeartRate` → `heart_rate` (count/min), `RestingHeartRate` → `resting_heart_rate`, `StepCount` → `steps`, `BodyMass` → `body_mass` (kg ; lb/g convertis), `HeartRateVariabilitySDNN` → `hrv_sdnn` (ms), sommeil endormi → `sleep_minutes`. Types et unités inconnus : ignorés et comptés par type (`Map`, ≤256 clés + `__other__`). Valeurs : grammaire décimale stricte, borne absolue, négatifs refusés hors table. Dates : `startDate` Apple (`yyyy-MM-dd HH:mm:ss ±HHmm`) → UTC. Bornes : fichier ≤ 2 GiB, ≤ 1 000 000 records **retenus** (les types ignorés ne comptent pas). Zip : uniquement `export.xml` ou `apple_health_export/export.xml` (un seul match). DTD interne HealthData iOS accepté ; ENTITY / SYSTEM / PUBLIC / `%` refusés. Même unicité `(source, metric, occurred_at)` que le CSV. Audit : `admin:import-apple-health`.
 
 ## Limites des agrégats
 

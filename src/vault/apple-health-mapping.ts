@@ -20,6 +20,8 @@ export type AppleHealthType = (typeof APPLE_HEALTH_TYPES)[number];
 export type MappedMetric = {
   readonly metric: string;
   readonly sensitivity: Sensitivity;
+  /** Quantity types that cannot be negative reject signed values before convert. */
+  readonly allowNegative: boolean;
   /** Convert a raw HealthKit value in `unit` into the canonical unit. */
   readonly convert: (value: number, unit: string) => number | undefined;
 };
@@ -53,31 +55,37 @@ export const APPLE_HEALTH_MAP = {
   HKQuantityTypeIdentifierHeartRate: {
     metric: "heart_rate",
     sensitivity: "secret",
+    allowNegative: false,
     convert: identity("count/min"),
   },
   HKQuantityTypeIdentifierRestingHeartRate: {
     metric: "resting_heart_rate",
     sensitivity: "secret",
+    allowNegative: false,
     convert: identity("count/min"),
   },
   HKQuantityTypeIdentifierStepCount: {
     metric: "steps",
     sensitivity: "secret",
+    allowNegative: false,
     convert: identity("count"),
   },
   HKQuantityTypeIdentifierBodyMass: {
     metric: "body_mass",
     sensitivity: "secret",
+    allowNegative: false,
     convert: bodyMassKg,
   },
   HKQuantityTypeIdentifierHeartRateVariabilitySDNN: {
     metric: "hrv_sdnn",
     sensitivity: "secret",
+    allowNegative: false,
     convert: identity("ms"),
   },
   HKCategoryTypeIdentifierSleepAnalysis: {
     metric: "sleep_minutes",
     sensitivity: "secret",
+    allowNegative: false,
     /** Sleep convert is unused; duration is derived from start/end. */
     convert: () => undefined,
   },

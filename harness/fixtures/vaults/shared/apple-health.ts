@@ -1,4 +1,4 @@
-/** Fixture double for Apple Health import (closed map, rejects DTD). */
+/** Fixture double for Apple Health import (closed map, iOS DTD, Map counters). */
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { normalizeInstant, type Domain, type IngestEvent } from "../../../lib/contract.js";
@@ -16,22 +16,30 @@ const FLOOR: Record<Domain, IngestEvent["sensitivity"]> = {
 
 const MAP: Record<
   string,
-  { metric: string; toCanonical: (v: number, u: string) => number | undefined }
+  {
+    metric: string;
+    allowNegative: boolean;
+    toCanonical: (v: number, u: string) => number | undefined;
+  }
 > = {
   HKQuantityTypeIdentifierHeartRate: {
     metric: "heart_rate",
+    allowNegative: false,
     toCanonical: (v, u) => (u === "count/min" ? v : undefined),
   },
   HKQuantityTypeIdentifierRestingHeartRate: {
     metric: "resting_heart_rate",
+    allowNegative: false,
     toCanonical: (v, u) => (u === "count/min" ? v : undefined),
   },
   HKQuantityTypeIdentifierStepCount: {
     metric: "steps",
+    allowNegative: false,
     toCanonical: (v, u) => (u === "count" ? v : undefined),
   },
   HKQuantityTypeIdentifierBodyMass: {
     metric: "body_mass",
+    allowNegative: false,
     toCanonical: (v, u) => {
       if (u === "kg") return v;
       if (u === "g") return v / 1000;
@@ -41,16 +49,26 @@ const MAP: Record<
   },
   HKQuantityTypeIdentifierHeartRateVariabilitySDNN: {
     metric: "hrv_sdnn",
+    allowNegative: false,
     toCanonical: (v, u) => (u === "ms" ? v : undefined),
   },
 };
 
 const APPLE_DATE = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-])(\d{2})(\d{2})$/;
+const STRICT_DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const MAX_ABS = 1e12;
+const MAX_KEYS = 256;
 
 function parseAppleDate(value: string): string | undefined {
   const m = APPLE_DATE.exec(value);
   if (!m) return undefined;
-  return normalizeInstant(`${m[1]}T${m[2]}${m[3]}${m[4]}:${m[5]}`);
+  const day = m[1];
+  const time = m[2];
+  const sign = m[3];
+  const hh = m[4];
+  const mm = m[5];
+  if (!day || !time || !sign || !hh || !mm) return undefined;
+  return normalizeInstant(`${day}T${time}${sign}${hh}:${mm}`);
 }
 
 function attr(tag: string, name: string): string | undefined {
@@ -66,6 +84,37 @@ function isoWeek(ms: number): string {
   const year = d.getUTCFullYear();
   const week = Math.ceil(((d.getTime() - Date.UTC(year, 0, 1)) / 86_400_000 + 1) / 7);
   return `${year}-W${String(week).padStart(2, "0")}`;
+}
+
+function bumpMap(map: Map<string, number>, other: { n: number }, key: string): void {
+  const cur = map.get(key);
+  if (cur !== undefined) {
+    map.set(key, cur + 1);
+    return;
+  }
+  if (map.size >= MAX_KEYS) {
+    other.n += 1;
+    return;
+  }
+  map.set(key, 1);
+}
+
+function mapToObject(map: Map<string, number>, other: number): Record<string, number> {
+  const out: Record<string, number> = Object.create(null) as Record<string, number>;
+  for (const [k, v] of map) out[k] = v;
+  if (other > 0) out["__other__"] = other;
+  return out;
+}
+
+function isAllowedDtd(text: string): boolean {
+  const m = /<!DOCTYPE\s+HealthData\s*\[([\s\S]*?)\]\s*>/i.exec(text);
+  if (!m) return !/<!DOCTYPE/i.test(text) && !/<!ENTITY/i.test(text);
+  const subset = m[1] ?? "";
+  if (/<!ENTITY/i.test(subset) || /\bSYSTEM\b/i.test(subset) || /\bPUBLIC\b/i.test(subset)) {
+    return false;
+  }
+  if (subset.includes("%")) return false;
+  return true;
 }
 
 export function importAppleHealth(
@@ -94,15 +143,14 @@ export function importAppleHealth(
   } catch {
     return deny("cannot read file");
   }
-  if (/<!DOCTYPE/i.test(text) || /<!ENTITY/i.test(text)) {
+  if (/<!ENTITY/i.test(text) || !isAllowedDtd(text)) {
     return deny("DTD and external entities are forbidden");
   }
 
-  const ignored_by_type: Record<string, number> = {};
-  const rejected_by_reason: Record<string, number> = {};
-  const bump = (map: Record<string, number>, key: string) => {
-    map[key] = (map[key] ?? 0) + 1;
-  };
+  const ignored = new Map<string, number>();
+  const rejected = new Map<string, number>();
+  const ignoredOther = { n: 0 };
+  const rejectedOther = { n: 0 };
   const domain: Domain = "health";
   const sensitivity = FLOOR[domain];
   const store = readDomain(vp, domain);
@@ -117,30 +165,38 @@ export function importAppleHealth(
     const tag = match[0];
     const type = attr(tag, "type");
     if (!type) {
-      bump(rejected_by_reason, "missing_type");
+      bumpMap(rejected, rejectedOther, "missing_type");
       continue;
     }
     const mapped = MAP[type];
     if (!mapped) {
-      bump(ignored_by_type, type);
+      bumpMap(ignored, ignoredOther, type);
       continue;
     }
     const start = attr(tag, "startDate");
     const occurred_at = start ? parseAppleDate(start) : undefined;
     if (!occurred_at) {
-      bump(rejected_by_reason, "invalid_date");
+      bumpMap(rejected, rejectedOther, "invalid_date");
       continue;
     }
     const unit = attr(tag, "unit") ?? "";
     const raw = attr(tag, "value");
-    const num = raw === undefined ? NaN : Number(raw);
-    if (!Number.isFinite(num)) {
-      bump(rejected_by_reason, "non_finite_value");
+    if (raw === undefined || !STRICT_DECIMAL.test(raw)) {
+      bumpMap(rejected, rejectedOther, "invalid_value");
+      continue;
+    }
+    const num = Number(raw);
+    if (!Number.isFinite(num) || Math.abs(num) > MAX_ABS) {
+      bumpMap(rejected, rejectedOther, "invalid_value");
+      continue;
+    }
+    if (!mapped.allowNegative && num < 0) {
+      bumpMap(rejected, rejectedOther, "negative_value");
       continue;
     }
     const value = mapped.toCanonical(num, unit);
     if (value === undefined) {
-      bump(ignored_by_type, type);
+      bumpMap(ignored, ignoredOther, type);
       continue;
     }
     if (mutations.skipPersistAppleHealth) {
@@ -176,8 +232,8 @@ export function importAppleHealth(
     read,
     imported,
     duplicates,
-    ignored_by_type,
-    rejected_by_reason,
+    ignored_by_type: mapToObject(ignored, ignoredOther.n),
+    rejected_by_reason: mapToObject(rejected, rejectedOther.n),
     excluded_frozen,
   };
 }

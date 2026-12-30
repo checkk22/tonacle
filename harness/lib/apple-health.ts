@@ -14,7 +14,10 @@ export type AppleHealthReport = {
   excluded_frozen: number;
 };
 
-/** Synthetic export: five HR points in 2024-W45 plus one steps sample and one unknown type. */
+/**
+ * Synthetic export with a real iOS-style internal HealthData DTD (ELEMENT/ATTLIST only).
+ * Five HR points in 2024-W45 plus one steps sample and one unknown type.
+ */
 export function syntheticAppleHealthExport(): string {
   const hrs = [60, 70, 80, 90, 100];
   const records = hrs.map(
@@ -28,6 +31,15 @@ export function syntheticAppleHealthExport(): string {
     `<Record type="HKQuantityTypeIdentifierFlightsClimbed" sourceName="Watch" unit="count" startDate="2024-11-04 11:00:00 +0100" endDate="2024-11-04 11:00:00 +0100" value="3"/>`,
   );
   return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HealthData [
+<!ELEMENT HealthData (ExportDate, Me, Record*)>
+<!ATTLIST HealthData locale CDATA #REQUIRED>
+<!ELEMENT ExportDate EMPTY>
+<!ATTLIST ExportDate value CDATA #REQUIRED>
+<!ELEMENT Me EMPTY>
+<!ELEMENT Record EMPTY>
+<!ATTLIST Record type CDATA #REQUIRED unit CDATA #IMPLIED value CDATA #IMPLIED sourceName CDATA #IMPLIED startDate CDATA #REQUIRED endDate CDATA #IMPLIED>
+]>
 <HealthData locale="en_US">
   <ExportDate value="2024-12-01 12:00:00 +0000"/>
   ${records.join("\n  ")}

@@ -37,7 +37,7 @@ import { openAuditLog } from "./audit.js";
 import {
   APPLE_HEALTH_AUDIT_TOKEN_ID,
   AppleHealthImportError,
-  parseAppleHealthExport,
+  streamAppleHealthExport,
 } from "./apple-health-parse.js";
 import {
   CsvImportError,
@@ -336,6 +336,7 @@ export function openVault(dataDir: string, master: Uint8Array) {
 
   /**
    * Local Apple Health export import (streaming XML). Domain is always `health`.
+   * Rows stream into one prepared-statement transaction — no intermediate arrays.
    * Sensitivity comes from the closed type map (then the domain floor).
    * `excluded_frozen` is the same storage counter as CSV import.
    */
@@ -351,25 +352,37 @@ export function openVault(dataDir: string, master: Uint8Array) {
       if (opts.source.length === 0 || opts.source.length > 128) {
         throw new AppleHealthImportError("invalid --source");
       }
-      const parsed = await parseAppleHealthExport(opts.file);
       const domain = "health" as const;
-      const records = parsed.rows.map((row) => {
-        const sensitivity = applySensitivityFloor(domain, "metric", row.sensitivity).value;
-        return {
-          kind: "metric" as const,
-          id: randomUUID(),
-          sensitivity,
-          source: opts.source,
-          occurred_at: row.occurred_at,
-          fields: { metric: row.metric, value: row.value, ts: row.occurred_at },
-        };
-      });
-      const counts = store.importRecords(
+      const created_at = new Date().toISOString();
+      let parsed: Awaited<ReturnType<typeof streamAppleHealthExport>> | undefined;
+      const counts = await store.importRecordsStreaming(
         store.handle(domain),
-        records,
+        async (accept) => {
+          parsed = await streamAppleHealthExport(opts.file, (row) => {
+            const sensitivity = applySensitivityFloor(domain, "metric", row.sensitivity).value;
+            accept({
+              row: {
+                id: randomUUID(),
+                kind: "metric",
+                sensitivity,
+                source: opts.source,
+                occurred_at: row.occurred_at,
+                payload_json: JSON.stringify({
+                  metric: row.metric,
+                  value: row.value,
+                  ts: row.occurred_at,
+                }),
+                created_at,
+                tombstoned_at: null,
+              },
+              point: { metric: row.metric, value: row.value, ts: row.occurred_at },
+            });
+          });
+        },
         () => new AppleHealthImportError("conflicting value for an existing point"),
         () => log("allow"),
       );
+      if (!parsed) throw new AppleHealthImportError("import failed");
       return {
         read: parsed.read,
         imported: counts.imported,

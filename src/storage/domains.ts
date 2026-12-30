@@ -20,6 +20,8 @@ import {
   type SealedSqlCipherDb,
 } from "./sqlcipher.js";
 
+export type { ImportEntry };
+
 export type AnyDomainDb = { [D in Domain]: DomainDb<D> }[Domain];
 
 export type DomainStore = DomainStoragePort<Domain> & {
@@ -48,6 +50,12 @@ export type DomainStore = DomainStoragePort<Domain> & {
     onConflict: (index: number) => Error,
     beforeCommit: () => void,
   ): ImportCounts;
+  importRecordsStreaming(
+    db: AnyDomainDb,
+    produce: (accept: (entry: ImportEntry) => void) => Promise<void>,
+    onConflict: (index: number) => Error,
+    beforeCommit: () => void,
+  ): Promise<ImportCounts>;
   close(): void;
 };
 
@@ -109,6 +117,9 @@ export function openDomainStore(
         onConflict,
         beforeCommit,
       );
+    },
+    importRecordsStreaming(db, produce, onConflict, beforeCommit) {
+      return connection(db).importMetricRecordsStreaming(produce, onConflict, beforeCommit);
     },
     listMetricPoints(db, metric, allowed, notBefore) {
       return connection(db).listMetricPoints(metric, allowed, notBefore);

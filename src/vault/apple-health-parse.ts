@@ -1,8 +1,10 @@
 /**
- * Streaming Apple Health export reader (sax). Rejects DTD / entity declarations (XXE, billion laughs).
- * Never buffers the whole document — only accumulates mapped metric rows up to the record cap.
+ * Streaming Apple Health export reader (sax).
+ * Rows are emitted via callback — never accumulated — so RSS stays O(1) in the parser.
+ * iOS internal HealthData DTD (ELEMENT/ATTLIST only) is accepted; ENTITY/SYSTEM/PUBLIC/% refused.
  */
 import { createReadStream, openSync, fstatSync, closeSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import type { Readable } from "node:stream";
 import path from "node:path";
 import { parser as createSaxParser } from "sax";
@@ -18,13 +20,26 @@ import { parseAppleHealthDate } from "./apple-health-dates.js";
 /** 2 GiB — real watch exports commonly land between 0.5–2 GiB. */
 export const MAX_APPLE_HEALTH_BYTES = 2 * 1024 * 1024 * 1024;
 /**
- * 1_000_000 mapped records kept for the atomic batch.
- * ≈ multi-year HR (~1 sample / 5 min) plus steps / mass / HRV for the closed map;
- * beyond that refuse rather than balloon RSS before the SQL transaction.
+ * Cap on *retained* (successfully mapped) records emitted to the importer.
+ * Ignored/rejected Record tags do not count. Beyond this refuse rather than grow work.
  */
 export const MAX_APPLE_HEALTH_RECORDS = 1_000_000;
+/** Bound on distinct keys in ignored_by_type / rejected_by_reason; overflow → `__other__`. */
+export const MAX_COUNTER_KEYS = 256;
+/** Zip entry walk cap (directories + files). */
+export const MAX_ZIP_ENTRIES = 10_000;
+/** Max bytes for a buffered DOCTYPE / threat-scan window. */
+export const MAX_DTD_BYTES = 64 * 1024;
+/**
+ * Absolute magnitude bound after strict decimal parse.
+ * Covers multi-year step totals, body mass, HR, HRV; rejects 1e308-style extremes.
+ */
+export const MAX_APPLE_HEALTH_ABS_VALUE = 1e12;
 
 export const APPLE_HEALTH_AUDIT_TOKEN_ID = "admin:import-apple-health";
+
+/** Strict decimal: optional sign, no leading zeros, optional fraction; no hex/exponent/whitespace. */
+const STRICT_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 
 export type AppleHealthRow = {
   readonly metric: string;
@@ -35,16 +50,46 @@ export type AppleHealthRow = {
 };
 
 export type AppleHealthParseReport = {
-  readonly rows: AppleHealthRow[];
   readonly read: number;
+  readonly retained: number;
   readonly ignored_by_type: Readonly<Record<string, number>>;
   readonly rejected_by_reason: Readonly<Record<string, number>>;
 };
 
 export class AppleHealthImportError extends Error {}
 
-function bump(map: Record<string, number>, key: string): void {
-  map[key] = (map[key] ?? 0) + 1;
+/** Map-backed counter: immune to `__proto__` / `toString` pollution on plain objects. */
+export class BoundedKeyCounter {
+  private readonly map = new Map<string, number>();
+  private other = 0;
+
+  bump(key: string): void {
+    const cur = this.map.get(key);
+    if (cur !== undefined) {
+      this.map.set(key, cur + 1);
+      return;
+    }
+    if (this.map.size >= MAX_COUNTER_KEYS) {
+      this.other += 1;
+      return;
+    }
+    this.map.set(key, 1);
+  }
+
+  toObject(): Record<string, number> {
+    const out: Record<string, number> = Object.create(null) as Record<string, number>;
+    for (const [k, v] of this.map) out[k] = v;
+    if (this.other > 0) out["__other__"] = this.other;
+    return out;
+  }
+}
+
+export function parseStrictDecimal(raw: string): number | undefined {
+  if (!STRICT_DECIMAL_RE.test(raw)) return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return undefined;
+  if (Math.abs(n) > MAX_APPLE_HEALTH_ABS_VALUE) return undefined;
+  return n;
 }
 
 function openXmlStream(file: string): Promise<{ stream: Readable; byteLimit: number }> {
@@ -77,43 +122,141 @@ function openXmlStream(file: string): Promise<{ stream: Readable; byteLimit: num
   throw new AppleHealthImportError("file must be .xml or .zip");
 }
 
+/** Only root `export.xml` or `apple_health_export/export.xml` — never nested decoys. */
+export function isAllowedZipExportPath(name: string): boolean {
+  const n = name.replace(/\\/g, "/");
+  return n === "export.xml" || n === "apple_health_export/export.xml";
+}
+
 function openZipXmlStream(file: string): Promise<{ stream: Readable; byteLimit: number }> {
   return new Promise((resolve, reject) => {
-    yauzl.open(file, { lazyEntries: true, autoClose: true }, (err, zip) => {
+    yauzl.open(file, { lazyEntries: true, autoClose: false }, (err, zip) => {
       if (err || !zip) {
         reject(new AppleHealthImportError("cannot read zip"));
         return;
       }
-      let matched = false;
+      const matches: yauzl.Entry[] = [];
+      let entryCount = 0;
+      let settled = false;
+      const fail = (msg: string) => {
+        if (settled) return;
+        settled = true;
+        try {
+          zip.close();
+        } catch {
+          /* */
+        }
+        reject(new AppleHealthImportError(msg));
+      };
       zip.readEntry();
       zip.on("entry", (entry) => {
+        entryCount += 1;
+        if (entryCount > MAX_ZIP_ENTRIES) {
+          fail("zip has too many entries");
+          return;
+        }
         const name = entry.fileName.replace(/\\/g, "/");
-        const base = name.split("/").pop() ?? "";
-        if (base !== "export.xml" || name.endsWith("/")) {
-          zip.readEntry();
+        if (!name.endsWith("/") && isAllowedZipExportPath(name)) {
+          matches.push(entry);
+        }
+        zip.readEntry();
+      });
+      zip.on("end", () => {
+        if (settled) return;
+        if (matches.length === 0) {
+          fail("zip has no export.xml");
+          return;
+        }
+        if (matches.length > 1) {
+          fail("zip has multiple export.xml candidates");
+          return;
+        }
+        const entry = matches[0];
+        if (!entry) {
+          fail("zip has no export.xml");
           return;
         }
         if (entry.uncompressedSize > MAX_APPLE_HEALTH_BYTES) {
-          zip.close();
-          reject(new AppleHealthImportError("file too large"));
+          fail("file too large");
           return;
         }
-        matched = true;
         zip.openReadStream(entry, (streamErr, entryStream) => {
           if (streamErr || !entryStream) {
-            zip.close();
-            reject(new AppleHealthImportError("cannot read zip entry"));
+            fail("cannot read zip entry");
             return;
           }
+          settled = true;
+          entryStream.on("end", () => {
+            try {
+              zip.close();
+            } catch {
+              /* */
+            }
+          });
+          entryStream.on("error", () => {
+            try {
+              zip.close();
+            } catch {
+              /* */
+            }
+          });
           resolve({ stream: entryStream, byteLimit: MAX_APPLE_HEALTH_BYTES });
         });
       });
-      zip.on("end", () => {
-        if (!matched) reject(new AppleHealthImportError("zip has no export.xml"));
-      });
-      zip.on("error", () => reject(new AppleHealthImportError("cannot read zip")));
+      zip.on("error", () => fail("cannot read zip"));
     });
   });
+}
+
+/**
+ * Accept only an internal HealthData DTD with ELEMENT/ATTLIST declarations.
+ * Reject ENTITY, SYSTEM, PUBLIC, and parameter-entity `%`.
+ */
+export function isAllowedHealthDataDtd(doctypeBody: string): boolean {
+  if (doctypeBody.length > MAX_DTD_BYTES) return false;
+  const trimmed = doctypeBody.trim();
+  const m = /^HealthData\s*\[([\s\S]*)\]\s*$/i.exec(trimmed);
+  if (!m) return false;
+  const subset = m[1] ?? "";
+  if (subset.length > MAX_DTD_BYTES) return false;
+  if (/<!ENTITY/i.test(subset) || /\bSYSTEM\b/i.test(subset) || /\bPUBLIC\b/i.test(subset)) {
+    return false;
+  }
+  if (subset.includes("%")) return false;
+  // Strip comments then require every declaration be ELEMENT or ATTLIST.
+  const noComments = subset.replace(/<!--[\s\S]*?-->/g, " ");
+  const decls = noComments.match(/<![\s\S]*?>/g) ?? [];
+  if (decls.length === 0) return false;
+  for (const d of decls) {
+    if (!/^<!(?:ELEMENT|ATTLIST)\b/i.test(d)) return false;
+  }
+  return true;
+}
+
+/**
+ * Scan the full pending window (not a fixed 80-byte tail) for XXE / entity threats.
+ * DOCTYPE itself is allowed; validation happens in `isAllowedHealthDataDtd` / sax ondoctype.
+ */
+function createMarkupGuard(onThreat: () => void): (chunk: string) => void {
+  let pending = "";
+  return (chunk: string) => {
+    pending += chunk;
+    if (pending.length > MAX_DTD_BYTES * 2) {
+      pending = pending.slice(-MAX_DTD_BYTES);
+    }
+    if (/<!ENTITY/i.test(pending)) {
+      onThreat();
+      return;
+    }
+    // SYSTEM/PUBLIC/% only matter inside a DOCTYPE we have started buffering.
+    const dt = pending.search(/<!DOCTYPE/i);
+    if (dt >= 0) {
+      const fromDt = pending.slice(dt);
+      if (/\bSYSTEM\b/i.test(fromDt) || /\bPUBLIC\b/i.test(fromDt) || fromDt.includes("%")) {
+        onThreat();
+      }
+    }
+  };
 }
 
 function mapRecord(attrs: Record<string, string>): {
@@ -142,7 +285,9 @@ function mapRecord(attrs: Record<string, string>): {
     const end = parseAppleHealthDate(endRaw);
     if (end === undefined) return { rejectReason: "invalid_date" };
     const minutes = (Date.parse(end) - Date.parse(occurred_at)) / 60_000;
-    if (!Number.isFinite(minutes) || minutes < 0) return { rejectReason: "non_finite_value" };
+    if (!Number.isFinite(minutes)) return { rejectReason: "non_finite_value" };
+    if (minutes < 0) return { rejectReason: "negative_value" };
+    if (minutes > MAX_APPLE_HEALTH_ABS_VALUE) return { rejectReason: "out_of_range" };
     return {
       row: {
         type,
@@ -157,10 +302,13 @@ function mapRecord(attrs: Record<string, string>): {
   const unit = attrs["unit"];
   const raw = attrs["value"];
   if (unit === undefined || raw === undefined) return { ignoreType: type };
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return { rejectReason: "non_finite_value" };
+  const num = parseStrictDecimal(raw);
+  if (num === undefined) return { rejectReason: "invalid_value" };
+  if (!mapped.allowNegative && num < 0) return { rejectReason: "negative_value" };
   const value = mapped.convert(num, unit);
   if (value === undefined || !Number.isFinite(value)) return { ignoreType: type };
+  if (!mapped.allowNegative && value < 0) return { rejectReason: "negative_value" };
+  if (Math.abs(value) > MAX_APPLE_HEALTH_ABS_VALUE) return { rejectReason: "out_of_range" };
   return {
     row: {
       type,
@@ -172,26 +320,19 @@ function mapRecord(attrs: Record<string, string>): {
   };
 }
 
-/** Raw-byte guard: refuse DTD / ENTITY even if split across stream chunks. */
-function createDtdGuard(onHit: () => void): (chunk: string) => void {
-  let tail = "";
-  return (chunk: string) => {
-    const window = (tail + chunk).slice(-80);
-    if (/<!DOCTYPE/i.test(window) || /<!ENTITY/i.test(window)) onHit();
-    tail = window;
-  };
-}
-
 /**
- * Stream-parse `file` (.xml or .zip containing export.xml).
- * Aborts on DOCTYPE / ENTITY (XXE / billion laughs) and on size / record caps.
+ * Stream-parse `file`, calling `onRow` for each retained mapped record (no row array).
+ * Aborts on hostile DTD / ENTITY and on size / retained-record caps.
  */
-export async function parseAppleHealthExport(file: string): Promise<AppleHealthParseReport> {
+export async function streamAppleHealthExport(
+  file: string,
+  onRow: (row: AppleHealthRow) => void,
+): Promise<AppleHealthParseReport> {
   const { stream, byteLimit } = await openXmlStream(file);
-  const rows: AppleHealthRow[] = [];
-  const ignored_by_type: Record<string, number> = {};
-  const rejected_by_reason: Record<string, number> = {};
+  const ignored = new BoundedKeyCounter();
+  const rejected = new BoundedKeyCounter();
   let read = 0;
+  let retained = 0;
   let bytes = 0;
 
   return new Promise((resolve, reject) => {
@@ -206,46 +347,46 @@ export async function parseAppleHealthExport(file: string): Promise<AppleHealthP
       if (settled) return;
       settled = true;
       resolve({
-        rows,
         read,
-        ignored_by_type: Object.freeze({ ...ignored_by_type }),
-        rejected_by_reason: Object.freeze({ ...rejected_by_reason }),
+        retained,
+        ignored_by_type: Object.freeze(ignored.toObject()),
+        rejected_by_reason: Object.freeze(rejected.toObject()),
       });
     };
 
-    const forbidDtd = () => fail(new AppleHealthImportError("DTD and external entities are forbidden"));
-    const guard = createDtdGuard(forbidDtd);
+    const forbidHostile = () =>
+      fail(new AppleHealthImportError("DTD and external entities are forbidden"));
+    const guard = createMarkupGuard(forbidHostile);
+    const decoder = new StringDecoder("utf8");
 
     const saxParser = createSaxParser(true, { trim: false, normalize: false, xmlns: false });
-    saxParser.onerror = (err) => fail(new AppleHealthImportError(err.message || "parse failed"));
-    saxParser.ondoctype = forbidDtd;
-    saxParser.onsgmldeclaration = forbidDtd;
+    saxParser.onerror = () => fail(new AppleHealthImportError("parse failed"));
+    saxParser.ondoctype = (doctype: string) => {
+      if (!isAllowedHealthDataDtd(doctype)) forbidHostile();
+    };
     saxParser.onopentag = (node) => {
       if (node.name !== "Record") return;
       read += 1;
-      if (rows.length >= MAX_APPLE_HEALTH_RECORDS) {
-        fail(new AppleHealthImportError("too many records"));
-        return;
-      }
       const attrs: Record<string, string> = {};
       for (const [k, v] of Object.entries(node.attributes)) {
         attrs[k] = typeof v === "string" ? v : String((v as { value: string }).value);
       }
       const mapped = mapRecord(attrs);
       if (mapped.ignoreType !== undefined) {
-        bump(ignored_by_type, mapped.ignoreType);
+        ignored.bump(mapped.ignoreType);
         return;
       }
       if (mapped.rejectReason !== undefined) {
-        bump(rejected_by_reason, mapped.rejectReason);
+        rejected.bump(mapped.rejectReason);
         return;
       }
       if (mapped.row) {
-        if (rows.length >= MAX_APPLE_HEALTH_RECORDS) {
+        if (retained >= MAX_APPLE_HEALTH_RECORDS) {
           fail(new AppleHealthImportError("too many records"));
           return;
         }
-        rows.push(mapped.row);
+        retained += 1;
+        onRow(mapped.row);
       }
     };
     saxParser.onend = ok;
@@ -258,14 +399,31 @@ export async function parseAppleHealthExport(file: string): Promise<AppleHealthP
         fail(new AppleHealthImportError("file too large"));
         return;
       }
-      const text = buf.toString("utf8");
+      const text = decoder.write(buf);
+      if (text.length === 0) return;
       guard(text);
       if (settled) return;
       saxParser.write(text);
     });
     stream.on("end", () => {
       if (settled) return;
-      saxParser.close();
+      const rest = decoder.end();
+      if (rest.length > 0) {
+        guard(rest);
+        if (!settled) saxParser.write(rest);
+      }
+      if (!settled) saxParser.close();
     });
   });
+}
+
+/** Test helper: collect retained rows (only for small fixtures). */
+export async function parseAppleHealthExport(
+  file: string,
+): Promise<AppleHealthParseReport & { rows: AppleHealthRow[] }> {
+  const rows: AppleHealthRow[] = [];
+  const report = await streamAppleHealthExport(file, (row) => {
+    rows.push(row);
+  });
+  return { ...report, rows };
 }
