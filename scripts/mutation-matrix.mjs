@@ -7,6 +7,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { load as loadYaml } from "js-yaml";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -494,70 +495,92 @@ export function workflowShardMatrixErrors(repoRoot) {
 }
 
 /**
+ * Parse jobs.mutants.strategy.matrix with a strict YAML loader.
+ * Refuses include, exclude, extra keys, and duplicate mapping keys.
+ * The caller checks that shard is exactly 0..MUTANT_SHARD_COUNT-1.
  * @param {string} yaml
  * @returns {number[]}
  */
 export function parseWorkflowMutantShards(yaml) {
-  const lines = yaml.split(/\r?\n/);
-  let inMutants = false;
-  let mutantsIndent = -1;
-  let inMatrix = false;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    if (/^\s*#/.test(line) || line.trim() === "") continue;
-    const indent = line.match(/^ */)?.[0].length ?? 0;
-    if (inMutants && indent <= mutantsIndent && line.trim() !== "") {
-      inMutants = false;
-      inMatrix = false;
-    }
-    if (/^  mutants:\s*$/.test(line)) {
-      inMutants = true;
-      mutantsIndent = 2;
-      inMatrix = false;
-      continue;
-    }
-    if (!inMutants) continue;
-    if (/^\s+matrix:\s*$/.test(line)) {
-      inMatrix = true;
-      continue;
-    }
-    if (!inMatrix) continue;
-    const inline = line.match(/^\s+shard:\s*\[([^\]]*)\]\s*$/);
-    if (inline) {
-      return parseShardList(inline[1] ?? "");
-    }
-    if (/^\s+shard:\s*$/.test(line)) {
-      const items = [];
-      for (let j = i + 1; j < lines.length; j++) {
-        const next = lines[j] ?? "";
-        if (next.trim() === "" || /^\s*#/.test(next)) continue;
-        const item = next.match(/^\s+-\s+(\d+)\s*$/);
-        if (!item) break;
-        items.push(Number(item[1]));
-      }
-      if (items.length === 0) {
-        throw new Error("mutants.strategy.matrix.shard list is empty");
-      }
-      return items;
-    }
+  let doc;
+  try {
+    doc = loadYaml(yaml);
+  } catch (err) {
+    throw new Error(err instanceof Error ? err.message : String(err));
   }
-  throw new Error("could not find jobs.mutants.strategy.matrix.shard");
+  const matrix = readMutantsMatrix(doc);
+  const keys = Object.keys(matrix);
+  if (keys.includes("include")) {
+    throw new Error("jobs.mutants.strategy.matrix.include is refused");
+  }
+  if (keys.includes("exclude")) {
+    throw new Error("jobs.mutants.strategy.matrix.exclude is refused");
+  }
+  const unexpected = keys.filter((key) => key !== "shard");
+  if (unexpected.length > 0) {
+    throw new Error(
+      `jobs.mutants.strategy.matrix has unexpected keys: ${unexpected.join(", ")}`,
+    );
+  }
+  if (!Object.hasOwn(matrix, "shard")) {
+    throw new Error("could not find jobs.mutants.strategy.matrix.shard");
+  }
+  if (keys.length !== 1) {
+    throw new Error(
+      `jobs.mutants.strategy.matrix must be exactly {shard: [0..${MUTANT_SHARD_COUNT - 1}]}`,
+    );
+  }
+  return parseShardList(matrix.shard);
 }
 
 /**
- * @param {string} body
+ * @param {unknown} doc
+ * @returns {Record<string, unknown>}
+ */
+function readMutantsMatrix(doc) {
+  if (!isPlainObject(doc)) {
+    throw new Error("workflow root must be a mapping");
+  }
+  const jobs = doc.jobs;
+  if (!isPlainObject(jobs)) {
+    throw new Error("could not find jobs.mutants.strategy.matrix.shard");
+  }
+  const mutants = jobs.mutants;
+  if (!isPlainObject(mutants)) {
+    throw new Error("could not find jobs.mutants.strategy.matrix.shard");
+  }
+  const strategy = mutants.strategy;
+  if (!isPlainObject(strategy)) {
+    throw new Error("could not find jobs.mutants.strategy.matrix.shard");
+  }
+  const matrix = strategy.matrix;
+  if (!isPlainObject(matrix)) {
+    throw new Error("could not find jobs.mutants.strategy.matrix.shard");
+  }
+  return matrix;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * @param {unknown} shard
  * @returns {number[]}
  */
-function parseShardList(body) {
-  const parts = body.split(",").map((s) => s.trim()).filter(Boolean);
-  if (parts.length === 0) {
+function parseShardList(shard) {
+  if (!Array.isArray(shard) || shard.length === 0) {
     throw new Error("mutants.strategy.matrix.shard list is empty");
   }
-  return parts.map((p) => {
-    if (!/^\d+$/.test(p)) {
-      throw new Error(`invalid shard entry ${JSON.stringify(p)}`);
+  return shard.map((entry) => {
+    if (!Number.isInteger(entry) || entry < 0) {
+      throw new Error(`invalid shard entry ${JSON.stringify(entry)}`);
     }
-    return Number(p);
+    return entry;
   });
 }
 
