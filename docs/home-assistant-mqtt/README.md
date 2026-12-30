@@ -95,6 +95,38 @@ Voir `homeassistant/automations.yaml` : exemples `binary_sensor.front_door` et `
 
 Configurer l’intégration MQTT (UI) avec l’utilisateur `ha` / `$HA_PASS` vers le broker.
 
+## Add-on Mosquitto (HA OS)
+
+Sur Home Assistant OS, l’add-on officiel Mosquitto peut charger une ACL via l’option `customize` et des fichiers sous `/share/mosquitto` — voir la [doc officielle de l’add-on (`DOCS.md`)](https://github.com/home-assistant/addons/blob/master/mosquitto/DOCS.md). Activer :
+
+```yaml
+customize:
+  active: true
+  folder: mosquitto
+```
+
+Créer `/share/mosquitto/acl.conf` :
+
+```text
+acl_file /share/mosquitto/accesscontrollist
+```
+
+Créer `/share/mosquitto/accesscontrollist`. La doc exige `homeassistant` et `addons` en `topic readwrite #` ; l’équivalent de l’utilisateur `tonacle` de cet exemple est une lecture seule sur les deux topics exacts :
+
+```text
+user addons
+topic readwrite #
+
+user homeassistant
+topic readwrite #
+
+user tonacle
+topic read tonacle/home/front_door
+topic read tonacle/home/presence
+```
+
+Créer l’utilisateur `tonacle` côté Home Assistant (**Settings** → **People** → **Users**) ou via l’option `logins` de l’add-on. Non testé sur HA OS ; le format ACL ci-dessus a été vérifié avec l’image `eclipse-mosquitto:2` (même syntaxe `user` / `topic read`).
+
 ## Preuve
 
 ```bash
