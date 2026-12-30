@@ -1,4 +1,4 @@
-/** Mutant: reintroduce TONACLE_IN_CONTAINER via aliased process.env default. */
-export function detect(env = process.env): string | undefined {
-  return env["TONACLE_IN_CONTAINER"];
+/** Mutant: reintroduce env via default-parameter alias of process.env. */
+export function f(env = process.env): string | undefined {
+  return env["TONACLE_X"];
 }

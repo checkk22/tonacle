@@ -454,28 +454,30 @@ export const MUTANTS = Object.freeze([
 /** @type {readonly EnvAccessMutant[]} */
 export const ENV_ACCESS_MUTANTS = Object.freeze([
   {
+    id: "env-alias-process",
+    fixture: "test/fixtures/env-access-mutants/alias-process.ts",
+    reason:
+      "process used as a value is forbidden; only process.<member> (except bare process.env) is allowed",
+    needle: "process used as a value is forbidden",
+  },
+  {
     id: "env-indirect-default",
     fixture: "test/fixtures/env-access-mutants/indirect-default.ts",
-    reason: "default-parameter binding of process.env is forbidden",
-    needle: "default-parameter binding of process.env",
+    reason:
+      "bare process.env reference is forbidden; only process.env.KEY or process.env[\"KEY\"] on the whitelist is allowed",
+    needle: "bare process.env reference is forbidden",
   },
   {
-    id: "env-bracket-tonacle-x",
-    fixture: "test/fixtures/env-access-mutants/bracket-tonacle-x.ts",
-    reason: "process.env access is not whitelisted for this file",
-    needle: "process.env access is not whitelisted",
+    id: "env-globalthis-process",
+    fixture: "test/fixtures/env-access-mutants/globalthis-process.ts",
+    reason: "globalThis.process is forbidden",
+    needle: "globalThis.process is forbidden",
   },
   {
-    id: "env-process-bracket-env",
-    fixture: "test/fixtures/env-access-mutants/process-bracket-env.ts",
-    reason: "returning process.env is forbidden",
-    needle: "returning process.env",
-  },
-  {
-    id: "env-destructure",
-    fixture: "test/fixtures/env-access-mutants/destructure-env.ts",
-    reason: "destructuring env from process is forbidden",
-    needle: "destructuring env from process",
+    id: "env-import-env",
+    fixture: "test/fixtures/env-access-mutants/import-env.ts",
+    reason: 'import from "node:process" is forbidden',
+    needle: "import from \"node:process\" is forbidden",
   },
 ]);
 
