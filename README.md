@@ -149,10 +149,16 @@ Ces protections laissent plusieurs fuites possibles :
 
 ## Audit et ancre
 
-Chaque append d'audit écrit d'abord `audit.db`, puis avance l'ancre (`entry_count`, `tip_hmac`, `reset_count`) dans `control.db`. L'ouverture exige toujours que le HMAC de l'entrée n° `entry_count` de l'ancre (ou `GENESIS` si le compte vaut 0) soit égal à `tip_hmac`. Un écart authentique borné (au plus 32 entrées) peut être rattrapé au démarrage ; un échec d'écriture de l'ancre bloque ensuite toute opération auditée jusqu'au redémarrage.
+### Modèle de menace
 
-`tonacle admin verify-audit` est strictement en lecture seule (aucun chmod, aucune création). Si le journal manque ou a été remis en arrière alors que les données de domaine sont intactes, le message indique `tonacle admin reset-audit --acknowledge-loss` (clé maître obligatoire ; refusé tant que `serve` tourne). Cette commande démarre une nouvelle chaîne, écrit une première entrée permanente `audit_reset` (ancien compte, ancien tip, date), et incrémente un compteur de réinitialisations que `verify-audit` affiche. Une perte non déclarée reste refusée.
+L'ancre dans `control.db` protège contre un attaquant **sans** clé maître qui peut seulement supprimer, tronquer, remplacer ou remettre en arrière des fichiers du coffre. Elle **ne** protège **pas** l'historique contre quelqu'un qui a la clé maître et l'accès au disque : pour ça il faudrait un témoin externe (journal distant, horodatage indépendant, etc.). Une paire `audit.db` + `control.db` ancienne et cohérente reste une limite acceptée faute de tel témoin.
 
-**Limite :** une paire `audit.db` + `control.db` ancienne et cohérente (même sauvegarde à froid) est acceptée faute de témoin externe. Une restauration complète et cohérente du dossier, faite à froid, rouvre le coffre normalement.
+### Comportement
+
+Chaque append d'audit écrit d'abord `audit.db`, puis avance l'ancre (`entry_count`, `tip_hmac`, `reset_count`) dans `control.db`. L'ouverture exige toujours que le HMAC de l'entrée n° `entry_count` de l'ancre (ou `GENESIS` si le compte vaut 0) soit égal à `tip_hmac`. Un écart authentique borné (au plus 2 entrées, y compris depuis une ancre à 0/`GENESIS`) peut être rattrapé au démarrage ; un échec d'écriture de l'ancre bloque ensuite toute opération auditée jusqu'au redémarrage.
+
+`tonacle admin verify-audit` est strictement en lecture seule (aucun chmod, aucune création). Si le journal manque ou a été remis en arrière alors que les données de domaine sont intactes, le message indique `tonacle admin reset-audit --acknowledge-loss` (clé maître obligatoire ; refusé tant que `serve` tourne). Cette commande démarre une nouvelle chaîne, écrit une première entrée permanente `audit_reset` (ancien compte, ancien tip, date, et lien vers le reset précédent s'il y en a un), et incrémente un compteur de réinitialisations que `verify-audit` affiche. Une perte non déclarée reste refusée.
+
+Une restauration complète et cohérente du dossier, faite à froid, rouvre le coffre normalement.
 
 Le binaire sous test est désigné par `TONACLE_BIN` (défaut : `dist/src/cli.js`). Voir `.cursor/skills/verify/SKILL.md` et `ARCHITECTURE.md`.
