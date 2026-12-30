@@ -285,7 +285,8 @@ describe("audit chain anchor in control.db", () => {
     expect(existsSync(path.join(dir, "audit.db"))).toBe(false);
   });
 
-  it("catches up a bounded authentic gap when the anchored prefix tip matches", () => {
+  it("accepts an authentic gap of 2 and refuses 3 or 33", () => {
+    expect(MAX_ANCHOR_RECOVER).toBe(2);
     const vaultDir = opened();
     const auditFile = path.join(vaultDir, "audit.db");
     const macKey = deriveAuditChainHmacKey(MASTER);
@@ -312,40 +313,87 @@ describe("audit chain anchor in control.db", () => {
       audit.close();
       return count;
     };
+    // Anchor at 2; gap of 2 → recover.
     expect(appendOne("2024-01-01T00:00:10.000Z")).toBe(3);
     expect(appendOne("2024-01-01T00:00:11.000Z")).toBe(4);
+    {
+      const auditProbe = openSqlCipher(auditFile, deriveAuditKey(MASTER), {
+        readonly: true,
+      });
+      const controlProbe = openSqlCipher(
+        path.join(vaultDir, CONTROL_DB_FILE),
+        deriveControlKey(MASTER),
+        { readonly: true },
+      );
+      const anchor = controlProbe.readAuditAnchor();
+      expect(anchor?.entry_count).toBe(2);
+      expect(
+        auditMatchesAnchor(
+          auditProbe,
+          anchor,
+          auditChainAuthentic(auditProbe, macKey),
+        ),
+      ).toBe("recover");
+      auditProbe.close();
+      controlProbe.close();
+      const vault = openVault(vaultDir, MASTER);
+      expect(vault.audit.verify()).toMatchObject({ ok: true });
+      vault.close();
+      const after = openSqlCipher(
+        path.join(vaultDir, CONTROL_DB_FILE),
+        deriveControlKey(MASTER),
+        { readonly: true },
+      );
+      expect(after.readAuditAnchor()?.entry_count).toBe(4);
+      after.close();
+    }
+    // Gap of 3 → refuse.
     expect(appendOne("2024-01-01T00:00:12.000Z")).toBe(5);
-    expect(MAX_ANCHOR_RECOVER).toBeGreaterThanOrEqual(3);
-    const auditProbe = openSqlCipher(auditFile, deriveAuditKey(MASTER), {
+    expect(appendOne("2024-01-01T00:00:13.000Z")).toBe(6);
+    expect(appendOne("2024-01-01T00:00:14.000Z")).toBe(7);
+    expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+  });
+
+  it("refuses a gap of 33 even from a GENESIS anchor", () => {
+    dir = mkdtempSync(path.join(tmpdir(), "tonacle-gap33-"));
+    const empty = openVault(dir, MASTER);
+    empty.close();
+    const macKey = deriveAuditChainHmacKey(MASTER);
+    const audit = openSqlCipher(path.join(dir, "audit.db"), deriveAuditKey(MASTER));
+    for (let i = 0; i < 33; i++) {
+      audit.appendAuditEntry((head, tip) => {
+        const prev = head?.hmac ?? AUDIT_GENESIS;
+        if (tip !== prev) throw new Error("tip");
+        const entry = {
+          id: (head?.id ?? 0) + 1,
+          decision: "allow" as const,
+          token_id: "tok",
+          ts: `2024-02-01T00:00:${String(i).padStart(2, "0")}.000Z`,
+          prev_hmac: prev,
+        };
+        return {
+          ...entry,
+          hmac: createHmac("sha256", macKey)
+            .update(auditChainPayload(entry))
+            .digest("hex"),
+        };
+      });
+    }
+    expect(audit.auditLogState().count).toBe(33);
+    audit.close();
+    const probe = openSqlCipher(path.join(dir, "audit.db"), deriveAuditKey(MASTER), {
       readonly: true,
     });
-    const controlProbe = openSqlCipher(
-      path.join(vaultDir, CONTROL_DB_FILE),
-      deriveControlKey(MASTER),
-      { readonly: true },
-    );
-    const anchor = controlProbe.readAuditAnchor();
-    expect(anchor?.entry_count).toBe(2);
+    const ctl = openSqlCipher(path.join(dir, CONTROL_DB_FILE), deriveControlKey(MASTER), {
+      readonly: true,
+    });
+    expect(ctl.readAuditAnchor()?.entry_count).toBe(0);
     expect(
-      auditMatchesAnchor(
-        auditProbe,
-        anchor,
-        auditChainAuthentic(auditProbe, macKey),
-      ),
-    ).toBe("recover");
-    auditProbe.close();
-    controlProbe.close();
-
-    const vault = openVault(vaultDir, MASTER);
-    expect(vault.audit.verify()).toMatchObject({ ok: true });
-    vault.close();
-    const after = openSqlCipher(
-      path.join(vaultDir, CONTROL_DB_FILE),
-      deriveControlKey(MASTER),
-      { readonly: true },
-    );
-    expect(after.readAuditAnchor()?.entry_count).toBe(5);
-    after.close();
+      auditMatchesAnchor(probe, ctl.readAuditAnchor(), auditChainAuthentic(probe, macKey)),
+    ).toBe("broken");
+    probe.close();
+    ctl.close();
+    expect(() => openVault(dir, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
   });
 
   it("fences further audited writes after an anchor write failure", () => {

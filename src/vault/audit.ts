@@ -26,11 +26,11 @@ export type AuditAnchor = {
 
 /**
  * Maximum number of audit entries the open path will catch up when the
- * control anchor lags a verified chain. Chosen to cover a short burst of
- * audited operations under a locked control.db (busy_timeout 5s) before the
- * process fences further writes, without accepting an unbounded forged tail.
+ * control anchor lags a verified chain (including from a 0/GENESIS anchor).
+ * 2 covers a single crash between the audit commit and the anchor write,
+ * plus one spare, without accepting a long forged tail.
  */
-export const MAX_ANCHOR_RECOVER = 32;
+export const MAX_ANCHOR_RECOVER = 2;
 
 /**
  * Compare the log to the control-db witness.
