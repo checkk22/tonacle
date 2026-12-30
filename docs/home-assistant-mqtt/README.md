@@ -97,9 +97,14 @@ Configurer l’intégration MQTT (UI) avec l’utilisateur `ha` / `$HA_PASS` ver
 
 ## Add-on Mosquitto (HA OS)
 
-Sur Home Assistant OS, l’add-on officiel Mosquitto peut charger une ACL via l’option `customize` et des fichiers sous `/share/mosquitto` — voir la [doc officielle de l’add-on (`DOCS.md`)](https://github.com/home-assistant/addons/blob/master/mosquitto/DOCS.md). Activer :
+Sur Home Assistant OS, l’add-on officiel Mosquitto peut charger une ACL via l’option `customize` et des fichiers sous `/share/mosquitto` — voir la [doc officielle de l’add-on (`DOCS.md`)](https://github.com/home-assistant/addons/blob/master/mosquitto/DOCS.md).
+
+Déclarez `tonacle` **uniquement** dans les `logins` de l’add-on. Ne le créez **jamais** comme utilisateur Home Assistant (**Settings** → **People** → **Users**) : un compte HA ouvre l’interface et l’API, ce qui n’est pas le rôle de ce client MQTT lecture seule.
 
 ```yaml
+logins:
+  - username: tonacle
+    password: change-me
 customize:
   active: true
   folder: mosquitto
@@ -125,7 +130,21 @@ topic read tonacle/home/front_door
 topic read tonacle/home/presence
 ```
 
-Créer l’utilisateur `tonacle` côté Home Assistant (**Settings** → **People** → **Users**) ou via l’option `logins` de l’add-on. Non testé sur HA OS ; le format ACL ci-dessus a été vérifié avec l’image `eclipse-mosquitto:2` (même syntaxe `user` / `topic read`).
+Vérification à exécuter : dans un terminal, abonnez-vous avec un compte autorisé en lecture (par ex. `homeassistant`) ; dans un autre, publiez avec `tonacle`. Le message ne doit **pas** arriver chez l’abonné (en QoS 0, `mosquitto_pub` peut quand même quitter avec le code 0 — l’ACL ignore l’écriture sans toujours renvoyer d’erreur client) :
+
+```bash
+# Terminal 1
+mosquitto_sub -h <broker> -u homeassistant -P '<mot-de-passe-ha>' \
+  -t tonacle/home/front_door -v
+
+# Terminal 2 — doit être ignoré / sans livraison
+mosquitto_pub -h <broker> -u tonacle -P 'change-me' \
+  -t tonacle/home/front_door -m '{"value":"on"}' -q 0
+```
+
+Si l’ACL tient, le terminal 1 reste silencieux. Un `mosquitto_pub` avec `homeassistant` sur le même topic doit en revanche apparaître dans le terminal 1.
+
+Non testé sur HA OS ; le format ACL ci-dessus a été vérifié avec l’image `eclipse-mosquitto:2` (même syntaxe `user` / `topic read`, publish `tonacle` non livré à l’abonné).
 
 ## Preuve
 
