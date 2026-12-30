@@ -125,7 +125,7 @@ L’essai **v0.1** se fait avec **Cursor sous Linux** (loopback uniquement).
 
 Claude Desktop n’existe officiellement que sur **macOS** et **Windows**. tonacle **v0.1** est **Linux + loopback seulement** : l’essai v0.1 se fait avec Cursor sous Linux (section 2). Claude Desktop ne se teste que **depuis la même machine que le coffre** ; depuis un autre poste, la connexion quitte le loopback — **non supporté en v0.1** (accès LAN plus tard, derrière un reverse proxy TLS). La CI prouve le pont `mcp-remote` en stdio contre Docker, **pas** l’application Claude Desktop elle-même.
 
-Quand le coffre tourne sur la même machine macOS/Windows que Claude Desktop : Claude parle MCP en **stdio**. Le pont est `mcp-remote` (version épinglée côté dépôt : **0.21.1** ; en local : `npx -y mcp-remote@0.21.1 …`).
+Faire tourner le coffre sur un Mac ou un Windows à côté de Claude Desktop est **non testé et non supporté en v0.1**. Si vous le tentez malgré tout sur la même machine : Claude parle MCP en **stdio** ; le pont est `mcp-remote` (version épinglée côté dépôt : **0.21.1** ; en local : `npx -y mcp-remote@0.21.1 …`).
 
 Fichier typique (macOS) : `~/Library/Application Support/Claude/claude_desktop_config.json`
 
