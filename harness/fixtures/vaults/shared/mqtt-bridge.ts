@@ -3,8 +3,11 @@
  * enough for harness scenario F; not the product module.
  */
 import mqtt, { type MqttClient } from "mqtt";
-import { normalizeInstant } from "../../../lib/contract.js";
 import { appendAudit } from "./audit-log.js";
+import {
+  fixtureSourceBlocked,
+  noteFixtureMqttConflict,
+} from "./ops.js";
 import { readDomain, writeDomain, type VaultPaths } from "./persist.js";
 import type { StoredEvent, VaultMutations } from "./types.js";
 
@@ -12,18 +15,39 @@ const MAX_BYTES = 4 * 1024;
 const DEFAULT_REJECT_LIMIT = 32;
 const DEFAULT_ACCEPT_LIMIT = 256;
 const DEFAULT_WINDOW_MS = 60_000;
+const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/;
+const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
-export type FixtureMqttSubscription = {
+export type FixtureMqttMetricSub = {
+  kind: "metric";
   id: string;
   topic: string;
-  domain: "health";
+  domain: "health" | "finance" | "home" | "docs";
   metric: string;
   sensitivity: "public" | "internal" | "secret" | "top_secret";
   source: string;
+  field?: string;
   max_rejects_per_window?: number;
   max_accepts_per_window?: number;
   window_ms?: number;
 };
+
+export type FixtureMqttStateSub = {
+  kind: "state";
+  id: string;
+  topic: string;
+  domain: "health" | "finance" | "home" | "docs";
+  state: string;
+  values: string[];
+  sensitivity: "public" | "internal" | "secret" | "top_secret";
+  source: string;
+  field?: string;
+  max_rejects_per_window?: number;
+  max_accepts_per_window?: number;
+  window_ms?: number;
+};
+
+export type FixtureMqttSubscription = FixtureMqttMetricSub | FixtureMqttStateSub;
 
 export type FixtureMqttConfig = {
   broker: { url: string; username: string; password: string; ca?: string };
@@ -135,7 +159,9 @@ function reject(
   const now = Date.now();
   rollWindow(vp, sub.id, lim, now);
   stderr.roll(now);
-  if (reason === "retained") stderr.note(sub.topic, reason, sub.id, now);
+  if (reason === "retained" || reason === "conflict_blocked") {
+    stderr.note(sub.topic, reason, sub.id, now);
+  }
   if (lim.rejectAudits >= lim.maxRejects) {
     lim.suppressed += 1;
     stderr.note(sub.topic, "rate_limited", sub.id, now);
@@ -145,7 +171,16 @@ function reject(
   auditDeny(vp, `mqtt:reject:${reason}:sub:${sub.id}`);
 }
 
-function findPoint(
+function readPath(root: unknown, path: string): unknown {
+  let cur: unknown = root;
+  for (const part of path.split(".")) {
+    if (typeof cur !== "object" || cur === null || Array.isArray(cur)) return undefined;
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+}
+
+function findMetric(
   events: StoredEvent[],
   source: string,
   metric: string,
@@ -160,16 +195,31 @@ function findPoint(
   return undefined;
 }
 
-function storePoint(
+function findState(
+  events: StoredEvent[],
+  source: string,
+  state: string,
+  occurred_at: string,
+): StoredEvent | undefined {
+  for (const e of events) {
+    const states = e.states;
+    if (e.source === source && e.occurred_at === occurred_at && states !== undefined && state in states) {
+      return e;
+    }
+  }
+  return undefined;
+}
+
+function storeMetric(
   vp: VaultPaths,
-  sub: FixtureMqttSubscription,
+  sub: FixtureMqttMetricSub,
   occurred_at: string,
   value: number,
   mutations: VaultMutations,
 ): "imported" | "skipped" | "conflict" {
   const domain = readDomain(vp, sub.domain);
   if (!mutations.mqttAcceptRetain) {
-    const known = findPoint(domain.events, sub.source, sub.metric, occurred_at);
+    const known = findMetric(domain.events, sub.source, sub.metric, occurred_at);
     if (known) {
       const metrics = known.metrics ?? {};
       if (metrics[sub.metric] !== value || known.sensitivity !== sub.sensitivity) {
@@ -195,14 +245,43 @@ function storePoint(
   return "imported";
 }
 
+function storeState(
+  vp: VaultPaths,
+  sub: FixtureMqttStateSub,
+  occurred_at: string,
+  value: string,
+  mutations: VaultMutations,
+): "imported" | "skipped" | "conflict" {
+  const domain = readDomain(vp, sub.domain);
+  if (!mutations.mqttAcceptRetain) {
+    const known = findState(domain.events, sub.source, sub.state, occurred_at);
+    if (known) {
+      const states = known.states ?? {};
+      if (states[sub.state] !== value || known.sensitivity !== sub.sensitivity) {
+        return "conflict";
+      }
+      if (mutations.mqttAllowOnSkip) {
+        appendAudit(vp, "allow", `mqtt:allow:sub:${sub.id}`);
+      }
+      return "skipped";
+    }
+  }
+  const event: StoredEvent = {
+    id: `mqtt-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    domain: sub.domain,
+    source: sub.source,
+    sensitivity: sub.sensitivity,
+    occurred_at,
+    states: { [sub.state]: value },
+  };
+  domain.events.push(event);
+  writeDomain(vp, sub.domain, domain);
+  appendAudit(vp, "allow", `mqtt:allow:sub:${sub.id}`);
+  return "imported";
+}
+
 export type FixtureMqttBridge = { stop: () => Promise<void> };
 
-/**
- * When `mutations.mqttStoreInvalid` is set, invalid payloads are stored as
- * heart_rate=0 and rejects are not audited (targets scenario F1).
- * When `mutations.mqttAcceptRetain` is set, retained packets are stored without
- * dedupe (targets scenario F2).
- */
 export function startFixtureMqttBridge(
   vp: VaultPaths,
   config: FixtureMqttConfig,
@@ -235,8 +314,8 @@ export function startFixtureMqttBridge(
       return;
     }
     if (payload.byteLength > MAX_BYTES) {
-      if (mutations.mqttStoreInvalid) {
-        storePoint(vp, sub, new Date().toISOString(), 0, mutations);
+      if (mutations.mqttStoreInvalid && sub.kind === "metric") {
+        storeMetric(vp, sub, new Date().toISOString(), 0, mutations);
         return;
       }
       reject(vp, lim, sub, "payload_too_large", stderr);
@@ -246,37 +325,61 @@ export function startFixtureMqttBridge(
     try {
       json = JSON.parse(payload.toString("utf8"));
     } catch {
-      if (mutations.mqttStoreInvalid) {
-        storePoint(vp, sub, new Date().toISOString(), 0, mutations);
+      if (mutations.mqttStoreInvalid && sub.kind === "metric") {
+        storeMetric(vp, sub, new Date().toISOString(), 0, mutations);
         return;
       }
       reject(vp, lim, sub, "invalid_json", stderr);
       return;
     }
-    if (
-      typeof json !== "object" ||
-      json === null ||
-      typeof (json as { occurred_at?: unknown }).occurred_at !== "string" ||
-      typeof (json as { value?: unknown }).value !== "number" ||
-      !Number.isFinite((json as { value: number }).value)
-    ) {
-      if (mutations.mqttStoreInvalid) {
-        storePoint(vp, sub, new Date().toISOString(), 0, mutations);
+
+    let metricValue: number | undefined;
+    let stateValue: string | undefined;
+    if (sub.kind === "metric") {
+      if (sub.field !== undefined) {
+        const extracted = readPath(json, sub.field);
+        if (typeof extracted === "number" && Number.isFinite(extracted)) metricValue = extracted;
+      } else if (
+        typeof json === "object" &&
+        json !== null &&
+        !Array.isArray(json) &&
+        Object.keys(json).length === 1 &&
+        typeof (json as { value?: unknown }).value === "number" &&
+        Number.isFinite((json as { value: number }).value)
+      ) {
+        metricValue = (json as { value: number }).value;
+      }
+      if (metricValue === undefined) {
+        if (mutations.mqttStoreInvalid) {
+          storeMetric(vp, sub, new Date().toISOString(), 0, mutations);
+          return;
+        }
+        reject(vp, lim, sub, "invalid_payload", stderr);
         return;
       }
-      reject(vp, lim, sub, "invalid_payload", stderr);
-      return;
-    }
-    const occurred_at = normalizeInstant((json as { occurred_at: string }).occurred_at);
-    if (occurred_at === undefined) {
-      if (mutations.mqttStoreInvalid) {
-        storePoint(vp, sub, new Date().toISOString(), 0, mutations);
+    } else {
+      if (sub.field !== undefined) {
+        const extracted = readPath(json, sub.field);
+        if (typeof extracted === "string") stateValue = extracted;
+      } else if (
+        typeof json === "object" &&
+        json !== null &&
+        !Array.isArray(json) &&
+        Object.keys(json).length === 1 &&
+        typeof (json as { value?: unknown }).value === "string"
+      ) {
+        stateValue = (json as { value: string }).value;
+      }
+      if (stateValue === undefined || !NAME_RE.test(stateValue)) {
+        reject(vp, lim, sub, "invalid_payload", stderr);
         return;
       }
-      reject(vp, lim, sub, "invalid_payload", stderr);
-      return;
+      if (!sub.values.includes(stateValue) && !mutations.mqttStoreUnknownState) {
+        reject(vp, lim, sub, "unknown_state", stderr);
+        return;
+      }
     }
-    const value = (json as { value: number }).value;
+
     const now = Date.now();
     rollWindow(vp, sub.id, lim, now);
     stderr.roll(now);
@@ -286,8 +389,21 @@ export function startFixtureMqttBridge(
       return;
     }
     lim.accepts += 1;
-    const status = storePoint(vp, sub, occurred_at, value, mutations);
-    if (status === "conflict") reject(vp, lim, sub, "conflict", stderr);
+    if (!mutations.mqttIgnoreConflictBlock && fixtureSourceBlocked(vp, sub.domain, sub.source)) {
+      reject(vp, lim, sub, "conflict_blocked", stderr);
+      return;
+    }
+    const occurred_at = new Date().toISOString();
+    const status =
+      sub.kind === "metric" && metricValue !== undefined
+        ? storeMetric(vp, sub, occurred_at, metricValue, mutations)
+        : sub.kind === "state" && stateValue !== undefined
+          ? storeState(vp, sub, occurred_at, stateValue, mutations)
+          : "conflict";
+    if (status === "conflict") {
+      noteFixtureMqttConflict(vp, sub.domain, sub.source);
+      reject(vp, lim, sub, "conflict", stderr);
+    }
   };
 
   const connect = () => {
@@ -366,6 +482,9 @@ export function parseFixtureMqttConfig(raw: string): FixtureMqttConfig {
     throw new Error("broker.url is not a valid URL");
   }
   for (const sub of json.subscriptions) {
+    if (sub.kind !== "metric" && sub.kind !== "state") {
+      throw new Error("subscription kind required");
+    }
     if (!sub.id) throw new Error("subscription id required");
     if (sub.topic.includes("+") || sub.topic.includes("#")) {
       throw new Error("MQTT topic must be exact (no + or # wildcards)");
@@ -375,6 +494,14 @@ export function parseFixtureMqttConfig(raw: string): FixtureMqttConfig {
     }
     if (sub.window_ms !== undefined && sub.window_ms < 1_000) {
       throw new Error("window_ms must be at least 1000");
+    }
+    if (sub.field !== undefined && !FIELD_RE.test(sub.field)) {
+      throw new Error("field must be a simple dotted JSON path");
+    }
+    if (sub.kind === "state") {
+      if (!Array.isArray(sub.values) || sub.values.length === 0 || sub.values.length > 64) {
+        throw new Error("state values required");
+      }
     }
   }
   const host = new URL(json.broker.url).hostname.replace(/^\[|\]$/g, "");

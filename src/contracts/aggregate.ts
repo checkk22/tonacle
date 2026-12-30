@@ -8,6 +8,16 @@ export type AggregatePayload = {
   bucket: string;
 };
 
+/** Fixed state-count response schema — never timestamps or raw sequence. */
+export const STATE_COUNT_FIELDS = ["value", "count", "bucket"] as const;
+export type StateCountField = (typeof STATE_COUNT_FIELDS)[number];
+
+export type StateCountPayload = {
+  value: string;
+  count: number;
+  bucket: string;
+};
+
 /** Granularity fixed at mint — tool args stay `{ metric }` only. */
 export const AGGREGATE_GRANULARITIES = ["all", "week"] as const;
 export type AggregateGranularity = (typeof AGGREGATE_GRANULARITIES)[number];

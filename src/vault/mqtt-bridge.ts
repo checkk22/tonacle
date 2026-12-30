@@ -5,10 +5,14 @@ import {
   MQTT_DEFAULT_ACCEPT_LIMIT,
   MQTT_DEFAULT_REJECT_LIMIT,
   MQTT_DEFAULT_WINDOW_MS,
-  MqttMessagePayloadSchema,
+  MqttBlockedError,
   MqttConflictError,
+  mqttReceptionOccurredAt,
+  parseMqttSubscriptionPayload,
   type MqttConfig,
+  type MqttMetricSubscription,
   type MqttRejectReason,
+  type MqttStateSubscription,
   type MqttSubscription,
   mqttRateLimitedAuditId,
   mqttRejectAuditId,
@@ -16,7 +20,7 @@ import {
 } from "../contracts/mqtt.js";
 import { createMqttStderrGate } from "./mqtt-stderr.js";
 
-export { MqttConflictError };
+export { MqttBlockedError, MqttConflictError };
 export { createMqttStderrGate } from "./mqtt-stderr.js";
 
 const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
@@ -26,12 +30,17 @@ export type MqttIngestStatus = "imported" | "skipped";
 export type MqttBridgeHandlers = {
   /**
    * Persist via import_keys + allow-audit in one domain transaction.
-   * Throws `MqttConflictError` / other errors — never leaves a silent commit.
+   * Throws `MqttConflictError` / `MqttBlockedError` / other errors — never leaves a silent commit.
    */
   ingestPoint: (
-    sub: MqttSubscription,
+    sub: MqttMetricSubscription,
     occurred_at: string,
     value: number,
+  ) => Promise<MqttIngestStatus>;
+  ingestState: (
+    sub: MqttStateSubscription,
+    occurred_at: string,
+    value: string,
   ) => Promise<MqttIngestStatus>;
   /** Append audit row. Callers must not swallow failures after a successful store. */
   audit: (decision: "allow" | "deny", token_id: string) => void;
@@ -167,20 +176,39 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
       reject(sub, "invalid_json");
       return;
     }
-    const parsed = MqttMessagePayloadSchema.safeParse(json);
-    if (!parsed.success) {
+    const parsed = parseMqttSubscriptionPayload(sub, json);
+    if (parsed.kind === "invalid") {
       reject(sub, "invalid_payload");
+      return;
+    }
+    if (parsed.kind === "unknown_state") {
+      reject(sub, "unknown_state");
       return;
     }
     if (!tryAcceptQuota(sub)) return;
 
-    const { occurred_at, value } = parsed.data;
+    const occurred_at = mqttReceptionOccurredAt();
     ingestChain = ingestChain
       .then(async () => {
         if (stopped) return;
         try {
-          await handlers.ingestPoint(sub, occurred_at, value);
+          if (sub.kind === "metric" && parsed.kind === "metric") {
+            await handlers.ingestPoint(sub, occurred_at, parsed.value);
+            return;
+          }
+          if (sub.kind === "state" && parsed.kind === "state") {
+            await handlers.ingestState(sub, occurred_at, parsed.value);
+            return;
+          }
+          reject(sub, "invalid_payload");
         } catch (err: unknown) {
+          if (err instanceof MqttBlockedError) {
+            reject(sub, "conflict_blocked");
+            const now = Date.now();
+            stderrGate.roll(now);
+            stderrGate.note(sub.topic, "conflict_blocked", sub.id, now);
+            return;
+          }
           if (err instanceof MqttConflictError) {
             reject(sub, "conflict");
             return;

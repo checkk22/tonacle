@@ -65,6 +65,19 @@ export type FrozenWeekRow = FrozenWeekKey & {
   frozen_at: string;
 };
 
+export type FrozenStateWeekKey = {
+  state: string;
+  week: string;
+  max_sensitivity: string;
+  min_bucket_size: number;
+  not_before: string;
+};
+
+export type FrozenStateWeekRow = FrozenStateWeekKey & {
+  counts_json: string;
+  frozen_at: string;
+};
+
 export type ImportCounts = {
   imported: number;
   skipped: number;
@@ -92,9 +105,25 @@ export type DerivedDailyOrigin = {
   readonly exportAt: string;
 };
 
+export type ImportMetricPoint = {
+  readonly series: "metric";
+  readonly metric: string;
+  readonly value: number;
+  readonly ts: string;
+};
+
+export type ImportStatePoint = {
+  readonly series: "state";
+  readonly metric: string;
+  readonly value: string;
+  readonly ts: string;
+};
+
+export type ImportPoint = ImportMetricPoint | ImportStatePoint;
+
 export type ImportEntry = {
   row: RecordRow;
-  point: { metric: string; value: number; ts: string };
+  point: ImportPoint;
   /** Present only for Apple Health derived daily totals. */
   readonly derivedDaily?: DerivedDailyOrigin;
 };
@@ -134,6 +163,12 @@ export type SealedSqlCipherDb = {
     value: number;
     ts: string;
   }): void;
+  insertStatePoint(row: {
+    record_id: string;
+    state: string;
+    value: string;
+    ts: string;
+  }): void;
   getMetricValue(recordId: string): number | undefined;
   /** Atomically append the row built from the current head and advance the tip. */
   appendAuditEntry(
@@ -162,6 +197,10 @@ export type SealedSqlCipherDb = {
   insertMetricRecord(
     row: RecordRow,
     point: { metric: string; value: number; ts: string },
+  ): void;
+  insertStateRecord(
+    row: RecordRow,
+    point: { state: string; value: string; ts: string },
   ): void;
   /**
    * All-or-nothing import. Known key with the same value and sensitivity is
@@ -192,6 +231,14 @@ export type SealedSqlCipherDb = {
     notBefore: string,
     notAfter?: string,
   ): { value: number; ts: string }[];
+  listStatePoints(
+    state: string,
+    sensitivities: readonly string[],
+    notBefore: string,
+    notAfter?: string,
+  ): { value: string; ts: string }[];
+  hasStateSeries(name: string): boolean;
+  hasMetricSeries(name: string): boolean;
   tombstoneRecord(marker: Tombstone): void;
   metricStats(
     metric: string,
@@ -208,6 +255,9 @@ export type SealedSqlCipherDb = {
    * Concurrent writers wait on busy_timeout rather than SQLITE_BUSY.
    */
   freezeWeek(row: FrozenWeekRow): { count: number; avg: number };
+  getFrozenStateWeek(key: FrozenStateWeekKey): { counts_json: string } | undefined;
+  hasFrozenStateWeek(state: string, week: string): boolean;
+  freezeStateWeek(row: FrozenStateWeekRow): { counts_json: string };
   tryInsertOrReplaceFrozenWeek(row: FrozenWeekRow): void;
   tryInsertOrReplaceFrozenWeekByRowid(rowid: number, row: FrozenWeekRow): void;
   tryUpdateFrozenWeekAvg(key: FrozenWeekKey, avg: number): void;
@@ -265,6 +315,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
   };
   let stmtInsertRecord: NamedStmt | undefined;
   let stmtInsertMetricPoint: NamedStmt | undefined;
+  let stmtInsertStatePoint: NamedStmt | undefined;
   let stmtFindImportKey: PositionalStmt | undefined;
   let stmtClaimImportKey: PositionalStmt | undefined;
   let stmtFindDerived: PositionalStmt | undefined;
@@ -287,11 +338,20 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     ) as NamedStmt;
     return stmtInsertMetricPoint;
   };
+  const insertStatePointStmt = (): NamedStmt => {
+    stmtInsertStatePoint ??= raw.prepare(
+      `INSERT INTO state_points (record_id, state, value, ts) VALUES (@record_id, @state, @value, @ts)`,
+    ) as NamedStmt;
+    return stmtInsertStatePoint;
+  };
   const findImportKeyStmt = (): PositionalStmt => {
     stmtFindImportKey ??= raw.prepare(
-      `SELECT k.record_id AS record_id, m.value AS value, r.sensitivity AS sensitivity FROM import_keys k
-       JOIN metric_points m ON m.record_id = k.record_id
+      `SELECT k.record_id AS record_id, r.kind AS kind, r.sensitivity AS sensitivity,
+              m.value AS metric_value, s.value AS state_value
+       FROM import_keys k
        JOIN records r ON r.id = k.record_id
+       LEFT JOIN metric_points m ON m.record_id = k.record_id
+       LEFT JOIN state_points s ON s.record_id = k.record_id
        WHERE k.source = ? AND k.metric = ? AND k.occurred_at = ?`,
     ) as PositionalStmt;
     return stmtFindImportKey;
@@ -356,15 +416,30 @@ function seal(raw: RawDb): SealedSqlCipherDb {
   ): void => {
     const { row, point, derivedDaily } = entry;
     const known = findImportKeyStmt().get(row.source, point.metric, row.occurred_at) as
-      | { record_id: string; value: number; sensitivity: string }
+      | {
+          record_id: string;
+          kind: string;
+          sensitivity: string;
+          metric_value: number | null;
+          state_value: string | null;
+        }
       | undefined;
     if (known) {
-      if (known.value === point.value && known.sensitivity === row.sensitivity) {
+      const sameMetric =
+        point.series === "metric" &&
+        known.kind === "metric" &&
+        known.metric_value === point.value;
+      const sameState =
+        point.series === "state" &&
+        known.kind === "state" &&
+        known.state_value === point.value;
+      if ((sameMetric || sameState) && known.sensitivity === row.sensitivity) {
         counts.skipped += 1;
         return;
       }
       // Replace only origin-tagged derived daily rows — never a raw CSV/MQTT/ingest point.
       if (
+        point.series === "metric" &&
         derivedDaily !== undefined &&
         isDerivedDailyMetric(point.metric)
       ) {
@@ -392,9 +467,30 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       throw onConflict(index);
     }
     insertRecordStmt().run(row);
-    insertMetricPointStmt().run({ record_id: row.id, ...point });
+    if (point.series === "metric") {
+      insertMetricPointStmt().run({
+        record_id: row.id,
+        metric: point.metric,
+        value: point.value,
+        ts: point.ts,
+      });
+    } else {
+      insertStatePointStmt().run({
+        record_id: row.id,
+        state: point.metric,
+        value: point.value,
+        ts: point.ts,
+      });
+      raw
+        .prepare(`INSERT OR IGNORE INTO state_series (name) VALUES (?)`)
+        .run(point.metric);
+    }
     claimImportKeyStmt().run(row.source, point.metric, row.occurred_at, row.id);
-    if (derivedDaily !== undefined && isDerivedDailyMetric(point.metric)) {
+    if (
+      point.series === "metric" &&
+      derivedDaily !== undefined &&
+      isDerivedDailyMetric(point.metric)
+    ) {
       claimDerivedStmt().run(
         row.id,
         row.source,
@@ -405,7 +501,17 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     }
     counts.imported += 1;
     const week = isoWeekUtc(new Date(point.ts));
-    if (weekFrozenStmt().get(point.metric, week)) counts.excluded_frozen += 1;
+    if (point.series === "metric") {
+      if (weekFrozenStmt().get(point.metric, week)) counts.excluded_frozen += 1;
+    } else if (
+      raw
+        .prepare(
+          `SELECT 1 AS hit FROM frozen_state_weeks WHERE state = ? AND week = ? LIMIT 1`,
+        )
+        .get(point.metric, week) !== undefined
+    ) {
+      counts.excluded_frozen += 1;
+    }
   };
 
   const seedFloors = (floors: Readonly<Record<string, string>>): void => {
@@ -506,6 +612,9 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     },
     insertMetricPoint(row): void {
       insertMetricPointStmt().run(row);
+    },
+    insertStatePoint(row): void {
+      insertStatePointStmt().run(row);
     },
     getMetricValue(recordId): number | undefined {
       const row = raw
@@ -610,6 +719,13 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         sealed.insertMetricPoint({ record_id: row.id, ...point });
       })();
     },
+    insertStateRecord(row, point): void {
+      raw.transaction(() => {
+        sealed.insertRecord(row);
+        sealed.insertStatePoint({ record_id: row.id, ...point });
+        raw.prepare(`INSERT OR IGNORE INTO state_series (name) VALUES (?)`).run(point.state);
+      })();
+    },
     hasImportKey(source, metric, occurred_at): boolean {
       return findImportKeyStmt().get(source, metric, occurred_at) !== undefined;
     },
@@ -680,6 +796,52 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         value: number;
         ts: string;
       }[];
+    },
+    listStatePoints(state, sensitivities, notBefore, notAfter) {
+      if (notAfter === undefined) {
+        return raw
+          .prepare(
+            `SELECT s.value AS value, s.ts AS ts
+             FROM state_points s JOIN records r ON r.id = s.record_id
+             WHERE s.state = ? AND r.kind = 'state' AND r.tombstoned_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
+               AND r.sensitivity IN (SELECT value FROM json_each(?))
+               AND s.ts >= ?
+             ORDER BY s.rowid ASC`,
+          )
+          .all(state, JSON.stringify(sensitivities), notBefore) as {
+          value: string;
+          ts: string;
+        }[];
+      }
+      return raw
+        .prepare(
+          `SELECT s.value AS value, s.ts AS ts
+           FROM state_points s JOIN records r ON r.id = s.record_id
+           WHERE s.state = ? AND r.kind = 'state' AND r.tombstoned_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
+             AND r.sensitivity IN (SELECT value FROM json_each(?))
+             AND s.ts >= ?
+             AND s.ts < ?
+           ORDER BY s.rowid ASC`,
+        )
+        .all(state, JSON.stringify(sensitivities), notBefore, notAfter) as {
+        value: string;
+        ts: string;
+      }[];
+    },
+    hasStateSeries(name) {
+      return (
+        raw.prepare(`SELECT 1 AS hit FROM state_series WHERE name = ?`).get(name) !==
+        undefined
+      );
+    },
+    hasMetricSeries(name) {
+      return (
+        raw
+          .prepare(`SELECT 1 AS hit FROM metric_points WHERE metric = ? LIMIT 1`)
+          .get(name) !== undefined
+      );
     },
     tombstoneRecord(marker): void {
       raw.transaction(() => {
@@ -775,6 +937,49 @@ function seal(raw: RawDb): SealedSqlCipherDb {
             .run(row);
           const stored = sealed.getFrozenWeek(row);
           if (!stored) throw new Error("frozen_weeks insert produced no row");
+          return stored;
+        })
+        .immediate();
+    },
+    getFrozenStateWeek(key) {
+      return raw
+        .prepare(
+          `SELECT counts_json FROM frozen_state_weeks
+           WHERE state = ? AND week = ? AND max_sensitivity = ?
+             AND min_bucket_size = ? AND not_before = ?`,
+        )
+        .get(
+          key.state,
+          key.week,
+          key.max_sensitivity,
+          key.min_bucket_size,
+          key.not_before,
+        ) as { counts_json: string } | undefined;
+    },
+    hasFrozenStateWeek(state, week) {
+      return (
+        raw
+          .prepare(
+            `SELECT 1 AS hit FROM frozen_state_weeks WHERE state = ? AND week = ? LIMIT 1`,
+          )
+          .get(state, week) !== undefined
+      );
+    },
+    freezeStateWeek(row) {
+      return raw
+        .transaction(() => {
+          const existing = sealed.getFrozenStateWeek(row);
+          if (existing) return existing;
+          raw
+            .prepare(
+              `INSERT INTO frozen_state_weeks
+                 (state, week, max_sensitivity, min_bucket_size, not_before, counts_json, frozen_at)
+               VALUES
+                 (@state, @week, @max_sensitivity, @min_bucket_size, @not_before, @counts_json, @frozen_at)`,
+            )
+            .run(row);
+          const stored = sealed.getFrozenStateWeek(row);
+          if (!stored) throw new Error("frozen_state_weeks insert produced no row");
           return stored;
         })
         .immediate();

@@ -10,7 +10,12 @@ import { freshRequestId, policyEvaluator, type Vault } from "./vault.js";
 const toolName = (domain: string) => `${domain}_aggregate`;
 const ArgsSchema = z.object({ metric: z.string().min(1) }).strict();
 
-export type GatewayReply = { status: number; body: unknown; audited?: boolean };
+export type GatewayReply = {
+  status: number;
+  body: unknown;
+  audited?: boolean;
+  retryAfterSec?: number;
+};
 
 export function denialReply(id: unknown, status = 200): GatewayReply {
   const safeId = typeof id === "string" || typeof id === "number" ? id : null;
@@ -32,11 +37,25 @@ async function dispatch(
   const policy = verified?.token.policy;
 
   if (request.method === "tools/list") {
-    const domains = CLOSED_DOMAINS.filter(
-      (domain) =>
-        policy &&
-        policyEvaluator.evaluate({ policy, domain, kind: "metric", fieldPaths: ["value"], now }).allow,
-    );
+    const domains = CLOSED_DOMAINS.filter((domain) => {
+      if (!policy) return false;
+      return (
+        policyEvaluator.evaluate({
+          policy,
+          domain,
+          kind: "metric",
+          fieldPaths: ["value"],
+          now,
+        }).allow ||
+        policyEvaluator.evaluate({
+          policy,
+          domain,
+          kind: "state",
+          fieldPaths: ["value"],
+          now,
+        }).allow
+      );
+    });
     // An empty list is the refusal of this method for an identified token.
     const token_id = vault.tokens.auditIdOf(rawToken);
     if (domains.length === 0 && token_id !== "unknown") {

@@ -101,12 +101,20 @@ export type VaultMutations = {
    * so a failed mint leaves the old token revoked (targets G rotate).
    */
   revokeOutsideTxn?: boolean;
+  /** MQTT: store unknown state values (targets F13). */
+  mqttStoreUnknownState?: boolean;
+  /** MQTT/MCP: publish state counts under min_bucket_size (targets F14). */
+  stateCountBelowMinBucket?: boolean;
+  /** MQTT: ignore the (domain, source) conflict block (targets F12). */
+  mqttIgnoreConflictBlock?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {
   id: string;
   /** Canonical UTC ExportDate when this row is an Apple Health derived daily total. */
   derived_export_at?: string;
+  /** Closed state samples ingested over MQTT. */
+  states?: Record<string, string>;
 };
 
 export type FrozenWeekRow = {

@@ -18,7 +18,8 @@ import {
   assertBrokerTlsPolicy,
   isLoopbackHost,
   MqttConfigSchema,
-  MqttMessagePayloadSchema,
+  MqttMetricPayloadSchema,
+  parseMqttSubscriptionPayload,
   mqttAllowAuditId,
   mqttRateLimitedAuditId,
   mqttRejectAuditId,
@@ -26,6 +27,7 @@ import {
 
 describe("MqttConfigSchema", () => {
   const baseSub = {
+    kind: "metric" as const,
     id: "hr",
     topic: "health/heart_rate",
     domain: "health" as const,
@@ -174,7 +176,7 @@ describe("MqttConfigSchema", () => {
     expect(parsed.success).toBe(false);
   });
 
-  it("rejects non-health domain and missing id", () => {
+  it("accepts any closed domain and rejects missing kind or id", () => {
     expect(
       MqttConfigSchema.safeParse({
         broker: {
@@ -183,6 +185,16 @@ describe("MqttConfigSchema", () => {
           password: "p",
         },
         subscriptions: [{ ...baseSub, domain: "finance" }],
+      }).success,
+    ).toBe(true);
+    expect(
+      MqttConfigSchema.safeParse({
+        broker: {
+          url: "mqtt://127.0.0.1:1883",
+          username: "u",
+          password: "p",
+        },
+        subscriptions: [{ ...baseSub, kind: undefined }],
       }).success,
     ).toBe(false);
     expect(
@@ -194,6 +206,7 @@ describe("MqttConfigSchema", () => {
         },
         subscriptions: [
           {
+            kind: "metric",
             topic: baseSub.topic,
             domain: baseSub.domain,
             metric: baseSub.metric,
@@ -234,29 +247,60 @@ describe("assertBrokerTlsPolicy / isLoopbackHost", () => {
   });
 });
 
-describe("MqttMessagePayloadSchema", () => {
-  it("canonicalizes occurred_at to UTC and rejects non-finite value", () => {
-    const ok = MqttMessagePayloadSchema.safeParse({
-      occurred_at: "2026-01-01T01:00:00+01:00",
-      value: 72.5,
-    });
-    expect(ok.success).toBe(true);
-    if (ok.success) {
-      expect(ok.data.occurred_at).toBe("2026-01-01T00:00:00.000Z");
-    }
+describe("MqttMetricPayloadSchema", () => {
+  it("accepts a finite value and rejects extras, timestamps, and non-finite", () => {
+    expect(MqttMetricPayloadSchema.safeParse({ value: 72.5 }).success).toBe(true);
     expect(
-      MqttMessagePayloadSchema.safeParse({
-        occurred_at: "2026-01-01T00:00:00Z",
+      MqttMetricPayloadSchema.safeParse({
         value: Number.POSITIVE_INFINITY,
       }).success,
     ).toBe(false);
     expect(
-      MqttMessagePayloadSchema.safeParse({
+      MqttMetricPayloadSchema.safeParse({
         occurred_at: "2026-01-01T00:00:00Z",
+        value: 1,
+      }).success,
+    ).toBe(false);
+    expect(
+      MqttMetricPayloadSchema.safeParse({
         value: 1,
         extra: true,
       }).success,
     ).toBe(false);
+  });
+
+  it("extracts a simple JSON field path and tags unknown states without the raw string", () => {
+    const metric = parseMqttSubscriptionPayload(
+      {
+        kind: "metric",
+        id: "hr",
+        topic: "health/heart_rate",
+        domain: "health",
+        metric: "heart_rate",
+        sensitivity: "secret",
+        source: "watch",
+        field: "sensors.hr",
+      },
+      { sensors: { hr: 81 } },
+    );
+    expect(metric).toEqual({ kind: "metric", value: 81 });
+    const stateSub = {
+      kind: "state" as const,
+      id: "door",
+      topic: "home/door",
+      domain: "home" as const,
+      state: "front_door",
+      values: ["open", "closed"],
+      sensitivity: "internal" as const,
+      source: "esp32",
+    };
+    expect(parseMqttSubscriptionPayload(stateSub, { value: "open" })).toEqual({
+      kind: "state",
+      value: "open",
+    });
+    expect(parseMqttSubscriptionPayload(stateSub, { value: "ajar-please" })).toEqual({
+      kind: "unknown_state",
+    });
   });
 });
 
@@ -299,6 +343,7 @@ const mqttConfigJson = JSON.stringify({
   },
   subscriptions: [
     {
+      kind: "metric",
       id: "hr",
       topic: "health/heart_rate",
       domain: "health",

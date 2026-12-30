@@ -17,6 +17,14 @@ export type AggregatePayload = {
   bucket: string;
 };
 
+/** Fixed state-count response schema. Exact key set. */
+export const STATE_COUNT_FIELDS = ["value", "count", "bucket"] as const;
+export type StateCountPayload = {
+  value: string;
+  count: number;
+  bucket: string;
+};
+
 /** Server grid for anti-differentiation strides (must match product aggregate.ts). */
 export const DEFAULT_MIN_BUCKET_SIZE = 5;
 
@@ -137,7 +145,7 @@ export type SlidingWeeksWindow = {
 type McpTokenPolicyBase = {
   domains: Domain[];
   /** Non-empty kind allowlist — aligned with product McpPolicyGrammar.kinds. */
-  kinds: Array<"metric">;
+  kinds: Array<"metric" | "state">;
   /**
    * Allowlisted INPUT field paths of the kind schema (aggregatable / projectable).
    * NOT the fixed aggregate OUTPUT keys (`AGGREGATE_FIELDS`).
@@ -228,6 +236,7 @@ export const TEST_MASTER_PASSPHRASE = "test-master-passphrase-NOT-FOR-PRODUCTION
 
 export const HEALTH_TOOL = "health_aggregate";
 export const FINANCE_TOOL = "finance_aggregate";
+export const HOME_TOOL = "home_aggregate";
 
 /**
  * Literal client-SDK prefix applied once when reconstructing McpError from a

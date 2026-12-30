@@ -5,6 +5,7 @@ import {
   type AggregatePayload,
   DEFAULT_MIN_BUCKET_SIZE,
   MAX_WEEK_BUCKETS,
+  type StateCountPayload,
 } from "./aggregate.js";
 import { CLOSED_DOMAINS, type Domain } from "./domain.js";
 import { MAX_ALLOWED_METRICS, METRIC_NAME_RE } from "./metric-name.js";
@@ -12,6 +13,7 @@ import {
   isMetricExposableFieldPath,
   METRIC_EXPOSABLE_FIELD_PATHS,
   RECORD_KINDS,
+  STATE_EXPOSABLE_FIELD_PATHS,
   type FieldPathOf,
   type MetricExposableFieldPath,
   type RecordKind,
@@ -186,22 +188,37 @@ const policyFields = {
 
 function refineCommon(
   policy: {
+    kinds: readonly string[];
     allowed_fields: readonly string[];
     mode: PolicyMode;
     allowed_metrics: readonly string[];
+    granularity: string;
     not_before: string;
     not_after?: string | undefined;
   },
   ctx: z.RefinementCtx,
 ): void {
+  const kinds = new Set(policy.kinds);
+  const metricOnly = kinds.has("metric") && !kinds.has("state");
+  const stateOnly = kinds.has("state") && !kinds.has("metric");
   for (const field of policy.allowed_fields) {
-    if (!isMetricExposableFieldPath(field)) {
+    const metricOk = isMetricExposableFieldPath(field);
+    const stateOk = (STATE_EXPOSABLE_FIELD_PATHS as readonly string[]).includes(field);
+    const allowed = metricOnly ? metricOk : stateOnly ? stateOk : metricOk || stateOk;
+    if (!allowed) {
       ctx.addIssue({
         code: "custom",
         message: `unknown or non-exposable allowed_fields path: ${field}`,
         path: ["allowed_fields"],
       });
     }
+  }
+  if (kinds.has("state") && policy.granularity !== "week") {
+    ctx.addIssue({
+      code: "custom",
+      message: 'state reads require granularity "week"',
+      path: ["granularity"],
+    });
   }
   if (policy.mode === "aggregate_only" && !policy.allowed_fields.includes("value")) {
     ctx.addIssue({
@@ -298,5 +315,13 @@ export const AggregatePayloadSchema = z
     bucket: z.string(),
   })
   .strict() satisfies z.ZodType<AggregateOnlyResult>;
+
+export const StateCountPayloadSchema = z
+  .object({
+    value: z.string().regex(METRIC_NAME_RE, { message: "invalid state value" }),
+    count: z.number().int().positive(),
+    bucket: z.string().min(1),
+  })
+  .strict() satisfies z.ZodType<StateCountPayload>;
 
 export { METRIC_EXPOSABLE_FIELD_PATHS };

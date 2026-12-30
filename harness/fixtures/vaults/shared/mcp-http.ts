@@ -89,8 +89,18 @@ function wireHandlers(vp: VaultPaths, server: Server, getToken: () => string | u
       denyMcp(vp, undefined);
       throw opaqueError(vp, "missing token");
     }
-    if (name === "health_aggregate") {
-      const result = aggregateHealth(vp, token, args);
+    if (
+      name === "health_aggregate" ||
+      name === "home_aggregate" ||
+      name === "finance_aggregate" ||
+      name === "docs_aggregate"
+    ) {
+      const domain = name.slice(0, name.indexOf("_")) as
+        | "health"
+        | "finance"
+        | "home"
+        | "docs";
+      const result = aggregateHealth(vp, token, args, domain);
       if (!result.allow) {
         throw opaqueError(vp, "health aggregate denied");
       }

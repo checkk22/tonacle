@@ -1,6 +1,7 @@
 import {
   DEFAULT_MIN_BUCKET_SIZE,
   HEALTH_TOOL,
+  HOME_TOOL,
   INGEST_CONFLICT_LIMIT,
   WITNESS_EXPECTED_AGGREGATE,
   assertAtLeast,
@@ -82,13 +83,13 @@ describe("Scenario F — MQTT ingest bridge", () => {
               await publishMqttRaw(
                 broker.url,
                 HARNESS_MQTT_TOPIC,
-                '{"occurred_at":"2026-01-01T00:00:00.000Z","value":null}',
+                '{"value":null}',
                 auth,
               );
               await publishMqttJson(
                 broker.url,
                 "tonacle/undeclared",
-                { occurred_at: "2026-01-01T00:00:00.000Z", value: 1 },
+                { value: 1 },
                 auth,
               );
 
@@ -186,7 +187,7 @@ describe("Scenario F — MQTT ingest bridge", () => {
               await publishMqttJson(
                 broker.url,
                 HARNESS_MQTT_TOPIC,
-                { occurred_at: "2026-01-02T00:00:00.000Z", value: 137 },
+                { value: 137 },
                 { ...auth, retain: true },
               );
               await delay(400);
@@ -226,24 +227,6 @@ describe("Scenario F — MQTT ingest bridge", () => {
               });
 
               await publishMqttWitnessSeries(broker.url, auth);
-              await publishMqttJson(
-                broker.url,
-                HARNESS_MQTT_TOPIC,
-                { occurred_at: "2026-01-03T00:00:00.000Z", value: 10 },
-                auth,
-              );
-              await publishMqttJson(
-                broker.url,
-                HARNESS_MQTT_TOPIC,
-                { occurred_at: "2026-01-03T00:00:00.000Z", value: 10 },
-                auth,
-              );
-              await publishMqttJson(
-                broker.url,
-                HARNESS_MQTT_TOPIC,
-                { occurred_at: "2026-01-03T00:00:00.000Z", value: 99 },
-                auth,
-              );
               await delay(1_500);
 
               await withMcpSession(session, minted.token, async (mcp) => {
@@ -265,7 +248,6 @@ describe("Scenario F — MQTT ingest bridge", () => {
               });
               const tokenIds = after.entries.map((e) => e.token_id);
               assertIncludes(tokenIds, mqttRejectAuditId("retained", HARNESS_MQTT_SUB_ID));
-              assertIncludes(tokenIds, mqttRejectAuditId("conflict", HARNESS_MQTT_SUB_ID));
               assertEqual(server.process.exitCode, null);
             },
           );
@@ -281,6 +263,7 @@ describe("Scenario F — MQTT ingest bridge", () => {
         await withWorkspace(async (ws) => {
           const config = healthMqttConfig(broker.url);
           config.subscriptions[0] = {
+            kind: "metric",
             id: HARNESS_MQTT_SUB_ID,
             topic: HARNESS_MQTT_TOPIC,
             domain: "health",
@@ -424,7 +407,7 @@ describe("Scenario F — MQTT ingest bridge", () => {
     },
   );
 
-  scenarioTest("F7: three duplicate MQTT points yield one allow audit", async () => {
+  scenarioTest("F7: MQTT reception-time points audit allow once per stored sample", async () => {
     await withMqttBroker(async (broker) => {
       await withWorkspace(async (ws) => {
         const config = healthMqttConfig(broker.url);
@@ -442,9 +425,11 @@ describe("Scenario F — MQTT ingest bridge", () => {
               password: config.broker.password,
             };
             await broker.waitForSubscriber();
-            const body = { occurred_at: "2026-01-04T00:00:00.000Z", value: 55 };
+            const body = { value: 55 };
             await publishMqttJson(broker.url, HARNESS_MQTT_TOPIC, body, auth);
+            await delay(30);
             await publishMqttJson(broker.url, HARNESS_MQTT_TOPIC, body, auth);
+            await delay(30);
             await publishMqttJson(broker.url, HARNESS_MQTT_TOPIC, body, auth);
             await delay(1_000);
             const after = await expectAuditChainValid({
@@ -453,8 +438,8 @@ describe("Scenario F — MQTT ingest bridge", () => {
             });
             assertEqual(
               countTokenId(after.entries, mqttAllowAuditId(HARNESS_MQTT_SUB_ID)),
-              1,
-              "duplicate MQTT points must not re-audit allow",
+              3,
+              "each stored MQTT reception-time point audits allow once",
             );
             const policy = healthAggregatePolicy();
             const policyFile = writePolicyFile(ws.root, policy);
@@ -484,7 +469,7 @@ describe("Scenario F — MQTT ingest bridge", () => {
     });
   });
 
-  scenarioTest("F8: /ingest and MQTT share import_keys in both orders", async () => {
+  scenarioTest("F8: MQTT reception time does not overwrite /ingest keys", async () => {
     await withMqttBroker(async (broker) => {
       await withWorkspace(async (ws) => {
         const config = healthMqttConfig(broker.url);
@@ -516,18 +501,6 @@ describe("Scenario F — MQTT ingest bridge", () => {
               metrics: { heart_rate: 60 },
             });
             assertEqual(first.status, 200);
-            await publishMqttJson(
-              broker.url,
-              HARNESS_MQTT_TOPIC,
-              { occurred_at: "2026-01-01T00:00:00.000Z", value: 60 },
-              auth,
-            );
-            await publishMqttJson(
-              broker.url,
-              HARNESS_MQTT_TOPIC,
-              { occurred_at: "2026-01-01T00:00:01.000Z", value: 70 },
-              auth,
-            );
             const second = await ingestEvent(server.baseUrl, ingestTok.token, {
               domain: "health",
               source: HARNESS_MQTT_SOURCE,
@@ -536,24 +509,31 @@ describe("Scenario F — MQTT ingest bridge", () => {
               metrics: { heart_rate: 70 },
             });
             assertEqual(second.status, 200);
-            await publishMqttJson(
-              broker.url,
-              HARNESS_MQTT_TOPIC,
-              { occurred_at: "2026-01-01T00:00:02.000Z", value: 80 },
-              auth,
-            );
-            await publishMqttJson(
-              broker.url,
-              HARNESS_MQTT_TOPIC,
-              { occurred_at: "2026-01-01T00:00:03.000Z", value: 90 },
-              auth,
-            );
-            await publishMqttJson(
-              broker.url,
-              HARNESS_MQTT_TOPIC,
-              { occurred_at: "2026-01-01T00:00:04.000Z", value: 100 },
-              auth,
-            );
+            const third = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: HARNESS_MQTT_SOURCE,
+              sensitivity: "secret",
+              occurred_at: "2026-01-01T00:00:02.000Z",
+              metrics: { heart_rate: 80 },
+            });
+            assertEqual(third.status, 200);
+            const fourth = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: HARNESS_MQTT_SOURCE,
+              sensitivity: "secret",
+              occurred_at: "2026-01-01T00:00:03.000Z",
+              metrics: { heart_rate: 90 },
+            });
+            assertEqual(fourth.status, 200);
+            const fifth = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: HARNESS_MQTT_SOURCE,
+              sensitivity: "secret",
+              occurred_at: "2026-01-01T00:00:04.000Z",
+              metrics: { heart_rate: 100 },
+            });
+            assertEqual(fifth.status, 200);
+            await publishMqttJson(broker.url, HARNESS_MQTT_TOPIC, { value: 1 }, auth);
             await delay(1_200);
             const policy = healthAggregatePolicy();
             const policyFile = writePolicyFile(ws.root, policy);
@@ -804,6 +784,11 @@ describe("Scenario F — MQTT ingest bridge", () => {
               metrics: { steps: 100, heart_rate: 999 },
             });
             assertEqual(batch.status, 429, "batch existing-key hits must trip 429");
+            assertEqual(
+              typeof batch.retryAfter === "string" && /^[1-9][0-9]*$/.test(batch.retryAfter),
+              true,
+              "429 must carry Retry-After seconds",
+            );
 
             // Second token of the same source: clean write still 429 (per-token mutant would allow).
             const shared = await ingestEvent(server.baseUrl, sourceA2.token, {
@@ -879,5 +864,260 @@ describe("Scenario F — MQTT ingest bridge", () => {
       });
     },
   );
+
+  scenarioTest("F12: MQTT does not bypass a (domain,source) 429 block", async () => {
+    await withMqttBroker(async (broker) => {
+      await withWorkspace(async (ws) => {
+        const config = healthMqttConfig(broker.url);
+        const mqttFile = writeMqttConfigFile(ws.root, config);
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+            mqttConfigFile: mqttFile,
+          },
+          async (server) => {
+            const auth = {
+              username: config.broker.username,
+              password: config.broker.password,
+            };
+            await broker.waitForSubscriber();
+            const ingestTok = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: HARNESS_MQTT_SOURCE,
+            });
+            const seed = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: HARNESS_MQTT_SOURCE,
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { heart_rate: 70 },
+            });
+            assertEqual(seed.status, 200, "seed mqtt source");
+            let n = 0;
+            while (n < INGEST_CONFLICT_LIMIT) {
+              const conflict = await ingestEvent(server.baseUrl, ingestTok.token, {
+                domain: "health",
+                source: HARNESS_MQTT_SOURCE,
+                sensitivity: "secret",
+                occurred_at: "2026-03-01T00:00:00.000Z",
+                metrics: { heart_rate: 80 + n },
+              });
+              assertEqual(conflict.status, 409, "conflict inside budget");
+              n = n + 1;
+            }
+            const trip = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: HARNESS_MQTT_SOURCE,
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { heart_rate: 99 },
+            });
+            assertEqual(trip.status, 429, "eleventh conflict must trip 429");
+            const blocked = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: HARNESS_MQTT_SOURCE,
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:09.000Z",
+              metrics: { heart_rate: 1 },
+            });
+            assertEqual(blocked.status, 429, "source must be blocked");
+            await publishMqttWitnessSeries(broker.url, auth);
+            await delay(1_200);
+            const policy = healthAggregatePolicy();
+            const policyFile = writePolicyFile(ws.root, policy);
+            const minted = await mintMcpToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              policyFile,
+            });
+            const session = {
+              ws,
+              server,
+              tokens: [minted.token],
+              rawMcpBodies: [] as string[],
+              stop: async () => undefined,
+              canaryCheck: () => undefined,
+            };
+            await withMcpSession(session, minted.token, async (mcp) => {
+              const healthCall = await callToolCaptured(mcp, HEALTH_TOOL, {
+                metric: "heart_rate",
+              });
+              expectOpaqueDenial(healthCall);
+            });
+          },
+        );
+      });
+    });
+  });
+
+  scenarioTest(
+    "F13: unknown MQTT state is rejected without storing the raw string",
+    async () => {
+      await withMqttBroker(async (broker) => {
+        await withWorkspace(async (ws) => {
+          const config = healthMqttConfig(broker.url);
+          config.subscriptions[0] = {
+            kind: "state",
+            id: "door",
+            topic: "tonacle/home/front_door",
+            domain: "home",
+            state: "front_door",
+            values: ["open", "closed"],
+            sensitivity: "internal",
+            source: "esp32-door",
+          };
+          const mqttFile = writeMqttConfigFile(ws.root, config);
+          await withTempServer(
+            {
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              readyFile: ws.readyFile,
+              mqttConfigFile: mqttFile,
+            },
+            async () => {
+              const auth = {
+                username: config.broker.username,
+                password: config.broker.password,
+              };
+              await broker.waitForSubscriber();
+              await publishMqttJson(
+                broker.url,
+                "tonacle/home/front_door",
+                { value: "ajar_canary_zz" },
+                auth,
+              );
+              await delay(800);
+              const after = await expectAuditChainValid({
+                dataDir: ws.dataDir,
+                masterKeyFile: ws.masterKeyFile,
+              });
+              const tokenIds = after.entries.map((e) => e.token_id);
+              assertIncludes(tokenIds, mqttRejectAuditId("unknown_state", "door"));
+              assertExcludes(tokenIds.join("\n"), "ajar_canary_zz");
+            },
+          );
+        });
+      });
+    },
+  );
+
+  scenarioTest(
+    "F14: state counts under min_bucket_size stay unpublished",
+    async () => {
+      await withMqttBroker(async (broker) => {
+        await withWorkspace(async (ws) => {
+          const config = healthMqttConfig(broker.url);
+          config.subscriptions[0] = {
+            kind: "state",
+            id: "door",
+            topic: "tonacle/home/front_door",
+            domain: "home",
+            state: "front_door",
+            values: ["open", "closed"],
+            sensitivity: "internal",
+            source: "esp32-door",
+          };
+          const mqttFile = writeMqttConfigFile(ws.root, config);
+          await withTempServer(
+            {
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              readyFile: ws.readyFile,
+              mqttConfigFile: mqttFile,
+            },
+            async (server) => {
+              const auth = {
+                username: config.broker.username,
+                password: config.broker.password,
+              };
+              await broker.waitForSubscriber();
+              await publishMqttJson(
+                broker.url,
+                "tonacle/home/front_door",
+                { value: "open" },
+                auth,
+              );
+              await delay(20);
+              await publishMqttJson(
+                broker.url,
+                "tonacle/home/front_door",
+                { value: "closed" },
+                auth,
+              );
+              await delay(20);
+              await publishMqttJson(
+                broker.url,
+                "tonacle/home/front_door",
+                { value: "open" },
+                auth,
+              );
+              await delay(800);
+              const policy = healthAggregatePolicy({
+                domains: ["home"],
+                kinds: ["state"],
+                max_sensitivity: "internal",
+                granularity: "week",
+                allowed_metrics: ["front_door"],
+              });
+              const policyFile = writePolicyFile(ws.root, policy);
+              const minted = await mintMcpToken({
+                dataDir: ws.dataDir,
+                masterKeyFile: ws.masterKeyFile,
+                policyFile,
+              });
+              const session = {
+                ws,
+                server,
+                tokens: [minted.token],
+                rawMcpBodies: [] as string[],
+                stop: async () => undefined,
+                canaryCheck: () => undefined,
+              };
+              await withMcpSession(session, minted.token, async (mcp) => {
+                const homeCall = await callToolCaptured(mcp, HOME_TOOL, {
+                  metric: "front_door",
+                });
+                expectOpaqueDenial(homeCall);
+              });
+            },
+          );
+        });
+      });
+    },
+  );
+
+  scenarioTest("F15: tonacle never publishes to the MQTT broker", async () => {
+    await withMqttBroker(async (broker) => {
+      await withWorkspace(async (ws) => {
+        const config = healthMqttConfig(broker.url);
+        const mqttFile = writeMqttConfigFile(ws.root, config);
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+            mqttConfigFile: mqttFile,
+          },
+          async () => {
+            const auth = {
+              username: config.broker.username,
+              password: config.broker.password,
+            };
+            await broker.waitForSubscriber();
+            await publishMqttJson(broker.url, HARNESS_MQTT_TOPIC, { value: 66 }, auth);
+            await delay(500);
+            const overlap = broker
+              .publisherIds()
+              .filter((id) => broker.subscriberIds().includes(id));
+            assertEqual(overlap.length, 0, "tonacle must never publish");
+          },
+        );
+      });
+    });
+  });
 });
 

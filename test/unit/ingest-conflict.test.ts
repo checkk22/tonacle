@@ -180,7 +180,7 @@ describe("/ingest CONFLICT 409 + rate limit", () => {
           metrics: { heart_rate: 999 },
         }),
       ),
-    ).toEqual({ ok: false, status: 429 });
+    ).toEqual(expect.objectContaining({ ok: false, status: 429 }));
 
     // Second token, same source: even a clean new key is blocked.
     expect(
@@ -194,7 +194,7 @@ describe("/ingest CONFLICT 409 + rate limit", () => {
           metrics: { heart_rate: 1 },
         }),
       ),
-    ).toEqual({ ok: false, status: 429 });
+    ).toEqual(expect.objectContaining({ ok: false, status: 429 }));
   });
 
   it("counts every existing-key touch in a rejected batch (15 duplicates + conflict → 429)", async () => {
@@ -233,7 +233,7 @@ describe("/ingest CONFLICT 409 + rate limit", () => {
       }),
     );
     // 16 hits > limit 10 → 429 on this single rejected POST.
-    expect(rejected).toEqual({ ok: false, status: 429 });
+    expect(rejected).toEqual(expect.objectContaining({ ok: false, status: 429 }));
 
     const chain = vault.audit.verify();
     expect(chain.ok).toBe(true);
@@ -258,7 +258,7 @@ describe("/ingest CONFLICT 409 + rate limit", () => {
           metrics: { heart_rate: 55 },
         }),
       ),
-    ).toEqual({ ok: false, status: 429 });
+    ).toEqual(expect.objectContaining({ ok: false, status: 429 }));
   });
 
   it("does not count legitimate duplicate-only replays", async () => {

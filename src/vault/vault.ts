@@ -7,12 +7,17 @@ import {
   isoWeekUtc,
   MAX_WEEK_BUCKETS,
   publishedPointCount,
+  type StateCountPayload,
 } from "../contracts/aggregate.js";
 import type { AuditDecision } from "../contracts/audit.js";
 import { RESERVED_APPLE_HEALTH_SOURCE, isReservedAppleHealthSource } from "../contracts/apple-health-source.js";
 import { CLOSED_DOMAINS, DATA_FILES } from "../contracts/domain.js";
 import { CONTROL_DB_FILE } from "../contracts/keys.js";
-import { AggregatePayloadSchema, policyVisibleBounds } from "../contracts/policy.js";
+import {
+  AggregatePayloadSchema,
+  policyVisibleBounds,
+  StateCountPayloadSchema,
+} from "../contracts/policy.js";
 import type {
   AggregatePort,
   IngestPort,
@@ -57,9 +62,11 @@ import {
   ingestConflictRateLimitedAuditId,
 } from "../contracts/ingest.js";
 import {
+  MqttBlockedError,
   MqttConflictError,
   mqttAllowAuditId,
-  type MqttSubscription,
+  type MqttMetricSubscription,
+  type MqttStateSubscription,
 } from "../contracts/mqtt.js";
 import {
   APPLE_HEALTH_AUDIT_TOKEN_ID,
@@ -75,6 +82,8 @@ import {
 } from "./csv-import.js";
 import {
   isIngestConflictRateLimited,
+  noteConflictBlockStderr,
+  noteFirst429Audit,
   noteIngestConflictHits,
 } from "./ingest-conflict-limit.js";
 import { keyProvider } from "./keys.js";
@@ -121,7 +130,7 @@ export type IngestHttpResult =
   | { ok: true }
   | { ok: false; status: 403 }
   | { ok: false; status: 409; index: number; metric: string }
-  | { ok: false; status: 429 };
+  | { ok: false; status: 429; retryAfterSec: number };
 
 export type Vault = ReturnType<typeof openVault>;
 
@@ -209,6 +218,113 @@ function weekSeries(
     if (published.success) series.push(published.data);
   }
   return series.length > 0 ? series.slice(-MAX_WEEK_BUCKETS) : null;
+}
+
+type StateWeekFreezePort = {
+  getFrozenStateWeek(key: {
+    state: string;
+    week: string;
+    max_sensitivity: string;
+    min_bucket_size: number;
+    not_before: string;
+  }): { counts_json: string } | undefined;
+  freezeStateWeek(row: {
+    state: string;
+    week: string;
+    max_sensitivity: string;
+    min_bucket_size: number;
+    not_before: string;
+    counts_json: string;
+    frozen_at: string;
+  }): { counts_json: string };
+};
+
+function parseFrozenCounts(raw: string): Record<string, number> | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+      return undefined;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+function countsToPayloads(
+  counts: Record<string, number>,
+  bucket: string,
+): StateCountPayload[] {
+  const rows: StateCountPayload[] = [];
+  for (const value of Object.keys(counts).sort()) {
+    const count = counts[value];
+    if (count === undefined) continue;
+    const parsed = StateCountPayloadSchema.safeParse({ value, count, bucket });
+    if (parsed.success) rows.push(parsed.data);
+  }
+  return rows;
+}
+
+/**
+ * Closed ISO weeks of state samples: only counts per declared value.
+ * A week whose total is under the stride is omitted (never a partial histogram).
+ */
+function stateWeekSeries(
+  points: readonly { value: string; ts: string }[],
+  floor: number,
+  now: Date,
+  policyKey: {
+    state: string;
+    max_sensitivity: string;
+    min_bucket_size: number;
+    not_before: string;
+  },
+  freeze: StateWeekFreezePort,
+): StateCountPayload[] | null {
+  const current = isoWeekUtc(now);
+  const weeks = new Map<string, string[]>();
+  for (const { value, ts } of points) {
+    const instant = normalizeInstant(ts);
+    if (instant === undefined) continue;
+    const week = isoWeekUtc(new Date(instant));
+    if (week >= current) continue;
+    const values = weeks.get(week);
+    if (values) values.push(value);
+    else weeks.set(week, [value]);
+  }
+  const series: StateCountPayload[] = [];
+  const frozenAt = now.toISOString();
+  for (const bucket of [...weeks.keys()].sort()) {
+    const key = { ...policyKey, week: bucket };
+    const frozen = freeze.getFrozenStateWeek(key);
+    if (frozen) {
+      const counts = parseFrozenCounts(frozen.counts_json);
+      if (counts) series.push(...countsToPayloads(counts, bucket));
+      continue;
+    }
+    const values = weeks.get(bucket) ?? [];
+    if (!(publishedPointCount(values.length, floor) > 0)) continue;
+    const counts: Record<string, number> = {};
+    for (const value of values) {
+      counts[value] = (counts[value] ?? 0) + 1;
+    }
+    const stored = freeze.freezeStateWeek({
+      ...key,
+      counts_json: JSON.stringify(counts),
+      frozen_at: frozenAt,
+    });
+    const frozenCounts = parseFrozenCounts(stored.counts_json);
+    if (frozenCounts) series.push(...countsToPayloads(frozenCounts, bucket));
+  }
+  return series.length > 0 ? series : null;
 }
 
 function vaultHasDomainOrAuditFiles(dataDir: string): boolean {
@@ -449,6 +565,7 @@ export function openVault(
         token.domain !== domain ||
         token.source !== source ||
         rec.source !== source ||
+        rec.kind !== "metric" ||
         !token.allowed_kinds.includes(rec.kind) ||
         (rec.fields.tags ?? []).some((t) => !token.allowed_tags.includes(t))
       ) {
@@ -463,7 +580,7 @@ export function openVault(
           (index) =>
             new IngestConflictError(
               index,
-              typeof rec.fields.metric === "string" ? rec.fields.metric : "",
+              rec.kind === "metric" ? rec.fields.metric : "",
             ),
           (counts) => {
             // Align with MQTT: skip-only imports must not write allow.
@@ -491,6 +608,43 @@ export function openVault(
       if (!isBoundToRequest(verified, requestId)) return null;
       if (verified.token.kind !== "mcp") return null;
       const { policy } = verified.token;
+      const metrics: readonly string[] = policy.allowed_metrics;
+      if (!metrics.includes(metric)) return null;
+      const cap = SENSITIVITY_RANK[policy.max_sensitivity];
+      const allowed = SENSITIVITY_LEVELS.filter((s) => SENSITIVITY_RANK[s] <= cap);
+      const floor = Math.max(DEFAULT_MIN_BUCKET_SIZE, policy.min_bucket_size, min_bucket_size);
+      const now = new Date();
+      const { notBefore, notAfter } = policyVisibleBounds(policy, now);
+      const isState = store.hasStateSeries(db, metric);
+      const isMetric = store.hasMetricSeries(db, metric);
+      if (isState && isMetric) return null;
+      if (isState) {
+        const decision = policyEvaluator.evaluate({
+          policy,
+          domain: db.domain,
+          kind: "state",
+          fieldPaths: ["value"],
+          now,
+        });
+        if (!decision.allow) return null;
+        if (policy.granularity !== "week") return null;
+        return stateWeekSeries(
+          store.listStatePoints(db, metric, allowed, notBefore, notAfter),
+          floor,
+          now,
+          {
+            state: metric,
+            max_sensitivity: policy.max_sensitivity,
+            min_bucket_size: policy.min_bucket_size,
+            // Freeze key stays on the absolute mint floor (not the sliding lower).
+            not_before: policy.not_before,
+          },
+          {
+            getFrozenStateWeek: (key) => store.getFrozenStateWeek(db, key),
+            freezeStateWeek: (row) => store.freezeStateWeek(db, row),
+          },
+        );
+      }
       const decision = policyEvaluator.evaluate({
         policy,
         domain: db.domain,
@@ -499,13 +653,6 @@ export function openVault(
         now: new Date(),
       });
       if (!decision.allow) return null;
-      const metrics: readonly string[] = policy.allowed_metrics;
-      if (!metrics.includes(metric)) return null;
-      const cap = SENSITIVITY_RANK[policy.max_sensitivity];
-      const allowed = SENSITIVITY_LEVELS.filter((s) => SENSITIVITY_RANK[s] <= cap);
-      const floor = Math.max(DEFAULT_MIN_BUCKET_SIZE, policy.min_bucket_size, min_bucket_size);
-      const now = new Date();
-      const { notBefore, notAfter } = policyVisibleBounds(policy, now);
       if (policy.granularity === "week") {
         const series = weekSeries(
           store.listMetricPoints(db, metric, allowed, notBefore, notAfter),
@@ -595,7 +742,15 @@ export function openVault(
 
     // Bound before body parse: rate limit is per (domain, source), shared by tokens.
     if (isIngestConflictRateLimited(token.domain, token.source)) {
-      return { ok: false, status: 429 };
+      const noted = noteFirst429Audit(token.domain, token.source);
+      if (noted.audit) {
+        await record(
+          "deny",
+          ingestConflictRateLimitedAuditId(token.domain, token.source, noted.count),
+        );
+        noteConflictBlockStderr(token.domain, token.source, noted.windowEndIso);
+      }
+      return { ok: false, status: 429, retryAfterSec: noted.retryAfterSec };
     }
 
     let json: unknown;
@@ -652,6 +807,7 @@ export function openVault(
       records.some(
         (rec) =>
           rec.source !== boundSource ||
+          rec.kind !== "metric" ||
           !token.allowed_kinds.includes(rec.kind) ||
           (rec.fields.tags ?? []).some((t) => !token.allowed_tags.includes(t)),
       )
@@ -664,11 +820,9 @@ export function openVault(
         db,
         records.map((rec) => ({ ...rec, sensitivity: sensitivity.value })),
         (index) => {
-          const metric = records[index]?.fields.metric;
-          return new IngestConflictError(
-            index,
-            typeof metric === "string" ? metric : "",
-          );
+          const rec = records[index];
+          const metric = rec?.kind === "metric" ? rec.fields.metric : "";
+          return new IngestConflictError(index, metric);
         },
         (counts) => {
           // Pure duplicate replay must not grow audit.db (MQTT-aligned).
@@ -688,22 +842,24 @@ export function openVault(
         for (let i = 0; i <= err.index; i++) {
           const rec = records[i];
           if (!rec) continue;
+          if (rec.kind !== "metric") continue;
           const metric = rec.fields.metric;
-          if (typeof metric !== "string") continue;
           if (store.hasImportKey(db, boundSource, metric, rec.occurred_at)) {
             hits += 1;
           }
         }
         const noted = noteIngestConflictHits(boundDomain, boundSource, hits);
         await record("deny", ingestConflictAuditId(token_id));
-        if (noted.auditRateLimit) {
-          await record(
-            "deny",
-            ingestConflictRateLimitedAuditId(boundDomain, boundSource, noted.count),
-          );
-        }
         if (noted.limited) {
-          return { ok: false, status: 429 };
+          const first = noteFirst429Audit(boundDomain, boundSource);
+          if (noted.auditRateLimit || first.audit) {
+            await record(
+              "deny",
+              ingestConflictRateLimitedAuditId(boundDomain, boundSource, noted.count),
+            );
+            noteConflictBlockStderr(boundDomain, boundSource, first.windowEndIso);
+          }
+          return { ok: false, status: 429, retryAfterSec: first.retryAfterSec };
         }
         return {
           ok: false,
@@ -721,10 +877,22 @@ export function openVault(
    * (rollback if audit fails), matching import-csv /ingest durability.
    */
   async function ingestMqttPoint(
-    sub: MqttSubscription,
+    sub: MqttMetricSubscription,
     occurred_at: string,
     value: number,
   ): Promise<"imported" | "skipped"> {
+    if (isIngestConflictRateLimited(sub.domain, sub.source)) {
+      const noted = noteFirst429Audit(sub.domain, sub.source);
+      if (noted.audit) {
+        audit.appendNow({
+          decision: "deny",
+          token_id: ingestConflictRateLimitedAuditId(sub.domain, sub.source, noted.count),
+          ts: new Date().toISOString(),
+        });
+        noteConflictBlockStderr(sub.domain, sub.source, noted.windowEndIso);
+      }
+      throw new MqttBlockedError();
+    }
     const sensitivity = applySensitivityFloor(sub.domain, "metric", sub.sensitivity);
     const rec = DomainRecordSchema.parse({
       kind: "metric",
@@ -738,21 +906,115 @@ export function openVault(
         ts: occurred_at,
       },
     });
-    const counts = store.importRecords(
-      store.handle(sub.domain),
-      [rec],
-      () => new MqttConflictError(),
-      (importCounts) => {
-        if (importCounts.imported !== 1) return;
+    try {
+      const counts = store.importRecords(
+        store.handle(sub.domain),
+        [rec],
+        () => new MqttConflictError(),
+        (importCounts) => {
+          if (importCounts.imported !== 1) return;
+          audit.appendNow({
+            decision: "allow",
+            token_id: mqttAllowAuditId(sub.id),
+            ts: new Date().toISOString(),
+          });
+        },
+      );
+      if (counts.skipped === 1) return "skipped";
+      return "imported";
+    } catch (err) {
+      if (err instanceof MqttConflictError) {
+        const noted = noteIngestConflictHits(sub.domain, sub.source, 1);
+        if (noted.limited) {
+          const first = noteFirst429Audit(sub.domain, sub.source);
+          if (noted.auditRateLimit || first.audit) {
+            audit.appendNow({
+              decision: "deny",
+              token_id: ingestConflictRateLimitedAuditId(
+                sub.domain,
+                sub.source,
+                noted.count,
+              ),
+              ts: new Date().toISOString(),
+            });
+            noteConflictBlockStderr(sub.domain, sub.source, first.windowEndIso);
+          }
+        }
+      }
+      throw err;
+    }
+  }
+
+  async function ingestMqttState(
+    sub: MqttStateSubscription,
+    occurred_at: string,
+    value: string,
+  ): Promise<"imported" | "skipped"> {
+    if (!sub.values.includes(value)) {
+      throw new Error("unknown state value");
+    }
+    if (isIngestConflictRateLimited(sub.domain, sub.source)) {
+      const noted = noteFirst429Audit(sub.domain, sub.source);
+      if (noted.audit) {
         audit.appendNow({
-          decision: "allow",
-          token_id: mqttAllowAuditId(sub.id),
+          decision: "deny",
+          token_id: ingestConflictRateLimitedAuditId(sub.domain, sub.source, noted.count),
           ts: new Date().toISOString(),
         });
+        noteConflictBlockStderr(sub.domain, sub.source, noted.windowEndIso);
+      }
+      throw new MqttBlockedError();
+    }
+    const sensitivity = applySensitivityFloor(sub.domain, "state", sub.sensitivity);
+    const rec = DomainRecordSchema.parse({
+      kind: "state",
+      id: randomUUID(),
+      sensitivity: sensitivity.value,
+      source: sub.source,
+      occurred_at,
+      fields: {
+        state: sub.state,
+        value,
+        ts: occurred_at,
       },
-    );
-    if (counts.skipped === 1) return "skipped";
-    return "imported";
+    });
+    try {
+      const counts = store.importRecords(
+        store.handle(sub.domain),
+        [rec],
+        () => new MqttConflictError(),
+        (importCounts) => {
+          if (importCounts.imported !== 1) return;
+          audit.appendNow({
+            decision: "allow",
+            token_id: mqttAllowAuditId(sub.id),
+            ts: new Date().toISOString(),
+          });
+        },
+      );
+      if (counts.skipped === 1) return "skipped";
+      return "imported";
+    } catch (err) {
+      if (err instanceof MqttConflictError) {
+        const noted = noteIngestConflictHits(sub.domain, sub.source, 1);
+        if (noted.limited) {
+          const first = noteFirst429Audit(sub.domain, sub.source);
+          if (noted.auditRateLimit || first.audit) {
+            audit.appendNow({
+              decision: "deny",
+              token_id: ingestConflictRateLimitedAuditId(
+                sub.domain,
+                sub.source,
+                noted.count,
+              ),
+              ts: new Date().toISOString(),
+            });
+            noteConflictBlockStderr(sub.domain, sub.source, first.windowEndIso);
+          }
+        }
+      }
+      throw err;
+    }
   }
 
   /** Local admin import. The audit row is durable before the batch commits. */
@@ -844,7 +1106,7 @@ export function openVault(
             created_at,
             tombstoned_at: null,
           },
-          point: { metric, value, ts: occurred_at },
+          point: { series: "metric" as const, metric, value, ts: occurred_at },
           ...(derivedDaily !== undefined ? { derivedDaily } : {}),
         };
       };
@@ -911,6 +1173,7 @@ export function openVault(
     aggregate,
     ingestEvent,
     ingestMqttPoint,
+    ingestMqttState,
     importCsv,
     importAppleHealth,
     resetAudit,

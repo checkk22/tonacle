@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { RESERVED_APPLE_HEALTH_SOURCE } from "./apple-health-source.js";
+import { CLOSED_DOMAINS } from "./domain.js";
 import { METRIC_NAME_RE } from "./metric-name.js";
 import { SensitivitySchema } from "./sensitivity.js";
-import { normalizeInstant } from "./time.js";
 
 export const MAX_MQTT_PAYLOAD_BYTES = 4 * 1024;
+export const MAX_MQTT_STATE_VALUES = 64;
 
 /** Closed reject reasons recorded in audit `token_id` (no payload values, no raw topic). */
 export const MQTT_REJECT_REASONS = [
@@ -12,7 +13,9 @@ export const MQTT_REJECT_REASONS = [
   "payload_too_large",
   "invalid_json",
   "invalid_payload",
+  "unknown_state",
   "conflict",
+  "conflict_blocked",
   "store_failed",
 ] as const;
 export type MqttRejectReason = (typeof MQTT_REJECT_REASONS)[number];
@@ -24,6 +27,10 @@ export const MQTT_RATE_LIMITED_AUDIT_PREFIX = "mqtt:rate_limited:" as const;
 
 /** Subscription id grammar — stable audit reference, never a topic string. */
 export const MQTT_SUBSCRIPTION_ID_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+/** Simple JSON path: dotted identifiers, no expressions. */
+export const MQTT_JSON_FIELD_PATH_RE =
+  /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
 export function mqttRejectAuditId(reason: MqttRejectReason, subId: string): string {
   return `${MQTT_REJECT_AUDIT_PREFIX}${reason}:sub:${subId}`;
@@ -65,27 +72,70 @@ const SubscriptionIdSchema = z
 
 const RateBoundSchema = z.number().int().min(1).max(10_000);
 
-/** T2: health only. */
-export const MqttSubscriptionSchema = z
+const FieldPathSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(MQTT_JSON_FIELD_PATH_RE, {
+    message: "field must be a simple dotted JSON path",
+  });
+
+const SourceSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine((s) => s !== RESERVED_APPLE_HEALTH_SOURCE, {
+    message: `source "${RESERVED_APPLE_HEALTH_SOURCE}" is reserved`,
+  });
+
+const SubscriptionBase = {
+  id: SubscriptionIdSchema,
+  topic: ExactTopicSchema,
+  domain: z.enum(CLOSED_DOMAINS),
+  sensitivity: SensitivitySchema,
+  source: SourceSchema,
+  field: FieldPathSchema.optional(),
+  max_rejects_per_window: RateBoundSchema.optional(),
+  max_accepts_per_window: RateBoundSchema.optional(),
+  window_ms: z.number().int().min(1_000).max(3_600_000).optional(),
+};
+
+export const MqttMetricSubscriptionSchema = z
   .object({
-    id: SubscriptionIdSchema,
-    topic: ExactTopicSchema,
-    domain: z.literal("health"),
+    ...SubscriptionBase,
+    kind: z.literal("metric"),
     metric: MetricNameSchema,
-    sensitivity: SensitivitySchema,
-    source: z
-      .string()
-      .min(1)
-      .max(128)
-      .refine((s) => s !== RESERVED_APPLE_HEALTH_SOURCE, {
-        message: `source "${RESERVED_APPLE_HEALTH_SOURCE}" is reserved`,
-      }),
-    max_rejects_per_window: RateBoundSchema.optional(),
-    max_accepts_per_window: RateBoundSchema.optional(),
-    window_ms: z.number().int().min(1_000).max(3_600_000).optional(),
   })
   .strict();
 
+export const MqttStateSubscriptionSchema = z
+  .object({
+    ...SubscriptionBase,
+    kind: z.literal("state"),
+    state: MetricNameSchema,
+    values: z
+      .array(MetricNameSchema)
+      .min(1)
+      .max(MAX_MQTT_STATE_VALUES),
+  })
+  .strict()
+  .superRefine((sub, ctx) => {
+    if (new Set(sub.values).size !== sub.values.length) {
+      ctx.addIssue({
+        code: "custom",
+        message: "state values must be unique",
+        path: ["values"],
+      });
+    }
+  });
+
+export const MqttSubscriptionSchema = z.discriminatedUnion("kind", [
+  MqttMetricSubscriptionSchema,
+  MqttStateSubscriptionSchema,
+]);
+
+export type MqttMetricSubscription = z.infer<typeof MqttMetricSubscriptionSchema>;
+export type MqttStateSubscription = z.infer<typeof MqttStateSubscriptionSchema>;
 export type MqttSubscription = z.infer<typeof MqttSubscriptionSchema>;
 
 const BrokerUrlSchema = z
@@ -120,6 +170,10 @@ export const MqttBrokerSchema = z
 
 export type MqttBroker = z.infer<typeof MqttBrokerSchema>;
 
+function seriesName(sub: MqttSubscription): string {
+  return sub.kind === "metric" ? sub.metric : sub.state;
+}
+
 export const MqttConfigSchema = z
   .object({
     broker: MqttBrokerSchema,
@@ -129,6 +183,7 @@ export const MqttConfigSchema = z
   .superRefine((cfg, ctx) => {
     const topics = new Set<string>();
     const ids = new Set<string>();
+    const series = new Set<string>();
     for (const [i, sub] of cfg.subscriptions.entries()) {
       if (topics.has(sub.topic)) {
         ctx.addIssue({
@@ -146,6 +201,15 @@ export const MqttConfigSchema = z
         });
       }
       ids.add(sub.id);
+      const key = `${sub.domain}\0${seriesName(sub)}`;
+      if (series.has(key)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `duplicate series name in domain ${sub.domain}`,
+          path: ["subscriptions", i, sub.kind === "metric" ? "metric" : "state"],
+        });
+      }
+      series.add(key);
     }
     const tlsOk = assertBrokerTlsPolicy(cfg.broker.url);
     if (!tlsOk.ok) {
@@ -190,32 +254,88 @@ export function isLoopbackHost(host: string): boolean {
   return h === "127.0.0.1" || h === "::1" || h === "localhost";
 }
 
-const OccurredAtSchema = z.string().transform((value, ctx) => {
-  const utc = normalizeInstant(value);
-  if (utc === undefined) {
-    ctx.addIssue({
-      code: "custom",
-      message: "occurred_at must be ISO-8601 with timezone",
-    });
-    return z.NEVER;
-  }
-  return utc;
-});
-
-/** Wire payload for one MQTT metric message — no extras. */
-export const MqttMessagePayloadSchema = z
+/** Default metric payload when `field` is omitted — no extras, no client timestamp. */
+export const MqttMetricPayloadSchema = z
   .object({
-    occurred_at: OccurredAtSchema,
     value: z.number().finite(),
   })
   .strict();
 
-export type MqttMessagePayload = z.infer<typeof MqttMessagePayloadSchema>;
+/** Default state payload when `field` is omitted — closed name, never free text. */
+export const MqttStatePayloadSchema = z
+  .object({
+    value: z.string().regex(METRIC_NAME_RE, { message: "invalid state value" }),
+  })
+  .strict();
+
+export type MqttParsedValue =
+  | { readonly kind: "metric"; readonly value: number }
+  | { readonly kind: "state"; readonly value: string }
+  | { readonly kind: "unknown_state" }
+  | { readonly kind: "invalid" };
+
+function readJsonPath(root: unknown, path: string): unknown {
+  let cur: unknown = root;
+  for (const part of path.split(".")) {
+    if (typeof cur !== "object" || cur === null || Array.isArray(cur)) {
+      return undefined;
+    }
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+}
+
+/**
+ * Parse one MQTT JSON payload for a declared subscription.
+ * Unknown state strings are never returned — only the `unknown_state` tag.
+ */
+export function parseMqttSubscriptionPayload(
+  sub: MqttSubscription,
+  json: unknown,
+): MqttParsedValue {
+  if (sub.field === undefined) {
+    if (sub.kind === "metric") {
+      const parsed = MqttMetricPayloadSchema.safeParse(json);
+      return parsed.success
+        ? { kind: "metric", value: parsed.data.value }
+        : { kind: "invalid" };
+    }
+    const parsed = MqttStatePayloadSchema.safeParse(json);
+    if (!parsed.success) return { kind: "invalid" };
+    if (!sub.values.includes(parsed.data.value)) return { kind: "unknown_state" };
+    return { kind: "state", value: parsed.data.value };
+  }
+  const extracted = readJsonPath(json, sub.field);
+  if (sub.kind === "metric") {
+    if (typeof extracted !== "number" || !Number.isFinite(extracted)) {
+      return { kind: "invalid" };
+    }
+    return { kind: "metric", value: extracted };
+  }
+  if (typeof extracted !== "string" || !METRIC_NAME_RE.test(extracted)) {
+    return { kind: "invalid" };
+  }
+  if (!sub.values.includes(extracted)) return { kind: "unknown_state" };
+  return { kind: "state", value: extracted };
+}
+
+/** Reception instant stored as `occurred_at` (canonical UTC, millisecond). */
+export function mqttReceptionOccurredAt(now = new Date()): string {
+  return now.toISOString();
+}
 
 /** Raised when MQTT import_keys sees a conflicting value/sensitivity. */
 export class MqttConflictError extends Error {
   readonly code = "conflict" as const;
   constructor() {
     super("mqtt import conflict");
+  }
+}
+
+/** Raised when `(domain, source)` is in the conflict-budget block. */
+export class MqttBlockedError extends Error {
+  readonly code = "conflict_blocked" as const;
+  constructor() {
+    super("mqtt conflict blocked");
   }
 }

@@ -85,6 +85,43 @@ function noteFixtureConflictHits(
   return { limited, auditRateLimit, count };
 }
 
+export function fixtureSourceBlocked(
+  vp: VaultPaths,
+  domain: string,
+  source: string,
+  now = Date.now(),
+): boolean {
+  if (vp.mutations.skipIngestConflictRateLimit === true) return false;
+  return fixtureConflictRateLimited(`${domain}\0${source}`, now);
+}
+
+export function noteFixtureMqttConflict(
+  vp: VaultPaths,
+  domain: string,
+  source: string,
+  now = Date.now(),
+): void {
+  if (vp.mutations.skipIngestConflictRateLimit) return;
+  noteFixtureConflictHits(`${domain}\0${source}`, 1, now);
+}
+
+export function fixtureRetryAfterSec(
+  _vp: VaultPaths,
+  domain: string,
+  source: string,
+  now = Date.now(),
+): number {
+  const key = `${domain}\0${source}`;
+  const b = fixtureConflictBucket(key);
+  pruneFixtureConflicts(b, now);
+  if (b.times.length <= INGEST_CONFLICT_LIMIT) return 1;
+  const sorted = [...b.times].sort((a, c) => a - c);
+  const idx = sorted.length - INGEST_CONFLICT_LIMIT - 1;
+  const hit = sorted[idx];
+  if (hit === undefined) return 1;
+  return Math.max(1, Math.ceil((hit + INGEST_CONFLICT_WINDOW_MS - now) / 1000));
+}
+
 const SENSITIVITY_RANK: Record<string, number> = {
   public: 0,
   internal: 1,
@@ -291,7 +328,7 @@ export function ingest(
   vp: VaultPaths,
   tokenRaw: string,
   event: IngestEvent,
-): { status: number; body: Record<string, unknown> } {
+): { status: number; body: Record<string, unknown>; retryAfterSec?: number } {
   const tok = findToken(vp, tokenRaw);
   if (!tok || tok.kind !== "ingest" || tok.revoked) {
     appendAudit(vp, "deny", tok?.token_id ?? "unknown");
@@ -305,7 +342,11 @@ export function ingest(
     !vp.mutations.skipIngestConflictRateLimit &&
     fixtureConflictRateLimited(limitKey, now)
   ) {
-    return { status: 429, body: { error: { code: "TOO_MANY_REQUESTS" } } };
+    return {
+      status: 429,
+      body: { error: { code: "TOO_MANY_REQUESTS" } },
+      retryAfterSec: fixtureRetryAfterSec(vp, boundDomain, boundSource, now),
+    };
   }
   if (!vp.mutations.skipDomainCheck && event.domain !== tok.domain) {
     appendAudit(vp, "deny", tok.token_id);
@@ -359,7 +400,11 @@ export function ingest(
             );
           }
           if (noted.limited) {
-            return { status: 429, body: { error: { code: "TOO_MANY_REQUESTS" } } };
+            return {
+              status: 429,
+              body: { error: { code: "TOO_MANY_REQUESTS" } },
+              retryAfterSec: fixtureRetryAfterSec(vp, boundDomain, boundSource, now),
+            };
           }
           return {
             status: 409,
@@ -422,6 +467,7 @@ export function aggregateHealth(
   vp: VaultPaths,
   tokenRaw: string,
   args: Record<string, unknown>,
+  domain: "health" | "finance" | "home" | "docs" = "health",
 ): { allow: true; payload: Record<string, unknown> | Record<string, number | string>[] } | { allow: false; token_id: string } {
   const tok = findToken(vp, tokenRaw);
   if (!tok || tok.kind !== "mcp" || tok.revoked) {
@@ -432,11 +478,11 @@ export function aggregateHealth(
     appendAudit(vp, "deny", tok.token_id);
     return { allow: false, token_id: tok.token_id };
   }
-  if (!tok.policy.domains.includes("health") || tok.policy.domains.length === 0) {
+  if (!tok.policy.domains.includes(domain) || tok.policy.domains.length === 0) {
     appendAudit(vp, "deny", tok.token_id);
     return { allow: false, token_id: tok.token_id };
   }
-  if (typeof args["domain"] === "string" && args["domain"] !== "health") {
+  if (typeof args["domain"] === "string" && args["domain"] !== domain) {
     appendAudit(vp, "deny", tok.token_id);
     return { allow: false, token_id: tok.token_id };
   }
@@ -469,8 +515,35 @@ export function aggregateHealth(
     return { allow: true, payload: { values: leaked } };
   }
 
-  const store = readDomain(vp, "health");
+  const store = readDomain(vp, domain);
   let events = store.events;
+  const stateValues = events
+    .map((e) => e.states?.[metric])
+    .filter((v): v is string => typeof v === "string");
+  if (stateValues.length > 0) {
+    if (tok.policy.granularity !== "week" && !vp.mutations.stateCountBelowMinBucket) {
+      appendAudit(vp, "deny", tok.token_id);
+      return { allow: false, token_id: tok.token_id };
+    }
+    const counts: Record<string, number> = {};
+    for (const v of stateValues) counts[v] = (counts[v] ?? 0) + 1;
+    if (
+      !vp.mutations.stateCountBelowMinBucket &&
+      stateValues.length < tok.policy.min_bucket_size
+    ) {
+      appendAudit(vp, "deny", tok.token_id);
+      return { allow: false, token_id: tok.token_id };
+    }
+    const payload = Object.keys(counts)
+      .sort()
+      .map((value) => ({
+        value,
+        count: counts[value] ?? 0,
+        bucket: "state",
+      }));
+    appendAudit(vp, "allow", tok.token_id);
+    return { allow: true, payload };
+  }
   const maxSens = tok.policy.max_sensitivity;
   if (maxSens) {
     const maxRank = SENSITIVITY_RANK[maxSens] ?? 0;
@@ -550,8 +623,11 @@ export function listToolsForToken(vp: VaultPaths, tokenRaw: string): string[] {
   const tok = findToken(vp, tokenRaw);
   if (!tok || tok.kind !== "mcp" || tok.revoked) return [];
   if (Date.parse(tok.policy.expires_at) < Date.now()) return [];
-  if (tok.policy.domains.includes("health")) return ["health_aggregate"];
-  return [];
+  const tools: string[] = [];
+  for (const d of tok.policy.domains) {
+    tools.push(`${d}_aggregate`);
+  }
+  return tools;
 }
 
 export { verifyAuditChain };

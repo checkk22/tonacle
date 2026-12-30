@@ -27,9 +27,12 @@ async function readBody(req: IncomingMessage): Promise<string | null> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function send(res: ServerResponse, { status, body }: GatewayReply): void {
+function send(res: ServerResponse, { status, body, retryAfterSec }: GatewayReply): void {
   if (status === 413) res.setHeader("connection", "close");
   if (status === 405) res.setHeader("allow", "POST");
+  if (retryAfterSec !== undefined) {
+    res.setHeader("Retry-After", String(retryAfterSec));
+  }
   if (body === undefined) {
     res.writeHead(status).end();
     return;
@@ -91,7 +94,11 @@ export async function startServer(vault: Vault, host: string, port: number) {
         };
       }
       if (result.status === 429) {
-        return { ...httpError(429, "TOO_MANY_REQUESTS"), audited: true };
+        return {
+          ...httpError(429, "TOO_MANY_REQUESTS"),
+          audited: true,
+          retryAfterSec: result.retryAfterSec,
+        };
       }
       return { ...httpError(403, "PERMISSION_DENIED"), audited: true };
     }

@@ -5,6 +5,7 @@ export type IngestResponse = {
   status: number;
   bodyText: string;
   json: unknown;
+  retryAfter: string | null;
 };
 
 export async function ingestEvent(
@@ -24,5 +25,10 @@ export async function ingestEvent(
   const bodyText = await res.text();
   const parsed = tryParseJson(bodyText);
   const json: unknown = parsed.ok ? parsed.value : null;
-  return { status: res.status, bodyText, json };
+  return {
+    status: res.status,
+    bodyText,
+    json,
+    retryAfter: res.headers.get("retry-after"),
+  };
 }

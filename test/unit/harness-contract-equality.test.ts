@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AGGREGATE_FIELDS as ProductAgg,
+  STATE_COUNT_FIELDS as ProductState,
   AGGREGATE_GRANULARITIES as ProductGran,
   MAX_ALLOWED_METRICS as ProductMaxMetrics,
   MAX_WEEK_BUCKETS as ProductMaxWeeks,
@@ -13,6 +14,7 @@ import {
 } from "../../src/contracts/index.js";
 import {
   AGGREGATE_FIELDS as HarnessAgg,
+  STATE_COUNT_FIELDS as HarnessState,
   AGGREGATE_GRANULARITIES as HarnessGran,
   APPLE_HEALTH_AUDIT_TOKEN_ID as HarnessAppleId,
   IMPORT_AUDIT_TOKEN_ID as HarnessImportId,
@@ -56,6 +58,10 @@ describe("product contracts ≡ harness frozen contract", () => {
 
   it("AGGREGATE_FIELDS", () => {
     expect([...ProductAgg]).toEqual([...HarnessAgg]);
+  });
+
+  it("STATE_COUNT_FIELDS", () => {
+    expect([...ProductState]).toEqual([...HarnessState]);
   });
 
   it("granularities, week cap, metric allowlist bound and import audit ids", () => {

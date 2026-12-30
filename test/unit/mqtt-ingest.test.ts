@@ -5,7 +5,7 @@ import Database from "better-sqlite3-multiple-ciphers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_GENESIS } from "../../src/contracts/audit.js";
 import { CONTROL_DB_FILE, SQLCIPHER } from "../../src/contracts/keys.js";
-import type { MqttSubscription } from "../../src/contracts/mqtt.js";
+import type { MqttMetricSubscription } from "../../src/contracts/mqtt.js";
 import {
   MqttConflictError,
   mqttAllowAuditId,
@@ -23,7 +23,8 @@ import { openVault, type Vault } from "../../src/vault/vault.js";
 
 const MASTER = Buffer.from("unit-test-master");
 const NOT_BEFORE = "1969-12-29T00:00:00.000Z";
-const sub: MqttSubscription = {
+const sub: MqttMetricSubscription = {
+  kind: "metric",
   id: "hr",
   topic: "tonacle/health/heart_rate",
   domain: "health",

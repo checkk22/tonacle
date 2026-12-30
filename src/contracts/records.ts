@@ -4,8 +4,8 @@ import { METRIC_NAME_RE } from "./metric-name.js";
 import { SensitivitySchema, type Sensitivity } from "./sensitivity.js";
 import { normalizeInstant } from "./time.js";
 
-/** T0/T1 deliver only `metric`; union is open for future kinds without breaking metric. */
-export const RECORD_KINDS = ["metric"] as const;
+/** Closed record kinds. `state` is a closed-vocabulary home/device state, never free text. */
+export const RECORD_KINDS = ["metric", "state"] as const;
 export type RecordKind = (typeof RECORD_KINDS)[number];
 
 /**
@@ -38,7 +38,27 @@ export type MetricRecord = {
   readonly fields: MetricInputFields;
 };
 
-export type DomainRecord = MetricRecord;
+/** Closed state value stored on kind `state` — grammar matches metric names. */
+export const StateInputFieldsSchema = z
+  .object({
+    state: z.string().regex(METRIC_NAME_RE, { message: "invalid state name" }),
+    value: z.string().regex(METRIC_NAME_RE, { message: "invalid state value" }),
+    ts: z.string().min(1),
+  })
+  .strict();
+
+export type StateInputFields = z.infer<typeof StateInputFieldsSchema>;
+
+export type StateRecord = {
+  readonly kind: "state";
+  readonly id: string;
+  readonly sensitivity: Sensitivity;
+  readonly source: string;
+  readonly occurred_at: string;
+  readonly fields: StateInputFields;
+};
+
+export type DomainRecord = MetricRecord | StateRecord;
 
 export const MetricRecordSchema = z
   .object({
@@ -51,8 +71,20 @@ export const MetricRecordSchema = z
   })
   .strict();
 
+export const StateRecordSchema = z
+  .object({
+    kind: z.literal("state"),
+    id: z.string().min(1),
+    sensitivity: SensitivitySchema,
+    source: z.string().min(1),
+    occurred_at: z.string().min(1),
+    fields: StateInputFieldsSchema,
+  })
+  .strict();
+
 export const DomainRecordSchema = z.discriminatedUnion("kind", [
   MetricRecordSchema,
+  StateRecordSchema,
 ]);
 
 /** Paths that may be ingested on kind metric. */
@@ -69,8 +101,12 @@ export type MetricInputFieldPath =
  */
 export type MetricExposableFieldPath = "metric" | "value" | "ts" | "tags";
 
+/** State MCP reads only aggregated counts of the closed `value`. */
+export type StateExposableFieldPath = "value";
+
 export type FieldPathsForKind = {
   metric: MetricExposableFieldPath;
+  state: StateExposableFieldPath;
 };
 
 export type FieldPathOf<K extends RecordKind> = FieldPathsForKind[K];
@@ -89,6 +125,10 @@ export const METRIC_EXPOSABLE_FIELD_PATHS = [
   "ts",
   "tags",
 ] as const satisfies readonly MetricExposableFieldPath[];
+
+export const STATE_EXPOSABLE_FIELD_PATHS = [
+  "value",
+] as const satisfies readonly StateExposableFieldPath[];
 
 /** Policy allowlist check — exposable paths only (`raw_notes` rejected). */
 export function isMetricExposableFieldPath(

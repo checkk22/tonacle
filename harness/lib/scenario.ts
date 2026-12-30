@@ -81,6 +81,7 @@ export {
   writeMqttConfigFile,
   writeMqttConfigSymlink,
 } from "./mqtt-harness.js";
+export type { HarnessMqttConfig } from "./mqtt-harness.js";
 export { startServer } from "./server.js";
 export { createWorkspace } from "./workspace.js";
 export { connectMcp } from "./mcp.js";
@@ -125,6 +126,7 @@ export {
   DEFAULT_MIN_BUCKET_SIZE,
   FINANCE_TOOL,
   HEALTH_TOOL,
+  HOME_TOOL,
   IMPORT_AUDIT_TOKEN_ID,
   INGEST_CONFLICT_LIMIT,
   OPAQUE_PERMISSION_DENIED,
