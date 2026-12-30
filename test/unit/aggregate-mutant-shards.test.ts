@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -244,6 +245,40 @@ describe("aggregate mutant shards (fail-closed)", () => {
     expect(combined(result)).toMatch(/assigned to shard/);
   });
 
+  it("fails when --sha differs from a defined GITHUB_SHA", () => {
+    const dir = freshDir();
+    writeValidTree(dir);
+    const other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const result = spawnSync(
+      process.execPath,
+      [aggregator, "--dir", dir, "--sha", SHA],
+      {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_SHA: other },
+      },
+    );
+    expect(result.status).not.toBe(0);
+    expect(combined(result)).toMatch(/--sha .*GITHUB_SHA|GITHUB_SHA .*--sha/);
+  });
+
+  it("fails when a shard JSON repeats a key", () => {
+    const dir = freshDir();
+    writeValidTree(dir);
+    const payload = shardPayload(0);
+    const encoded = JSON.stringify(payload);
+    // Last-wins JSON.parse would keep the matching sha; duplicate keys must fail.
+    const duplicated = encoded.replace(
+      `"sha":"${SHA}"`,
+      `"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sha":"${SHA}"`,
+    );
+    if (duplicated === encoded) throw new Error("failed to inject duplicate sha key");
+    writeFileSync(path.join(dir, "mutants-shard-0.json"), `${duplicated}\n`);
+    const result = runAggregate(dir);
+    expect(result.status).not.toBe(0);
+    expect(combined(result)).toMatch(/duplicate key "sha"/);
+  });
+
   it("fails when artifact sha does not match GITHUB_SHA", () => {
     const dir = freshDir();
     writeValidTree(dir);
@@ -335,5 +370,35 @@ describe("flatten mutant artifacts", () => {
     );
     expect(result.status).not.toBe(0);
     expect(`${result.stdout}${result.stderr}`).toMatch(/mutants-shard-7/);
+  });
+
+  it("fails when the download layout has an unexpected artifact name", () => {
+    const from = freshDir();
+    const to = freshDir();
+    for (let shard = 0; shard < MUTANT_SHARD_COUNT; shard++) {
+      const dir = path.join(from, `mutants-shard-${shard}`);
+      mkdirSync(dir);
+      writeFileSync(path.join(dir, `mutants-shard-${shard}.json`), "{}\n");
+    }
+    mkdirSync(path.join(from, "evil-artifact"));
+    writeFileSync(path.join(from, "evil-artifact", "payload.json"), "{}\n");
+    const result = spawnSync(
+      process.execPath,
+      [flattener, "--from", from, "--to", to],
+      { cwd: root, encoding: "utf8" },
+    );
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toMatch(/evil-artifact/);
+  });
+});
+
+describe("verify workflow artifact download", () => {
+  it("downloads every artifact (no pattern filter) so flatten can reject unexpected names", () => {
+    const yml = readFileSync(path.join(root, ".github/workflows/verify.yml"), "utf8");
+    const downloadBlock = yml.split("Download shard artifacts")[1];
+    if (!downloadBlock) throw new Error("missing Download shard artifacts step");
+    const step = downloadBlock.split("- name:")[0] ?? downloadBlock;
+    expect(step).toMatch(/download-artifact@/);
+    expect(step).not.toMatch(/pattern:/);
   });
 });

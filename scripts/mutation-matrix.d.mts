@@ -59,6 +59,8 @@ export declare function titleToScenarioId(title: string): ScenarioId | null;
 export declare function validateMutationMatrix(
   repoRoot?: string,
 ): { ok: true } | { ok: false; errors: string[] };
+export declare function workflowShardMatrixErrors(repoRoot: string): string[];
+export declare function parseWorkflowMutantShards(yaml: string): number[];
 export declare function mutantsForShard(
   shard: number,
   shardCount?: number,
