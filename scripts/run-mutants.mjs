@@ -5,9 +5,9 @@
  *
  * Usage:
  *   node scripts/run-mutants.mjs
- *   node scripts/run-mutants.mjs --shard 0 --shard-count 7 --out-dir ./mutant-results
+ *   node scripts/run-mutants.mjs --shard 0 --out-dir ./mutant-results
  */
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -273,21 +273,25 @@ function main() {
     process.exit(1);
   }
 
+  if (shard !== null && shardCount !== MUTANT_SHARD_COUNT) {
+    console.error(
+      `--shard-count ${shardCount} !== MUTANT_SHARD_COUNT ${MUTANT_SHARD_COUNT}`,
+    );
+    process.exit(1);
+  }
+
   const results = runMutants(list, { failFast: true });
   const payload = {
+    sha: resolveArtifactSha(),
     shard: shard === null ? null : shard,
-    shardCount: shard === null ? null : shardCount,
+    shardCount: shard === null ? MUTANT_SHARD_COUNT : shardCount,
     mutantCount: results.length,
-    executedCount: results.filter((r) => r.executed).length,
-    detectedCount: results.filter((r) => r.detected).length,
     mutants: results.map((r) => ({
       id: r.mutant,
       scenarios: r.scenarios,
-      executed: r.executed,
-      detected: r.detected,
+      status: r.ok ? "detected" : "missed",
       failedScenario: r.failedScenario,
       reason: r.reason,
-      ok: r.ok,
     })),
   };
 
@@ -308,6 +312,24 @@ function main() {
   process.stdout.write(
     `\nmutation OK: ${results.length} mutants executed and detected via targeted scenarios.\n`,
   );
+}
+
+function resolveArtifactSha() {
+  const fromEnv = process.env.GITHUB_SHA;
+  if (typeof fromEnv === "string" && /^[0-9a-f]{40}$/.test(fromEnv)) {
+    return fromEnv;
+  }
+  try {
+    const head = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    }).trim();
+    if (/^[0-9a-f]{40}$/.test(head)) return head;
+  } catch {
+    // fall through
+  }
+  console.error("cannot resolve artifact sha from GITHUB_SHA or git HEAD");
+  process.exit(1);
 }
 
 const isDirect =

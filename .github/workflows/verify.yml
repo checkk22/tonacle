@@ -16,10 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -54,10 +54,10 @@ jobs:
         # Keep in sync with scripts/mutation-matrix.mjs MUTANT_SHARD_COUNT.
         shard: [0, 1, 2, 3, 4, 5, 6]
     steps:
-      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -70,10 +70,9 @@ jobs:
           mkdir -p mutant-results
           node scripts/run-mutants.mjs \
             --shard "${{ matrix.shard }}" \
-            --shard-count 7 \
             --out-dir mutant-results
       - name: Upload shard results
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutants-shard-${{ matrix.shard }}
           path: mutant-results/mutants-shard-${{ matrix.shard }}.json
@@ -81,17 +80,17 @@ jobs:
           retention-days: 7
 
   # Required check: fails if any shard is skipped/cancelled/failure/absent,
-  # or if executed+detected mutants ≠ full MUTANTS table.
+  # or if the aggregated detected mutants ≠ full MUTANTS table.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [unit-harness, mutants]
     if: always()
     steps:
-      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -112,15 +111,19 @@ jobs:
             exit 1
           fi
       - name: Download shard artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: mutants-shard-*
-          path: shard-artifacts
-          merge-multiple: true
-      - name: Aggregate mutant coverage
+          path: mutant-artifacts
+      - name: Flatten shard artifacts
         run: |
           echo "Downloaded artifacts:"
+          find mutant-artifacts -print | sort
+          node scripts/flatten-mutant-artifacts.mjs \
+            --from mutant-artifacts \
+            --to shard-artifacts
+      - name: Aggregate mutant coverage
+        run: |
+          echo "Flattened artifacts:"
           find shard-artifacts -type f -print | sort
-          node scripts/aggregate-mutant-shards.mjs \
-            --dir shard-artifacts \
-            --expected-shards 0,1,2,3,4,5,6
+          node scripts/aggregate-mutant-shards.mjs --dir shard-artifacts
