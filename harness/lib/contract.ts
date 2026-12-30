@@ -34,6 +34,8 @@ export function publishedPointCount(visible: number, policyMinBucket: number): n
 export const AGGREGATE_GRANULARITIES = ["all", "week"] as const;
 export type AggregateGranularity = (typeof AGGREGATE_GRANULARITIES)[number];
 export const MAX_WEEK_BUCKETS = 52;
+/** Must match product `MAX_ALLOWED_METRICS`. */
+export const MAX_ALLOWED_METRICS = 32;
 /** Audit `token_id` recorded for `admin import-csv`. */
 export const IMPORT_AUDIT_TOKEN_ID = "admin:import-csv";
 
@@ -96,6 +98,10 @@ export type McpTokenPolicy = {
   max_sensitivity: "public" | "internal" | "secret" | "top_secret";
   /** One token sees either the total or the weeks, never both. */
   granularity: AggregateGranularity;
+  /** Non-empty metric allowlist; unknown metrics → opaque deny. */
+  allowed_metrics: string[];
+  /** Absolute lower bound on visible points (`ts >= not_before`). */
+  not_before: string;
 };
 
 export type IngestEvent = {

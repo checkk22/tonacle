@@ -5,31 +5,30 @@ import { IngestCapabilityTokenSchema } from "../../src/contracts/tokens.js";
 import { POLICY_MODES } from "../../src/contracts/policy.js";
 import type { McpTokenPolicy } from "../../harness/lib/contract.js";
 
+const base = {
+  domains: ["health"],
+  kinds: ["metric"],
+  allowed_fields: ["metric", "value"],
+  mode: "aggregate_only" as const,
+  min_bucket_size: 5,
+  max_sensitivity: "top_secret" as const,
+  granularity: "all" as const,
+  expires_at: "2099-01-01T00:00:00Z",
+  allowed_metrics: ["heart_rate"],
+  not_before: "1970-01-01T00:00:00Z",
+};
+
 describe("McpPolicySchema strict + harness alignment", () => {
   it("rejects empty kinds", () => {
-    const parsed = McpPolicySchema.safeParse({
-      domains: ["health"],
-      kinds: [],
-      allowed_fields: ["metric"],
-      mode: "aggregate_only",
-      min_bucket_size: 5,
-      max_sensitivity: "top_secret",
-      granularity: "all",
-      expires_at: "2099-01-01T00:00:00Z",
-    });
+    const parsed = McpPolicySchema.safeParse({ ...base, kinds: [] });
     expect(parsed.success).toBe(false);
   });
 
   it("rejects unknown allowed_fields", () => {
     const parsed = McpPolicySchema.safeParse({
-      domains: ["health"],
-      kinds: ["metric"],
+      ...base,
       allowed_fields: ["not_a_real_path"],
       mode: "filtered",
-      min_bucket_size: 5,
-      max_sensitivity: "top_secret",
-      granularity: "all",
-      expires_at: "2099-01-01T00:00:00Z",
     });
     expect(parsed.success).toBe(false);
   });
@@ -37,14 +36,9 @@ describe("McpPolicySchema strict + harness alignment", () => {
   it("rejects allowed_fields raw_notes in filtered and aggregate_only", () => {
     for (const mode of ["filtered", "aggregate_only"] as const) {
       const parsed = McpPolicySchema.safeParse({
-        domains: ["health"],
-        kinds: ["metric"],
+        ...base,
         allowed_fields: ["raw_notes"],
         mode,
-        min_bucket_size: 5,
-        max_sensitivity: "top_secret",
-        granularity: "all",
-        expires_at: "2099-01-01T00:00:00Z",
       });
       expect(parsed.success, mode).toBe(false);
     }
@@ -52,59 +46,32 @@ describe("McpPolicySchema strict + harness alignment", () => {
 
   it('rejects aggregate_only without "value" in allowed_fields', () => {
     for (const allowed_fields of [["tags"], ["metric"], ["ts", "tags"]] as const) {
-      const parsed = McpPolicySchema.safeParse({
-        domains: ["health"],
-        kinds: ["metric"],
-        allowed_fields,
-        mode: "aggregate_only",
-        min_bucket_size: 5,
-        max_sensitivity: "top_secret",
-        granularity: "all",
-        expires_at: "2099-01-01T00:00:00Z",
-      });
+      const parsed = McpPolicySchema.safeParse({ ...base, allowed_fields });
       expect(parsed.success, JSON.stringify(allowed_fields)).toBe(false);
     }
     expect(
       McpPolicySchema.safeParse({
-        domains: ["health"],
-        kinds: ["metric"],
+        ...base,
         allowed_fields: ["tags"],
         mode: "filtered",
-        min_bucket_size: 5,
-        max_sensitivity: "top_secret",
-        granularity: "all",
-        expires_at: "2099-01-01T00:00:00Z",
       }).success,
     ).toBe(true);
   });
 
   it("rejects empty domains", () => {
-    const parsed = McpPolicySchema.safeParse({
-      domains: [],
-      kinds: ["metric"],
-      allowed_fields: ["value"],
-      mode: "aggregate_only",
-      min_bucket_size: 5,
-      max_sensitivity: "top_secret",
-      granularity: "all",
-      expires_at: "2099-01-01T00:00:00Z",
-    });
+    const parsed = McpPolicySchema.safeParse({ ...base, domains: [] });
     expect(parsed.success).toBe(false);
   });
 
-  it("rejects unknown keys (strict) including writes/raw_notes/iban", () => {
-    for (const extra of [{ writes: true }, { raw_notes: "x" }, { iban: "FR76" }]) {
-      const parsed = McpPolicySchema.safeParse({
-        domains: ["health"],
-        kinds: ["metric"],
-        allowed_fields: ["metric", "value"],
-        mode: "aggregate_only",
-        min_bucket_size: 5,
-        max_sensitivity: "top_secret",
-        granularity: "all",
-        expires_at: "2099-01-01T00:00:00Z",
-        ...extra,
-      });
+  it("rejects unknown keys (strict) including writes/raw_notes/iban/window_weeks", () => {
+    for (const extra of [
+      { writes: true },
+      { raw_notes: "x" },
+      { iban: "FR76" },
+      { window_weeks: 4 },
+      { closed_weeks: 8 },
+    ]) {
+      const parsed = McpPolicySchema.safeParse({ ...base, ...extra });
       expect(parsed.success, JSON.stringify(extra)).toBe(false);
     }
   });
@@ -143,59 +110,61 @@ describe("McpPolicySchema strict + harness alignment", () => {
   });
 
   it("requires max_sensitivity", () => {
-    const base = {
-      domains: ["health"],
-      kinds: ["metric"],
-      allowed_fields: ["metric", "value"],
-      mode: "aggregate_only" as const,
-      min_bucket_size: 5,
-      granularity: "all" as const,
-      expires_at: "2099-01-01T00:00:00Z",
-    };
-    expect(McpPolicySchema.safeParse(base).success).toBe(false);
+    const rest = { ...base, max_sensitivity: undefined };
+    expect(McpPolicySchema.safeParse(rest).success).toBe(false);
     expect(McpPolicySchema.safeParse({ ...base, max_sensitivity: "public" }).success).toBe(true);
   });
 
   it("requires granularity", () => {
-    const base = {
-      domains: ["health"],
-      kinds: ["metric"],
-      allowed_fields: ["metric", "value"],
-      mode: "aggregate_only" as const,
-      min_bucket_size: 5,
-      max_sensitivity: "public" as const,
-      expires_at: "2099-01-01T00:00:00Z",
-    };
-    expect(McpPolicySchema.safeParse(base).success).toBe(false);
+    const rest = { ...base, granularity: undefined };
+    expect(McpPolicySchema.safeParse(rest).success).toBe(false);
     expect(McpPolicySchema.safeParse({ ...base, granularity: "week" }).success).toBe(true);
+  });
+
+  it("requires allowed_metrics (non-empty, unique, strict names, bounded)", () => {
+    const rest = { ...base, allowed_metrics: undefined };
+    expect(McpPolicySchema.safeParse(rest).success).toBe(false);
+    expect(McpPolicySchema.safeParse({ ...base, allowed_metrics: [] }).success).toBe(false);
+    expect(
+      McpPolicySchema.safeParse({ ...base, allowed_metrics: ["bad name"] }).success,
+    ).toBe(false);
+    expect(
+      McpPolicySchema.safeParse({
+        ...base,
+        allowed_metrics: ["heart_rate", "heart_rate"],
+      }).success,
+    ).toBe(false);
+    expect(
+      McpPolicySchema.safeParse({
+        ...base,
+        allowed_metrics: Array.from({ length: 33 }, (_, i) => `m${i}`),
+      }).success,
+    ).toBe(false);
+    const ok = McpPolicySchema.safeParse(base);
+    expect(ok.success).toBe(true);
+    if (ok.success) expect(ok.data.not_before).toBe("1970-01-01T00:00:00.000Z");
+  });
+
+  it("requires not_before as a real ISO instant", () => {
+    const rest = { ...base, not_before: undefined };
+    expect(McpPolicySchema.safeParse(rest).success).toBe(false);
+    expect(McpPolicySchema.safeParse({ ...base, not_before: "yesterday" }).success).toBe(false);
+    expect(McpPolicySchema.safeParse({ ...base, not_before: "2099-01-01" }).success).toBe(false);
   });
 
   it("rejects min_bucket_size below server floor", () => {
     const parsed = McpPolicySchema.safeParse({
-      domains: ["health"],
-      kinds: ["metric"],
+      ...base,
       allowed_fields: ["metric"],
       mode: "filtered",
       min_bucket_size: 1,
-      max_sensitivity: "top_secret",
-      granularity: "all",
-      expires_at: "2099-01-01T00:00:00Z",
     });
     expect(parsed.success).toBe(false);
   });
 
   it("rejects expires_at never and non-ISO", () => {
     for (const expires_at of ["never", "tomorrow", "2099-01-01"]) {
-      const parsed = McpPolicySchema.safeParse({
-        domains: ["health"],
-        kinds: ["metric"],
-        allowed_fields: ["metric"],
-        mode: "filtered",
-        min_bucket_size: 5,
-        max_sensitivity: "top_secret",
-        granularity: "all",
-        expires_at,
-      });
+      const parsed = McpPolicySchema.safeParse({ ...base, expires_at });
       expect(parsed.success, expires_at).toBe(false);
     }
   });

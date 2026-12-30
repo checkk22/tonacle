@@ -11,7 +11,7 @@ import {
 } from "../../../lib/contract.js";
 import { appendAudit } from "./audit-log.js";
 import { readDomain, writeDomain, type VaultPaths } from "./persist.js";
-import type { StoredEvent } from "./types.js";
+import type { FrozenWeekRow, StoredEvent } from "./types.js";
 
 const FLOOR: Record<Domain, IngestEvent["sensitivity"]> = {
   health: "secret",
@@ -30,25 +30,77 @@ function isoWeek(ms: number): string {
   return `${year}-W${String(week).padStart(2, "0")}`;
 }
 
-export function weekSeries(events: StoredEvent[], metric: string, floor: number): AggregatePayload[] {
+function freezeKey(
+  metric: string,
+  week: string,
+  max_sensitivity: string,
+  min_bucket_size: number,
+  not_before: string,
+): string {
+  return JSON.stringify([metric, week, max_sensitivity, min_bucket_size, not_before]);
+}
+
+export function weekSeries(
+  events: StoredEvent[],
+  metric: string,
+  floor: number,
+  policy: {
+    max_sensitivity: string;
+    min_bucket_size: number;
+    not_before: string;
+  },
+  frozen: FrozenWeekRow[],
+  onFreeze: (row: FrozenWeekRow) => void,
+): AggregatePayload[] {
   const current = isoWeek(Date.now());
   const weeks = new Map<string, number[]>();
+  const notBefore = normalizeInstant(policy.not_before) ?? policy.not_before;
   for (const e of events) {
     const value = e.metrics?.[metric];
     if (value === undefined) continue;
     const instant = normalizeInstant(e.occurred_at);
-    if (instant === undefined) continue;
+    if (instant === undefined || instant < notBefore) continue;
     const week = isoWeek(Date.parse(instant));
     if (week < current) weeks.set(week, [...(weeks.get(week) ?? []), value]);
   }
+  const byKey = new Map(
+    frozen.map((row) => [
+      freezeKey(row.metric, row.week, row.max_sensitivity, row.min_bucket_size, row.not_before),
+      row,
+    ]),
+  );
   return [...weeks.keys()]
     .sort()
     .flatMap((bucket) => {
+      const key = freezeKey(
+        metric,
+        bucket,
+        policy.max_sensitivity,
+        policy.min_bucket_size,
+        notBefore,
+      );
+      const existing = byKey.get(key);
+      if (existing) {
+        return Number.isFinite(existing.avg)
+          ? [{ count: existing.count, avg: existing.avg, bucket }]
+          : [];
+      }
       const values = weeks.get(bucket) ?? [];
-      const count = publishedPointCount(values.length, floor);
-      if (!(count > 0)) return [];
-      const avg = values.slice(0, count).reduce((a, b) => a + b, 0) / count;
-      return Number.isFinite(avg) ? [{ count, avg, bucket }] : [];
+      if (!(publishedPointCount(values.length, floor) > 0)) return [];
+      const count = values.length;
+      const avg = values.reduce((a, b) => a + b, 0) / count;
+      if (!Number.isFinite(avg)) return [];
+      onFreeze({
+        metric,
+        week: bucket,
+        max_sensitivity: policy.max_sensitivity,
+        min_bucket_size: policy.min_bucket_size,
+        not_before: notBefore,
+        count,
+        avg,
+        frozen_at: new Date().toISOString(),
+      });
+      return [{ count, avg, bucket }];
     })
     .slice(-MAX_WEEK_BUCKETS);
 }

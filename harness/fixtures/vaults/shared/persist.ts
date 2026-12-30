@@ -13,6 +13,7 @@ import type {
   AuditRow,
   AuditStore,
   DomainStore,
+  FrozenWeekRow,
   MetaStore,
   StoredEvent,
   TokenRecord,
@@ -78,7 +79,7 @@ function openAuditDb(vp: VaultPaths): SqlDb {
 }
 
 function ensureDomainSchema(db: SqlDb): void {
-  // Product schema (records / metric_points / tombstones + triggers).
+  // Product schema (records / metric_points / tombstones / frozen_weeks + triggers).
   db.exec(productMigrationSql("001_domain.sql"));
   // Fixture JSON event store (test double convenience; coexists with product tables).
   db.exec(`
@@ -165,7 +166,16 @@ export function readDomain(vp: VaultPaths, domain: Domain): DomainStore {
   const db = openDomainDb(vp, domain);
   try {
     const rows = db.prepare("SELECT json FROM events").all() as Array<{ json: string }>;
-    return { events: rows.map((r) => JSON.parse(r.json) as StoredEvent) };
+    const frozenWeeks = db
+      .prepare(
+        `SELECT metric, week, max_sensitivity, min_bucket_size, not_before, count, avg, frozen_at
+         FROM frozen_weeks`,
+      )
+      .all() as FrozenWeekRow[];
+    return {
+      events: rows.map((r) => JSON.parse(r.json) as StoredEvent),
+      frozenWeeks,
+    };
   } finally {
     db.close();
   }
@@ -180,6 +190,23 @@ export function writeDomain(vp: VaultPaths, domain: Domain, store: DomainStore):
       for (const e of events) ins.run(e.id, JSON.stringify(e));
     });
     tx(store.events);
+    const freeze = db.prepare(
+      `INSERT OR IGNORE INTO frozen_weeks
+         (metric, week, max_sensitivity, min_bucket_size, not_before, count, avg, frozen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const row of store.frozenWeeks) {
+      freeze.run(
+        row.metric,
+        row.week,
+        row.max_sensitivity,
+        row.min_bucket_size,
+        row.not_before,
+        row.count,
+        row.avg,
+        row.frozen_at,
+      );
+    }
   } finally {
     db.close();
   }

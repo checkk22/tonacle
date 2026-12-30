@@ -10,7 +10,15 @@ import {
 } from "../contracts/sensitivity.js";
 import { openDomainDb } from "./domain-db.js";
 import { applyDomainMigration } from "./migrate.js";
-import { openSqlCipher, type ImportCounts, type ImportEntry, type MetricStats, type SealedSqlCipherDb } from "./sqlcipher.js";
+import {
+  openSqlCipher,
+  type FrozenWeekKey,
+  type FrozenWeekRow,
+  type ImportCounts,
+  type ImportEntry,
+  type MetricStats,
+  type SealedSqlCipherDb,
+} from "./sqlcipher.js";
 
 export type AnyDomainDb = { [D in Domain]: DomainDb<D> }[Domain];
 
@@ -20,13 +28,20 @@ export type DomainStore = DomainStoragePort<Domain> & {
     db: AnyDomainDb,
     metric: string,
     allowed: readonly Sensitivity[],
+    notBefore: string,
     limit?: number,
   ): MetricStats;
   listMetricPoints(
     db: AnyDomainDb,
     metric: string,
     allowed: readonly Sensitivity[],
+    notBefore: string,
   ): { value: number; ts: string }[];
+  getFrozenWeek(
+    db: AnyDomainDb,
+    key: FrozenWeekKey,
+  ): { count: number; avg: number } | undefined;
+  freezeWeek(db: AnyDomainDb, row: FrozenWeekRow): void;
   importRecords(
     db: AnyDomainDb,
     records: readonly DomainRecord[],
@@ -95,14 +110,20 @@ export function openDomainStore(
         beforeCommit,
       );
     },
-    listMetricPoints(db, metric, allowed) {
-      return connection(db).listMetricPoints(metric, allowed);
+    listMetricPoints(db, metric, allowed, notBefore) {
+      return connection(db).listMetricPoints(metric, allowed, notBefore);
+    },
+    getFrozenWeek(db, key) {
+      return connection(db).getFrozenWeek(key);
+    },
+    freezeWeek(db, row) {
+      connection(db).freezeWeek(row);
     },
     async tombstone(db, marker) {
       connection(db).tombstoneRecord(marker);
     },
-    metricStats(db, metric, allowed, limit) {
-      return connection(db).metricStats(metric, allowed, limit);
+    metricStats(db, metric, allowed, notBefore, limit) {
+      return connection(db).metricStats(metric, allowed, notBefore, limit);
     },
     close() {
       for (const conn of connections.values()) conn.close();

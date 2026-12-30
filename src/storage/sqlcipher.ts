@@ -48,6 +48,20 @@ export type MetricStats = {
   avg: number | null;
 };
 
+export type FrozenWeekKey = {
+  metric: string;
+  week: string;
+  max_sensitivity: string;
+  min_bucket_size: number;
+  not_before: string;
+};
+
+export type FrozenWeekRow = FrozenWeekKey & {
+  count: number;
+  avg: number;
+  frozen_at: string;
+};
+
 export type ImportCounts = { imported: number; skipped: number };
 export type ImportEntry = {
   row: RecordRow;
@@ -111,14 +125,22 @@ export type SealedSqlCipherDb = {
     onConflict: (index: number) => Error,
     beforeCommit: () => void,
   ): ImportCounts;
-  /** Visible live points in insertion order. */
-  listMetricPoints(metric: string, sensitivities: readonly string[]): { value: number; ts: string }[];
+  /** Visible live points in insertion order (`ts >= notBefore`). */
+  listMetricPoints(
+    metric: string,
+    sensitivities: readonly string[],
+    notBefore: string,
+  ): { value: number; ts: string }[];
   tombstoneRecord(marker: Tombstone): void;
   metricStats(
     metric: string,
     sensitivities: readonly string[],
+    notBefore: string,
     limit?: number,
   ): MetricStats;
+  getFrozenWeek(key: FrozenWeekKey): { count: number; avg: number } | undefined;
+  /** Insert-only; existing rows are left unchanged (late points stay unpublished). */
+  freezeWeek(row: FrozenWeekRow): void;
   insertToken(row: TokenRow): void;
   findTokenByHash(tokenHash: string): TokenRow | undefined;
   revokeToken(tokenId: string): boolean;
@@ -347,7 +369,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         })
         .immediate();
     },
-    listMetricPoints(metric, sensitivities) {
+    listMetricPoints(metric, sensitivities, notBefore) {
       return raw
         .prepare(
           `SELECT m.value AS value, m.ts AS ts
@@ -355,9 +377,13 @@ function seal(raw: RawDb): SealedSqlCipherDb {
            WHERE m.metric = ? AND r.kind = 'metric' AND r.tombstoned_at IS NULL
              AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
              AND r.sensitivity IN (SELECT value FROM json_each(?))
+             AND m.ts >= ?
            ORDER BY m.rowid ASC`,
         )
-        .all(metric, JSON.stringify(sensitivities)) as { value: number; ts: string }[];
+        .all(metric, JSON.stringify(sensitivities), notBefore) as {
+        value: number;
+        ts: string;
+      }[];
     },
     tombstoneRecord(marker): void {
       raw.transaction(() => {
@@ -371,15 +397,16 @@ function seal(raw: RawDb): SealedSqlCipherDb {
           .run(marker.tombstoned_at, marker.record_id);
       })();
     },
-    metricStats(metric, sensitivities, limit): MetricStats {
+    metricStats(metric, sensitivities, notBefore, limit): MetricStats {
       const filter = `FROM metric_points m JOIN records r ON r.id = m.record_id
            WHERE m.metric = ? AND r.kind = 'metric' AND r.tombstoned_at IS NULL
              AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.record_id = r.id)
-             AND r.sensitivity IN (SELECT value FROM json_each(?))`;
+             AND r.sensitivity IN (SELECT value FROM json_each(?))
+             AND m.ts >= ?`;
       if (limit === undefined) {
         return raw
           .prepare(`SELECT COUNT(*) AS count, AVG(m.value) AS avg ${filter}`)
-          .get(metric, JSON.stringify(sensitivities)) as MetricStats;
+          .get(metric, JSON.stringify(sensitivities), notBefore) as MetricStats;
       }
       // Prefix in stable insertion order (metric_points.rowid).
       return raw
@@ -388,7 +415,32 @@ function seal(raw: RawDb): SealedSqlCipherDb {
              SELECT m.value AS v ${filter} ORDER BY m.rowid ASC LIMIT ?
            )`,
         )
-        .get(metric, JSON.stringify(sensitivities), limit) as MetricStats;
+        .get(metric, JSON.stringify(sensitivities), notBefore, limit) as MetricStats;
+    },
+    getFrozenWeek(key) {
+      return raw
+        .prepare(
+          `SELECT count, avg FROM frozen_weeks
+           WHERE metric = ? AND week = ? AND max_sensitivity = ?
+             AND min_bucket_size = ? AND not_before = ?`,
+        )
+        .get(
+          key.metric,
+          key.week,
+          key.max_sensitivity,
+          key.min_bucket_size,
+          key.not_before,
+        ) as { count: number; avg: number } | undefined;
+    },
+    freezeWeek(row) {
+      raw
+        .prepare(
+          `INSERT OR IGNORE INTO frozen_weeks
+             (metric, week, max_sensitivity, min_bucket_size, not_before, count, avg, frozen_at)
+           VALUES
+             (@metric, @week, @max_sensitivity, @min_bucket_size, @not_before, @count, @avg, @frozen_at)`,
+        )
+        .run(row);
     },
     insertToken(row): void {
       raw

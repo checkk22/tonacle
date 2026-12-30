@@ -6,6 +6,7 @@ import {
   DEFAULT_MIN_BUCKET_SIZE,
 } from "./aggregate.js";
 import { CLOSED_DOMAINS, type Domain } from "./domain.js";
+import { MAX_ALLOWED_METRICS, METRIC_NAME_RE } from "./metric-name.js";
 import {
   isMetricExposableFieldPath,
   METRIC_EXPOSABLE_FIELD_PATHS,
@@ -15,7 +16,7 @@ import {
   type RecordKind,
 } from "./records.js";
 import { SENSITIVITY_LEVELS, type Sensitivity } from "./sensitivity.js";
-import { iso8601ExpiresAt } from "./time.js";
+import { iso8601ExpiresAt, normalizeInstant } from "./time.js";
 
 /** Aligned with harness McpTokenPolicy.mode — no `raw`. */
 export const POLICY_MODES = ["filtered", "aggregate_only"] as const;
@@ -49,6 +50,16 @@ export type McpPolicyGrammar<
    * `week` → closed ISO UTC weeks only. Never both on the same token.
    */
   readonly granularity: AggregateGranularity;
+  /**
+   * Non-empty allowlist of metric names (strict grammar). Any other metric
+   * yields the opaque denial; `tools/list` never enumerates DB metrics.
+   */
+  readonly allowed_metrics: NonEmpty<string>;
+  /**
+   * Absolute lower bound on visible points (`ts >= not_before`). Fixed at mint
+   * so the window cannot slide and isolate dropped points under `all`.
+   */
+  readonly not_before: string;
 };
 
 export type AggregateOnlyResult = AggregatePayload;
@@ -58,6 +69,23 @@ export type FilteredPolicy = McpPolicyGrammar<RecordKind, "filtered">;
 const DomainSchema = z.enum(CLOSED_DOMAINS);
 const KindSchema = z.enum(RECORD_KINDS);
 const ModeSchema = z.enum(POLICY_MODES);
+
+const MetricNameSchema = z
+  .string()
+  .regex(METRIC_NAME_RE, { message: "invalid metric name" });
+
+/** Canonical UTC instant; rejects sliding-window fields via `.strict()` on the policy. */
+const NotBeforeSchema = z.string().transform((value, ctx) => {
+  const canonical = normalizeInstant(value);
+  if (canonical === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      message: "not_before must be ISO-8601 with timezone",
+    });
+    return z.NEVER;
+  }
+  return canonical;
+});
 
 export const McpPolicySchema = z
   .object({
@@ -74,6 +102,13 @@ export const McpPolicySchema = z
     expires_at: iso8601ExpiresAt,
     max_sensitivity: z.enum(SENSITIVITY_LEVELS),
     granularity: z.enum(AGGREGATE_GRANULARITIES),
+    allowed_metrics: z
+      .array(MetricNameSchema)
+      .nonempty()
+      .max(MAX_ALLOWED_METRICS, {
+        message: `allowed_metrics must have at most ${MAX_ALLOWED_METRICS} entries`,
+      }),
+    not_before: NotBeforeSchema,
   })
   .strict()
   .superRefine((policy, ctx) => {
@@ -94,6 +129,13 @@ export const McpPolicySchema = z
         code: "custom",
         message: 'aggregate_only requires "value" in allowed_fields',
         path: ["allowed_fields"],
+      });
+    }
+    if (new Set(policy.allowed_metrics).size !== policy.allowed_metrics.length) {
+      ctx.addIssue({
+        code: "custom",
+        message: "allowed_metrics must be unique",
+        path: ["allowed_metrics"],
       });
     }
   });

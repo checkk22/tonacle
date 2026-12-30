@@ -34,6 +34,8 @@ export function healthAggregatePolicy(
     max_sensitivity: "top_secret",
     granularity: "all",
     expires_at: expires,
+    allowed_metrics: ["heart_rate"],
+    not_before: "1970-01-01T00:00:00.000Z",
     ...overrides,
   };
 }

@@ -48,6 +48,8 @@ describe("harness fixtures ≡ product zod schemas", () => {
         max_sensitivity: "top_secret",
         granularity: "all",
         expires_at: "2099-01-01T00:00:00Z",
+        allowed_metrics: ["heart_rate"],
+        not_before: "1970-01-01T00:00:00Z",
       });
       expect(parsed.success, mode).toBe(false);
     }
