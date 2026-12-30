@@ -9,6 +9,7 @@ export * from "./policy.js";
 export * from "./tokens.js";
 export * from "./keys.js";
 export * from "./audit.js";
+export * from "./mqtt.js";
 export * from "./ports.js";
 export * from "./future.js";
 export {

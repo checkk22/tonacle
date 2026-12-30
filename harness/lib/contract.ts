@@ -41,6 +41,26 @@ export const IMPORT_AUDIT_TOKEN_ID = "admin:import-csv";
 /** Audit `token_id` recorded for `admin import-apple-health`. */
 export const APPLE_HEALTH_AUDIT_TOKEN_ID = "admin:import-apple-health";
 
+/** Audit token_id prefixes for MQTT ingest rejects / allows / rate limits. */
+export const MQTT_REJECT_AUDIT_PREFIX = "mqtt:reject:";
+export const MQTT_ALLOW_AUDIT_PREFIX = "mqtt:allow:";
+export const MQTT_RATE_LIMITED_AUDIT_PREFIX = "mqtt:rate_limited:";
+
+/**
+ * Length-prefixed audit HMAC payload — must match product `auditChainPayload`.
+ */
+export function auditChainPayload(entry: {
+  id: number;
+  decision: string;
+  token_id: string;
+  ts: string;
+  prev_hmac: string;
+}): string {
+  return [String(entry.id), entry.decision, entry.token_id, entry.ts, entry.prev_hmac]
+    .map((field) => `${Buffer.byteLength(field, "utf8")}:${field}`)
+    .join("|");
+}
+
 /**
  * Strict ISO-8601 instant with timezone → canonical UTC (`…sssZ`), or undefined.
  * Must match product `normalizeInstant` in `src/contracts/time.ts`.

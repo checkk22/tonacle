@@ -18,6 +18,12 @@ export function readDbBytes(dataDir: string, name: keyof typeof DATA_FILES): Buf
   return readFileSync(p);
 }
 
+export function dbByteLength(dataDir: string, name: keyof typeof DATA_FILES): number {
+  const p = dbPath(dataDir, name);
+  if (!existsSync(p)) return 0;
+  return statSync(p).size;
+}
+
 export function hasSqliteHeader(bytes: Buffer): boolean {
   const header = Buffer.from("SQLite format 3\0");
   return bytes.subarray(0, header.length).equals(header);

@@ -11,6 +11,7 @@ export type RecordKind = (typeof RECORD_KINDS)[number];
 /**
  * Fields accepted at ingest for kind `metric`.
  * `raw_notes` is optional sensitive free text — never exposable via policy.
+ * Metric names share {@link METRIC_NAME_RE} with CSV, MQTT config, and policies.
  */
 export const MetricInputFieldsSchema = z
   .object({

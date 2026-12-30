@@ -42,6 +42,11 @@ import {
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { openAuditLog } from "./audit.js";
 import {
+  MqttConflictError,
+  mqttAllowAuditId,
+  type MqttSubscription,
+} from "../contracts/mqtt.js";
+import {
   APPLE_HEALTH_AUDIT_TOKEN_ID,
   AppleHealthImportError,
   streamAppleHealthExport,
@@ -353,6 +358,44 @@ export function openVault(
     return true;
   }
 
+  /**
+   * MQTT ingest: `import_keys` dedupe + allow-audit in the same domain transaction
+   * (rollback if audit fails), matching import-csv /ingest durability.
+   */
+  async function ingestMqttPoint(
+    sub: MqttSubscription,
+    occurred_at: string,
+    value: number,
+  ): Promise<"imported" | "skipped"> {
+    const sensitivity = applySensitivityFloor(sub.domain, "metric", sub.sensitivity);
+    const rec = DomainRecordSchema.parse({
+      kind: "metric",
+      id: randomUUID(),
+      sensitivity: sensitivity.value,
+      source: sub.source,
+      occurred_at,
+      fields: {
+        metric: sub.metric,
+        value,
+        ts: occurred_at,
+      },
+    });
+    const counts = store.importRecords(
+      store.handle(sub.domain),
+      [rec],
+      () => new MqttConflictError(),
+      () => {
+        audit.appendNow({
+          decision: "allow",
+          token_id: mqttAllowAuditId(sub.id),
+          ts: new Date().toISOString(),
+        });
+      },
+    );
+    if (counts.skipped === 1) return "skipped";
+    return "imported";
+  }
+
   /** Local admin import. The audit row is durable before the batch commits. */
   function importCsv(opts: { domain: string; source: string; sensitivity: string; file: string }) {
     const log = (decision: AuditDecision) => {
@@ -454,6 +497,7 @@ export function openVault(
     ingest,
     aggregate,
     ingestEvent,
+    ingestMqttPoint,
     importCsv,
     importAppleHealth,
     close() {

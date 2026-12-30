@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import type { MasterKeySource } from "./contracts/keys.js";
+import { MqttConfigSchema, type MqttConfig } from "./contracts/mqtt.js";
 import { assertLoopback, startServer } from "./vault/http.js";
 import { keyProvider } from "./vault/keys.js";
+import { startMqttBridge, type MqttBridge } from "./vault/mqtt-bridge.js";
 import { openVault, type Vault } from "./vault/vault.js";
 
 const USAGE =
@@ -32,6 +34,7 @@ function parse(argv: string[]) {
         "http-port": str,
         "ready-file": str,
         "policy-file": str,
+        "mqtt-config": str,
         domain: str,
         source: str,
         sensitivity: str,
@@ -81,6 +84,24 @@ function readPolicy(file: string): unknown {
   } catch {
     throw new Error("policy file is not valid JSON");
   }
+}
+
+function readMqttConfig(file: string): MqttConfig {
+  const mode = statSync(file).mode;
+  if ((mode & 0o077) !== 0) {
+    throw new Error("mqtt config file mode must deny group/other (e.g. 0600)");
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw new Error("mqtt config is not valid JSON");
+  }
+  const parsed = MqttConfigSchema.safeParse(json);
+  if (!parsed.success) {
+    throw new Error(`invalid mqtt config: ${parsed.error.issues[0]?.message ?? "rejected"}`);
+  }
+  return parsed.data;
 }
 
 type AdminFn = (vault: Vault, flags: Flags, positionalFile?: string) => unknown | Promise<unknown>;
@@ -145,6 +166,18 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
 
+  let mqttBridge: MqttBridge | undefined;
+  const mqttConfigPath = flags["mqtt-config"];
+  if (mqttConfigPath !== undefined) {
+    const mqttConfig = readMqttConfig(mqttConfigPath);
+    mqttBridge = startMqttBridge(mqttConfig, {
+      ingestPoint: (sub, occurred_at, value) => vault.ingestMqttPoint(sub, occurred_at, value),
+      audit: (decision, token_id) => {
+        vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
+      },
+    });
+  }
+
   const server = await startServer(vault, host, port);
   const ready = `${JSON.stringify({ port: server.port, baseUrl: server.baseUrl })}\n`;
   const readyFile = flags["ready-file"];
@@ -155,7 +188,11 @@ async function main(argv: string[]): Promise<void> {
     process.stdout.write(ready);
   }
   const stop = () => {
-    void server.close().then(() => vault.close());
+    void (async () => {
+      if (mqttBridge) await mqttBridge.stop();
+      await server.close();
+      vault.close();
+    })();
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);

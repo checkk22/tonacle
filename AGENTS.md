@@ -85,8 +85,15 @@ Fixture vaults under `harness/fixtures/vaults/` are test doubles only — never 
 
 - Before exposing deletion: aggregate groups must be frozen at insert time (week freezes cover published week buckets only; tombstones after freeze remain a differentiation risk).
 
+## Tranche 2 — MQTT ingest bridge
+
+- Optional `--mqtt-config` on `serve`: client-only (no embedded broker). Credentials required in config fields (never in `broker.url`); file mode must deny group/other (`0600`); optional `broker.ca` PEM for private-CA / self-signed LAN `mqtts://`. `mqtts://` mandatory when the broker host is not loopback.
+- Subscriptions: stable `id`, exact topics (no `+`/`#`), domain `health` only, metric names via `METRIC_NAME_RE`, sensitivity, source; optional per-sub `max_rejects_per_window` / `max_accepts_per_window` / `window_ms`. Payload `{occurred_at,value}` ≤ 4 KiB; persist via `import_keys` + allow-audit in one transaction (same durability as import-csv).
+- Subscribe only declared topics (never `#`). Reject `packet.retain` (audited `retained`). Audits reference `sub:<id>` only — never the raw topic. Over-quota drops flush one `mqtt:rate_limited:sub:<id>:n=<count>` at window end.
+- Trust model: QoS 0; broker ACL is the trust boundary; any authorized MQTT client can spoof `source`. Late-point counter out of scope; week-freeze invariants unchanged.
+
 ## Out of scope (later tranches)
 
-- Documents, blobs, FTS, MQTT, OS keyring, Argon2id, kill switch.
+- Documents, blobs, FTS, OS keyring, Argon2id, kill switch.
 - Brand-specific CSV mappings, JSON imports, column remapping.
 - Policy mode `filtered` (refused at mint in T1).

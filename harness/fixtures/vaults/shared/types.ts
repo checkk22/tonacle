@@ -32,6 +32,16 @@ export type VaultMutations = {
   skipWeekFreeze?: boolean;
   /** Report Apple Health import success without persisting (targets E). */
   skipPersistAppleHealth?: boolean;
+  /**
+   * MQTT: store invalid payloads as zeroed points and skip reject audits
+   * (targets scenario F1).
+   */
+  mqttStoreInvalid?: boolean;
+  /**
+   * MQTT: accept retained packets and skip import_keys-style dedupe
+   * (targets scenario F2).
+   */
+  mqttAcceptRetain?: boolean;
 };
 
 export type StoredEvent = IngestEvent & { id: string };

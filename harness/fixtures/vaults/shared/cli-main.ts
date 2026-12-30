@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, readFileSync, writeFileSync, readSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import type { VaultMutations } from "./types.js";
 import {
@@ -13,6 +13,7 @@ import {
 import { importAppleHealth } from "./apple-health.js";
 import { importCsv } from "./csv-week.js";
 import { handleMcpHttp } from "./mcp-http.js";
+import { parseFixtureMqttConfig, startFixtureMqttBridge } from "./mqtt-bridge.js";
 import type { Domain, McpTokenPolicy } from "../../../lib/contract.js";
 import { TEST_MASTER_PASSPHRASE } from "../../../lib/contract.js";
 
@@ -111,9 +112,21 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   const host = flag(argv, "--http-host") ?? "127.0.0.1";
   const port = Number(flag(argv, "--http-port") ?? "0");
   const readyFile = flag(argv, "--ready-file");
+  const mqttConfigPath = flag(argv, "--mqtt-config");
   if (!dataDir || !readyFile) throw new Error("serve requires --data-dir and --ready-file");
   const master = readMasterKey(argv);
   const vp = loadVault(dataDir, master, mutations);
+
+  let mqttStop: (() => Promise<void>) | undefined;
+  if (mqttConfigPath) {
+    const mode = statSync(mqttConfigPath).mode;
+    if ((mode & 0o077) !== 0) {
+      throw new Error("mqtt config file mode must deny group/other (e.g. 0600)");
+    }
+    const cfg = parseFixtureMqttConfig(readFileSync(mqttConfigPath, "utf8"));
+    const bridge = startFixtureMqttBridge(vp, cfg, mutations);
+    mqttStop = () => bridge.stop();
+  }
 
   const server = createServer((req, res) => {
     const handle = async () => {
@@ -160,7 +173,14 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   mkdirSync(path.dirname(readyFile), { recursive: true });
   writeFileSync(readyFile, `${JSON.stringify({ port: addr.port, baseUrl })}\n`);
 
-  const shutdown = () => server.close(() => process.exit(0));
+  const shutdown = () => {
+    const done = () => server.close(() => process.exit(0));
+    if (mqttStop) {
+      void mqttStop().then(done, done);
+      return;
+    }
+    done();
+  };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
 }

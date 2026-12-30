@@ -1,6 +1,6 @@
-# Architecture (Tranche 1)
+# Architecture (Tranche 1 + MQTT bridge)
 
-Tonacle is a sovereign personal-data vault with an MCP gateway. Tranche 1 ships the real `tonacle` binary: HTTP ingest, CSV admin import, MCP aggregate_only reads (`all` | `week`), hashed tokens in `control.db`, HMAC audit chain, revocation.
+Tonacle is a sovereign personal-data vault with an MCP gateway. Tranche 1 ships the real `tonacle` binary: HTTP ingest, CSV admin import, MCP aggregate_only reads (`all` | `week`), hashed tokens in `control.db`, HMAC audit chain, revocation. Tranche 2 adds an optional MQTT client ingest bridge (`--mqtt-config`).
 
 ## Module map
 
@@ -11,8 +11,9 @@ flowchart TB
     Admin
   end
 
-  subgraph server["src/vault — loopback HTTP + MCP"]
+  subgraph server["src/vault — loopback HTTP + MCP + MQTT client"]
     IngestHTTP["POST /ingest"]
+    MqttBridge["MQTT bridge"]
     McpHTTP["Streamable HTTP /mcp"]
   end
 
@@ -39,6 +40,8 @@ flowchart TB
   Admin --> Audit
   Admin --> DomainDbs
   IngestHTTP --> Ingest
+  MqttBridge --> DomainDbs
+  MqttBridge --> Audit
   McpHTTP --> Aggregate
   McpHTTP --> Tokens
   Ingest --> DomainDbs
@@ -67,14 +70,16 @@ flowchart TB
 
 ## Request flow
 
-- `POST /ingest`: the bearer token is verified, then each entry of `metrics` becomes one `metric` record. The optional `payload` is stored with `raw_notes`, which is never exposed.
+- `POST /ingest`: the bearer token is verified, then each entry of `metrics` becomes one `metric` record. The optional `payload` is stored with `raw_notes`, which is never exposed. Metric names use `METRIC_NAME_RE`.
+- MQTT (`--mqtt-config`): client to an external broker; exact-topic map; payload `{occurred_at,value}`; writes via the same `insertRecord` + sensitivity floor as `/ingest` (same `METRIC_NAME_RE`). Rejects audited as `mqtt:reject:<reason>:<topic>` (rate-limited).
 - `tonacle admin import-csv`: local CSV (`occurred_at,metric,value`); domain/source/sensitivity come from flags. Works while `serve` holds the DBs open. All-or-nothing; audited as `admin:import-csv` before commit. Prints `{imported,skipped,excluded_frozen}` (`excluded_frozen` = newly stored points whose week is already frozen for that metric).
 - `tonacle admin import-apple-health`: streaming Apple Health `export.xml` / zip; closed HealthKit map; rows streamed into one prepared-statement transaction; same import storage path, uniqueness, and `excluded_frozen` counter as CSV; audited as `admin:import-apple-health` before commit.
 - `POST /mcp`: stateless. Each request gets its own SDK server and a fresh token verification. `<domain>_aggregate` accepts only `{ "metric": string }`. Granularity (`all` | `week`), metric allowlist, and absolute `not_before` (Monday 00:00:00.000 UTC) are fixed on the MCP policy at mint. `week` returns a list of closed ISO UTC weeks in `content` (wrapped as `{ buckets }` in `structuredContent`), each frozen after first publish under that policy key (`frozen_weeks` `WITHOUT ROWID`, append-only, freeze in `BEGIN IMMEDIATE`). The `allow` audit row is written before the result is returned; any failure becomes the opaque denial.
 - Ingest tokens expire after 30 days unless `--expires-at` is given. A key file must have mode `0600`.
 
-## Scope (T1)
+## Scope (T1 + T2 MQTT)
 
 - Kind `metric`, mode `aggregate_only` only; policy requires `max_sensitivity`, `granularity`, `allowed_metrics`, and absolute Monday-UTC `not_before`
-- Week aggregates: threshold then full-week publish + durable freeze keyed by policy visibility
-- Out of scope: documents, blobs, FTS, MQTT, OS keyring, Argon2id, kill switch, `filtered` policies, brand-specific CSV mappings, sliding time windows
+- Week aggregates: threshold then full-week publish + durable freeze keyed by policy visibility; late points on a frozen week are stored but never published
+- MQTT: health domain only; no embedded broker; no late-point counter in this slice; metric names use `METRIC_NAME_RE`
+- Out of scope: documents, blobs, FTS, OS keyring, Argon2id, kill switch, `filtered` policies, brand-specific CSV mappings, sliding time windows

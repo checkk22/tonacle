@@ -49,10 +49,37 @@ export {
   withMcpSession,
   withOpenFd,
   withOpenMcp,
+  assertServeRefusesToStart,
   withTempServer,
   withVaultSession,
   withWorkspace,
 } from "./lifecycle.js";
+
+// MQTT ingest bridge (scenario F)
+export {
+  delay,
+  healthMqttConfig,
+  HARNESS_MQTT_ALLOW_PREFIX,
+  HARNESS_MQTT_RATE_LIMITED_PREFIX,
+  HARNESS_MQTT_REJECT_PREFIX,
+  HARNESS_MQTT_SOURCE,
+  HARNESS_MQTT_SUB_ID,
+  HARNESS_MQTT_TOPIC,
+  mqttAllowAuditId,
+  mqttRateLimitedAuditId,
+  mqttRejectAuditId,
+  publishMqttJson,
+  publishMqttRaw,
+  publishMqttRawBurst,
+  publishMqttWitnessSeries,
+  waitUntil,
+  withMqttBroker,
+  writeMqttConfigFile,
+} from "./mqtt-harness.js";
+export { startServer } from "./server.js";
+export { createWorkspace } from "./workspace.js";
+export { connectMcp } from "./mcp.js";
+export { dbByteLength } from "./disk.js";
 
 // Calls
 export {
@@ -73,6 +100,7 @@ export {
   emptyDomainsPolicy,
   expiredHealthPolicy,
   financeEventWithIban,
+  healthAggregatePolicy,
   healthEventsWithCanary,
   sensitivityDowngradeEvents,
   witnessHealthEvents,
