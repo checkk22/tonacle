@@ -48,7 +48,6 @@ import {
   openAuditLog,
 } from "./audit.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
-import { serveIsRunning } from "./serve-lock.js";
 import {
   MqttConflictError,
   mqttAllowAuditId,
@@ -334,9 +333,6 @@ export function openVault(
     resets: number;
   } {
     if (!allowReset) throw new Error("reset-audit requires --acknowledge-loss");
-    if (serveIsRunning(dataDir)) {
-      throw new Error("refuse reset-audit while serve is running");
-    }
     const previous = controlDb.readAuditAnchor();
     if (previous === undefined) throw new Error("audit anchor missing");
     const reset_at = new Date().toISOString();

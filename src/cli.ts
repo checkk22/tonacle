@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import type { MasterKeySource } from "./contracts/keys.js";
 import { MqttConfigSchema, type MqttConfig } from "./contracts/mqtt.js";
@@ -8,8 +8,8 @@ import { keyProvider } from "./vault/keys.js";
 import { startMqttBridge, type MqttBridge } from "./vault/mqtt-bridge.js";
 import {
   acquireServeLock,
-  releaseServeLock,
-  serveIsRunning,
+  tryAcquireExclusiveServeLock,
+  type HeldServeLock,
 } from "./vault/serve-lock.js";
 import { openVault, type Vault } from "./vault/vault.js";
 
@@ -166,40 +166,64 @@ async function main(argv: string[]): Promise<void> {
   assertLoopback(host);
   const port = integer(flags["http-port"] ?? "0", "http-port", 65535);
 
+  if (sub === "verify-audit" && !existsSync(dataDir)) {
+    throw new Error("data dir not found");
+  }
+
   if (sub === "reset-audit") {
     if (!flags["acknowledge-loss"]) {
       throw new Error("reset-audit requires --acknowledge-loss");
     }
-    if (serveIsRunning(dataDir)) {
+  }
+
+  let serveLock: HeldServeLock | undefined;
+  if (serving) {
+    // Flock before any vault write (openVault creates DBs) and before MQTT.
+    serveLock = await acquireServeLock(dataDir);
+  } else if (sub === "reset-audit") {
+    serveLock = await tryAcquireExclusiveServeLock(dataDir);
+    if (serveLock === undefined) {
       throw new Error("refuse reset-audit while serve is running");
     }
   }
 
-  const vault = openVault(dataDir, await keyProvider.resolveMasterKey(source), {
-    auditChainVerify: sub === "verify-audit",
-    allowAuditReset: sub === "reset-audit",
-  });
+  let vault: Vault;
+  try {
+    vault = openVault(dataDir, await keyProvider.resolveMasterKey(source), {
+      auditChainVerify: sub === "verify-audit",
+      allowAuditReset: sub === "reset-audit",
+    });
+  } catch (err) {
+    serveLock?.release();
+    throw err;
+  }
+
   if (!serving && run) {
     try {
       process.stdout.write(`${JSON.stringify(await run(vault, flags, applePath))}\n`);
     } finally {
       vault.close();
+      serveLock?.release();
     }
     return;
   }
 
-  acquireServeLock(dataDir);
-
   let mqttBridge: MqttBridge | undefined;
-  const mqttConfigPath = flags["mqtt-config"];
-  if (mqttConfigPath !== undefined) {
-    const mqttConfig = readMqttConfig(mqttConfigPath);
-    mqttBridge = startMqttBridge(mqttConfig, {
-      ingestPoint: (topic, occurred_at, value) => vault.ingestMqttPoint(topic, occurred_at, value),
-      audit: (decision, token_id) => {
-        vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
-      },
-    });
+  try {
+    const mqttConfigPath = flags["mqtt-config"];
+    if (mqttConfigPath !== undefined) {
+      const mqttConfig = readMqttConfig(mqttConfigPath);
+      mqttBridge = startMqttBridge(mqttConfig, {
+        ingestPoint: (topic, occurred_at, value) => vault.ingestMqttPoint(topic, occurred_at, value),
+        audit: (decision, token_id) => {
+          vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
+        },
+      });
+    }
+  } catch (err) {
+    serveLock?.release();
+    vault.close();
+    throw err;
   }
 
   const server = await startServer(vault, host, port);
@@ -216,7 +240,7 @@ async function main(argv: string[]): Promise<void> {
       if (mqttBridge) await mqttBridge.stop();
       await server.close();
       vault.close();
-      releaseServeLock(dataDir);
+      serveLock?.release();
     })();
   };
   process.once("SIGTERM", stop);

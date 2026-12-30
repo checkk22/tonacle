@@ -1,66 +1,112 @@
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import path from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, readSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 
-/** Marker file listing live serve PIDs (one per line). Mode 0600. */
+/**
+ * Exclusive coordination lock for `serve` / `reset-audit`.
+ *
+ * Node has no flock API. Rather than a fragile native addon, we hold an
+ * exclusive util-linux `flock(1)` on the *data directory* via a long-lived
+ * child (`sleep infinity`). Directory flock survives deletion of any
+ * `serve.lock` marker file, and PID reuse cannot block a legitimate reset.
+ * Multiple `serve` processes cannot share one data dir (exclusive).
+ */
 export const SERVE_LOCK_FILE = "serve.lock";
 
-export function serveLockPath(dataDir: string): string {
-  return path.join(dataDir, SERVE_LOCK_FILE);
-}
+export type HeldServeLock = {
+  release(): void;
+};
 
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    if (
-      err !== null &&
-      typeof err === "object" &&
-      "code" in err &&
-      (err as { code: unknown }).code === "EPERM"
-    ) {
-      return true;
+const READY = "x".charCodeAt(0);
+
+async function waitReady(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  const stdout = child.stdout;
+  if (!stdout) return false;
+  const fd = stdout.fd;
+  if (typeof fd !== "number" || fd < 0) {
+    // fd may be unavailable until the stream opens; fall back to 'data'.
+    return await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        cleanup();
+        resolve(false);
+      }, timeoutMs);
+      const onData = (chunk: Buffer) => {
+        if (chunk.includes(READY)) {
+          cleanup();
+          resolve(true);
+        }
+      };
+      const onExit = () => {
+        cleanup();
+        resolve(false);
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        stdout.off("data", onData);
+        child.off("exit", onExit);
+      };
+      stdout.on("data", onData);
+      child.on("exit", onExit);
+    });
+  }
+  const buf = Buffer.alloc(1);
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (child.exitCode !== null) return false;
+    try {
+      const n = readSync(fd, buf, 0, 1, null);
+      if (n === 1 && buf[0] === READY) return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EAGAIN" && code !== "EWOULDBLOCK") return false;
     }
-    return false;
+    await delay(10);
   }
+  return false;
 }
 
-function readPids(file: string): number[] {
-  if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .map((line) => Number(line.trim()))
-    .filter((pid) => Number.isInteger(pid) && pid > 0);
+function spawnFlock(dataDir: string, nonblock: boolean): ChildProcess {
+  const args = ["--exclusive"];
+  if (nonblock) args.push("--nonblock");
+  args.push(dataDir, "-c", "printf x; exec sleep infinity");
+  return spawn("flock", args, {
+    stdio: ["ignore", "pipe", "ignore"],
+  });
 }
 
-function writePids(file: string, pids: number[]): void {
-  const live = [...new Set(pids)].filter(pidAlive);
-  if (live.length === 0) {
-    if (existsSync(file)) unlinkSync(file);
-    return;
+/** Take an exclusive flock on the data directory before any vault write. */
+export async function acquireServeLock(dataDir: string): Promise<HeldServeLock> {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const child = spawnFlock(dataDir, true);
+  const ok = await waitReady(child, 5_000);
+  if (!ok) {
+    child.kill("SIGKILL");
+    throw new Error("serve lock unavailable");
   }
-  writeFileSync(file, `${live.join("\n")}\n`, { mode: 0o600 });
+  return {
+    release() {
+      if (child.exitCode === null) child.kill("SIGTERM");
+    },
+  };
 }
 
-/** True when at least one live serve process is listed for this vault. */
-export function serveIsRunning(dataDir: string): boolean {
-  const file = serveLockPath(dataDir);
-  const live = readPids(file).filter(pidAlive);
-  writePids(file, live);
-  return live.length > 0;
-}
-
-export function acquireServeLock(dataDir: string): void {
-  const file = serveLockPath(dataDir);
-  const pids = readPids(file).filter(pidAlive);
-  pids.push(process.pid);
-  writePids(file, pids);
-}
-
-export function releaseServeLock(dataDir: string): void {
-  const file = serveLockPath(dataDir);
-  writePids(
-    file,
-    readPids(file).filter((pid) => pid !== process.pid),
-  );
+/**
+ * Non-blocking exclusive try for reset-audit. Returns undefined when serve
+ * (or another reset) already holds the directory flock.
+ */
+export async function tryAcquireExclusiveServeLock(
+  dataDir: string,
+): Promise<HeldServeLock | undefined> {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const child = spawnFlock(dataDir, true);
+  const ok = await waitReady(child, 2_000);
+  if (!ok) {
+    child.kill("SIGKILL");
+    return undefined;
+  }
+  return {
+    release() {
+      if (child.exitCode === null) child.kill("SIGTERM");
+    },
+  };
 }

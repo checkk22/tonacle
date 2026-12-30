@@ -32,7 +32,6 @@ import {
   MAX_ANCHOR_RECOVER,
   openAuditLog,
 } from "../../src/vault/audit.js";
-import { SERVE_LOCK_FILE } from "../../src/vault/serve-lock.js";
 import { openVault } from "../../src/vault/vault.js";
 
 const MASTER = Buffer.from("unit-test-master");
@@ -463,12 +462,6 @@ describe("audit chain anchor in control.db", () => {
   it("reset-audit starts a new chain with a permanent audit_reset entry", () => {
     const vaultDir = opened();
     unlinkSync(path.join(vaultDir, "audit.db"));
-    writeFileSync(path.join(vaultDir, SERVE_LOCK_FILE), "1\n", { mode: 0o600 });
-    expect(() =>
-      openVault(vaultDir, MASTER, { allowAuditReset: true }).resetAudit(),
-    ).toThrow(/serve is running/);
-    unlinkSync(path.join(vaultDir, SERVE_LOCK_FILE));
-
     const vault = openVault(vaultDir, MASTER, { allowAuditReset: true });
     const result = vault.resetAudit();
     expect(result.ok).toBe(true);
