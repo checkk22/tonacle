@@ -14,6 +14,7 @@ export type AppleHealthReport = {
   excluded_frozen: number;
   deduped: number;
   replaced: number;
+  stale_export_skipped: number;
   partial_day_excluded: number;
 };
 

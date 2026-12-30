@@ -34,6 +34,32 @@ CREATE TABLE IF NOT EXISTS import_keys (
   UNIQUE (source, metric, occurred_at)
 );
 
+-- Apple Health derived daily totals (steps / sleep_minutes / active_energy).
+-- Only these rows may be replaced by a later export; raw CSV/MQTT/ingest points
+-- never appear here. export_at is the ExportDate instant that produced the total.
+CREATE TABLE IF NOT EXISTS derived_daily_points (
+  record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id),
+  source TEXT NOT NULL,
+  metric TEXT NOT NULL,
+  local_day TEXT NOT NULL,
+  export_at TEXT NOT NULL,
+  UNIQUE (source, metric, local_day)
+);
+
+CREATE TRIGGER IF NOT EXISTS derived_daily_points_no_delete
+BEFORE DELETE ON derived_daily_points
+BEGIN
+  SELECT RAISE(ABORT, 'derived_daily_points delete forbidden');
+END;
+
+-- Blocks INSERT OR REPLACE / REPLACE INTO / ON CONFLICT DO UPDATE (implicit DELETE).
+CREATE TRIGGER IF NOT EXISTS derived_daily_points_no_replace
+BEFORE INSERT ON derived_daily_points
+WHEN EXISTS (SELECT 1 FROM derived_daily_points WHERE record_id = NEW.record_id)
+BEGIN
+  SELECT RAISE(ABORT, 'derived_daily_points replace forbidden');
+END;
+
 CREATE TABLE IF NOT EXISTS tombstones (
   record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id),
   tombstoned_at TEXT NOT NULL,

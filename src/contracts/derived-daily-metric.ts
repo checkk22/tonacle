@@ -1,6 +1,7 @@
 /**
  * Closed set of Apple Health metrics that become one noon-UTC point per local day.
- * Only these may replace an unfrozen existing import key; point metrics never replace.
+ * Storage marks those rows in `derived_daily_points`; only an origin-tagged row
+ * may be replaced by a later export. Point metrics and raw CSV/MQTT/ingest never replace.
  */
 export const DERIVED_DAILY_METRICS = ["steps", "sleep_minutes", "active_energy"] as const;
 

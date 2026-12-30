@@ -1,6 +1,8 @@
 export * from "./domain.js";
 export type { DomainDb, DomainBoundOp } from "./domain-db.js";
 export * from "./aggregate.js";
+export * from "./apple-health-source.js";
+export * from "./derived-daily-metric.js";
 export * from "./denial.js";
 export * from "./metric-name.js";
 export * from "./sensitivity.js";

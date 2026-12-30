@@ -126,6 +126,9 @@ export function assertDomainSchema(db: SealedSqlCipherDb): void {
     "frozen_weeks_no_update",
     "frozen_weeks_no_delete",
     "frozen_weeks_no_replace",
+    "derived_daily_points",
+    "derived_daily_points_no_delete",
+    "derived_daily_points_no_replace",
   ]) {
     if (!names.has(required)) refuse();
   }

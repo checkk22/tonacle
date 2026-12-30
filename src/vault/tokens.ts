@@ -1,5 +1,9 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
+import {
+  RESERVED_APPLE_HEALTH_SOURCE,
+  isReservedAppleHealthSource,
+} from "../contracts/apple-health-source.js";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
 import { McpPolicySchema, type AggregateOnlyPolicy } from "../contracts/policy.js";
 import {
@@ -138,6 +142,9 @@ export function createTokenService(db: SealedSqlCipherDb): TokenService {
       return mint("mcp", policy, policy.expires_at);
     },
     mintIngest(domain, source, expiresAt) {
+      if (isReservedAppleHealthSource(source)) {
+        throw new Error(`source "${RESERVED_APPLE_HEALTH_SOURCE}" is reserved`);
+      }
       const grant = IngestGrantSchema.safeParse({
         domain,
         source,

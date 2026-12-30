@@ -9,7 +9,7 @@ import {
   publishedPointCount,
 } from "../contracts/aggregate.js";
 import type { AuditDecision } from "../contracts/audit.js";
-import { DERIVED_DAILY_METRIC_SET } from "../contracts/derived-daily-metric.js";
+import { RESERVED_APPLE_HEALTH_SOURCE, isReservedAppleHealthSource } from "../contracts/apple-health-source.js";
 import { CLOSED_DOMAINS, DATA_FILES } from "../contracts/domain.js";
 import { CONTROL_DB_FILE } from "../contracts/keys.js";
 import { AggregatePayloadSchema } from "../contracts/policy.js";
@@ -502,6 +502,7 @@ export function openVault(
     const parsed = IngestEventSchema.safeParse(json);
     if (!parsed.success) return deny(token_id);
     const { domain, source, occurred_at, metrics, raw_notes, payload } = parsed.data;
+    if (isReservedAppleHealthSource(source)) return deny(token_id);
     const sensitivity = applySensitivityFloor(domain, "metric", parsed.data.sensitivity);
     // `payload` has no slot in MetricRecord; keep it in the never-exposed notes.
     const notes =
@@ -578,6 +579,9 @@ export function openVault(
       audit.appendNow({ decision, token_id: IMPORT_AUDIT_TOKEN_ID, ts: new Date().toISOString() });
     };
     try {
+      if (isReservedAppleHealthSource(opts.source)) {
+        throw new CsvImportError(`source "${RESERVED_APPLE_HEALTH_SOURCE}" is reserved`);
+      }
       const domain = CLOSED_DOMAINS.find((d) => d === opts.domain);
       if (!domain) throw new CsvImportError("invalid --domain");
       const requested = SensitivitySchema.safeParse(opts.sensitivity);
@@ -625,10 +629,10 @@ export function openVault(
      */
     todayUtcDay?: string;
   }) {
-    const log = (decision: AuditDecision) => {
+    const log = (decision: AuditDecision, token_id = APPLE_HEALTH_AUDIT_TOKEN_ID) => {
       audit.appendNow({
         decision,
-        token_id: APPLE_HEALTH_AUDIT_TOKEN_ID,
+        token_id,
         ts: new Date().toISOString(),
       });
     };
@@ -644,6 +648,7 @@ export function openVault(
         value: number,
         occurred_at: string,
         sensitivityIn: AppleHealthRow["sensitivity"],
+        derivedDaily?: { localDay: string; exportAt: string },
       ) => {
         const sensitivity = applySensitivityFloor(domain, "metric", sensitivityIn).value;
         return {
@@ -658,6 +663,7 @@ export function openVault(
             tombstoned_at: null,
           },
           point: { metric, value, ts: occurred_at },
+          ...(derivedDaily !== undefined ? { derivedDaily } : {}),
         };
       };
       const rollup = new AppleHealthDailyRollup();
@@ -668,20 +674,32 @@ export function openVault(
           parsed = await streamAppleHealthExport(opts.file, (row) => {
             rollup.observe(row);
           });
-          rollup.finalize(parsed.exportLocalDay, todayUtcDay, opts.skipDedupe === true);
+          rollup.finalize(
+            parsed.exportAt,
+            parsed.exportLocalDay,
+            todayUtcDay,
+            opts.skipDedupe === true,
+          );
           await streamAppleHealthExport(opts.file, (row) => {
             if (!rollup.keepPoint(row)) return;
             accept(toEntry(row.metric, row.value, row.occurred_at, row.sensitivity));
           });
           for (const point of rollup.cumulativePoints()) {
-            accept(toEntry(point.metric, point.value, point.occurred_at, point.sensitivity));
+            accept(
+              toEntry(point.metric, point.value, point.occurred_at, point.sensitivity, {
+                localDay: point.localDay,
+                exportAt: parsed!.exportAt,
+              }),
+            );
           }
         },
         () => new AppleHealthImportError("conflicting value for an existing point"),
         () => log("allow"),
-        { replaceUnfrozenDerivedDaily: DERIVED_DAILY_METRIC_SET },
       );
       if (!parsed) throw new AppleHealthImportError("import failed");
+      if (counts.replaced > 0) {
+        log("allow", `${APPLE_HEALTH_AUDIT_TOKEN_ID}:replaced=${counts.replaced}`);
+      }
       return {
         read: parsed.read,
         imported: counts.imported,
@@ -691,6 +709,7 @@ export function openVault(
         excluded_frozen: counts.excluded_frozen,
         deduped: rollup.deduped,
         replaced: counts.replaced,
+        stale_export_skipped: counts.stale_export_skipped,
         partial_day_excluded: rollup.partial_day_excluded,
       };
     } catch (err) {

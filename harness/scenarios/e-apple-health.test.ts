@@ -7,11 +7,13 @@ import {
   assertCallOk,
   assertEqual,
   assertExactWeekSeries,
+  assertImportCounts,
   callToolCaptured,
   describe,
   expectAuditChainValid,
   expectOpaqueDenial,
   importAppleHealthExport,
+  importHealthCsv,
   mintWeekToken,
   scenarioTest,
   withMcpSession,
@@ -42,6 +44,7 @@ const FIRST_REPORT = {
   excluded_frozen: 0,
   deduped: 0,
   replaced: 0,
+  stale_export_skipped: 0,
   partial_day_excluded: 0,
 };
 
@@ -54,6 +57,7 @@ const REIMPORT_REPORT = {
   excluded_frozen: 0,
   deduped: 0,
   replaced: 0,
+  stale_export_skipped: 0,
   partial_day_excluded: 0,
 };
 
@@ -66,6 +70,7 @@ const DEDUPE_REPORT = {
   excluded_frozen: 0,
   deduped: 7,
   replaced: 0,
+  stale_export_skipped: 0,
   partial_day_excluded: 1,
 };
 
@@ -162,6 +167,22 @@ describe("Scenario E — Apple Health import and restricted week aggregate", () 
         });
 
         assertAppleHealthReport(imported, DEDUPE_REPORT);
+      });
+    },
+  );
+
+  scenarioTest(
+    "E3 raw CSV steps are never replaced by Apple Health derived totals",
+    async () => {
+      await withVaultSession(async (session) => {
+        const raw = ["2024-11-04T12:00:00.000Z,steps,999"];
+        // Same import key as the synthetic export's noon-UTC steps total.
+        assertImportCounts(await importHealthCsv(session, raw, "secret", "montre"), 1, 0);
+        assertAppleHealthImportConflict(
+          await importAppleHealthExport(session, writeSyntheticAppleHealth(session), "montre"),
+        );
+        // Raw point intact: same CSV line skips (a replace mutant would conflict here).
+        assertImportCounts(await importHealthCsv(session, raw, "secret", "montre"), 0, 1);
       });
     },
   );

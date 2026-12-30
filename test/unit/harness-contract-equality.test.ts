@@ -16,6 +16,7 @@ import {
   AGGREGATE_GRANULARITIES as HarnessGran,
   APPLE_HEALTH_AUDIT_TOKEN_ID as HarnessAppleId,
   IMPORT_AUDIT_TOKEN_ID as HarnessImportId,
+  RESERVED_APPLE_HEALTH_SOURCE as HarnessReservedSource,
   MAX_ALLOWED_METRICS as HarnessMaxMetrics,
   MQTT_ALLOW_AUDIT_PREFIX as HarnessMqttAllow,
   MQTT_RATE_LIMITED_AUDIT_PREFIX as HarnessMqttRate,
@@ -34,6 +35,7 @@ import {
   MQTT_RATE_LIMITED_AUDIT_PREFIX as ProductMqttRate,
   MQTT_REJECT_AUDIT_PREFIX as ProductMqttReject,
 } from "../../src/contracts/mqtt.js";
+import { RESERVED_APPLE_HEALTH_SOURCE as ProductReservedSource } from "../../src/contracts/apple-health-source.js";
 import { IMPORT_AUDIT_TOKEN_ID as ProductImportId } from "../../src/vault/csv-import.js";
 import { APPLE_HEALTH_AUDIT_TOKEN_ID as ProductAppleId } from "../../src/vault/apple-health-parse.js";
 
@@ -52,6 +54,7 @@ describe("product contracts ≡ harness frozen contract", () => {
     expect(ProductMaxMetrics).toBe(HarnessMaxMetrics);
     expect(ProductImportId).toBe(HarnessImportId);
     expect(ProductAppleId).toBe(HarnessAppleId);
+    expect(ProductReservedSource).toBe(HarnessReservedSource);
   });
 
   it("MQTT audit id prefixes", () => {

@@ -18,11 +18,17 @@
  * Classification prefers the `device` attribute (model Watch / iPhone) when
  * present; otherwise the sourceName.
  *
- * Closed days only: localDay < cutoff, where cutoff is
- * `min(ExportDate local day, today UTC)` (today alone when ExportDate is absent).
- * `partial_day_excluded` counts distinct local days at or after the cutoff.
+ * Closed days only: localDay < min(ExportDate local day, today UTC). The last
+ * local day before ExportDate is closed only when ExportDate is strictly after
+ * that day's end in the sample timezone. `partial_day_excluded` counts distinct
+ * local days that are not closed.
  */
-import { closedDayCutoff, dailyOccurredAt } from "./apple-health-dates.js";
+import {
+  closedDayCutoff,
+  dailyOccurredAt,
+  dayBeforeUtc,
+  localDayEndUtc,
+} from "./apple-health-dates.js";
 import type { AppleHealthRow } from "./apple-health-parse.js";
 
 export type SourceKind = "watch" | "other_wearable" | "phone";
@@ -31,6 +37,7 @@ export type DailyDerivedPoint = {
   readonly metric: string;
   readonly value: number;
   readonly occurred_at: string;
+  readonly localDay: string;
   readonly sensitivity: AppleHealthRow["sensitivity"];
 };
 
@@ -43,6 +50,7 @@ type SourceAgg = {
   sensitivity: AppleHealthRow["sensitivity"];
   metric: string;
   localDay: string;
+  utcOffsetMinutes: number;
 };
 
 /**
@@ -94,16 +102,24 @@ function pickWinningSource(groups: readonly SourceAgg[]): string {
 
 export class AppleHealthDailyRollup {
   private readonly groups = new Map<string, SourceAgg>();
+  /** localDay → distinct sample offsets observed that day. */
+  private readonly dayOffsets = new Map<string, Set<number>>();
   private cutoff: string | undefined;
+  private lastBeforeExport: string | undefined;
+  private exportAt: string | undefined;
   private skipDedupe = false;
   private finalized = false;
   /** metric\0day → winning sourceName (empty string means keep all sources). */
   private readonly winners = new Map<string, string>();
   deduped = 0;
-  /** Distinct local days at or after the closed-day cutoff. */
+  /** Distinct local days that are not closed. */
   partial_day_excluded = 0;
 
   observe(row: AppleHealthRow): void {
+    const offsets = this.dayOffsets.get(row.localDay);
+    if (offsets) offsets.add(row.utcOffsetMinutes);
+    else this.dayOffsets.set(row.localDay, new Set([row.utcOffsetMinutes]));
+
     const key = groupKey(row.metric, row.localDay, row.sourceName);
     const cur = this.groups.get(key);
     if (cur) {
@@ -120,19 +136,25 @@ export class AppleHealthDailyRollup {
       sensitivity: row.sensitivity,
       metric: row.metric,
       localDay: row.localDay,
+      utcOffsetMinutes: row.utcOffsetMinutes,
     });
   }
 
   /**
+   * @param exportAt canonical UTC ExportDate instant (required).
+   * @param exportLocalDay ExportDate local calendar day.
    * @param todayUtcDay UTC calendar day `YYYY-MM-DD` (injected; never read from the clock here).
    */
   finalize(
-    exportLocalDay: string | undefined,
+    exportAt: string,
+    exportLocalDay: string,
     todayUtcDay: string,
     skipDedupe = false,
   ): void {
     this.skipDedupe = skipDedupe;
+    this.exportAt = exportAt;
     this.cutoff = closedDayCutoff(exportLocalDay, todayUtcDay);
+    this.lastBeforeExport = dayBeforeUtc(exportLocalDay);
     this.deduped = 0;
     this.partial_day_excluded = 0;
     this.winners.clear();
@@ -140,7 +162,7 @@ export class AppleHealthDailyRollup {
     const partialDays = new Set<string>();
     const byDay = new Map<string, SourceAgg[]>();
     for (const g of this.groups.values()) {
-      if (this.cutoff !== undefined && g.localDay >= this.cutoff) {
+      if (!this.dayIsClosed(g.localDay)) {
         partialDays.add(g.localDay);
         continue;
       }
@@ -165,11 +187,28 @@ export class AppleHealthDailyRollup {
     this.finalized = true;
   }
 
+  /**
+   * A local day is closed when it is before `min(ExportDate, today)` and, for
+   * the last day before ExportDate, when ExportDate is after that day's end in
+   * every observed sample timezone for that day.
+   */
+  private dayIsClosed(localDay: string): boolean {
+    if (this.cutoff === undefined || this.exportAt === undefined) return false;
+    if (localDay >= this.cutoff) return false;
+    if (localDay !== this.lastBeforeExport) return true;
+    const offsets = this.dayOffsets.get(localDay);
+    if (offsets === undefined || offsets.size === 0) return false;
+    for (const off of offsets) {
+      if (!(this.exportAt > localDayEndUtc(localDay, off))) return false;
+    }
+    return true;
+  }
+
   /** Point-metric samples from the winning source on a closed day. */
   keepPoint(row: AppleHealthRow): boolean {
     if (!this.finalized) throw new Error("rollup not finalized");
     if (row.kind !== "point") return false;
-    if (this.cutoff !== undefined && row.localDay >= this.cutoff) return false;
+    if (!this.dayIsClosed(row.localDay)) return false;
     if (this.skipDedupe) return true;
     return this.winners.get(dayKey(row.metric, row.localDay)) === row.sourceName;
   }
@@ -179,11 +218,16 @@ export class AppleHealthDailyRollup {
     if (!this.finalized) throw new Error("rollup not finalized");
     const totals = new Map<
       string,
-      { metric: string; localDay: string; value: number; sensitivity: AppleHealthRow["sensitivity"] }
+      {
+        metric: string;
+        localDay: string;
+        value: number;
+        sensitivity: AppleHealthRow["sensitivity"];
+      }
     >();
     for (const g of this.groups.values()) {
       if (g.kind !== "cumulative") continue;
-      if (this.cutoff !== undefined && g.localDay >= this.cutoff) continue;
+      if (!this.dayIsClosed(g.localDay)) continue;
       const dk = dayKey(g.metric, g.localDay);
       const winner = this.winners.get(dk);
       if (winner === undefined) continue;
@@ -205,6 +249,7 @@ export class AppleHealthDailyRollup {
         metric: t.metric,
         value: t.value,
         occurred_at: dailyOccurredAt(t.localDay),
+        localDay: t.localDay,
         sensitivity: t.sensitivity,
       });
     }

@@ -42,6 +42,11 @@ export type VaultMutations = {
    */
   replaceAnyAppleHealthMetric?: boolean;
   /**
+   * Replace derived daily metrics without checking that the existing row was
+   * origin-tagged as Apple Health derived (targets E3).
+   */
+  replaceWithoutDerivedOrigin?: boolean;
+  /**
    * MQTT: store invalid payloads as zeroed points and skip reject audits
    * (targets scenario F1).
    */
@@ -58,7 +63,11 @@ export type VaultMutations = {
   serveReleaseFlockFirst?: boolean;
 };
 
-export type StoredEvent = IngestEvent & { id: string };
+export type StoredEvent = IngestEvent & {
+  id: string;
+  /** Canonical UTC ExportDate when this row is an Apple Health derived daily total. */
+  derived_export_at?: string;
+};
 
 export type FrozenWeekRow = {
   metric: string;

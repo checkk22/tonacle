@@ -12,6 +12,8 @@ export type AppleInstant = {
   readonly utc: string;
   /** Local calendar day from the wall-clock date in the export (`YYYY-MM-DD`). */
   readonly localDay: string;
+  /** Minutes east of UTC (e.g. -480 for `-0800`). */
+  readonly utcOffsetMinutes: number;
 };
 
 /** Parse an Apple Health `startDate` / `endDate` / `ExportDate`. */
@@ -34,7 +36,9 @@ export function parseAppleHealthInstant(value: string): AppleInstant | undefined
   }
   const utc = normalizeInstant(`${day}T${time}${sign}${hh}:${mm}`);
   if (utc === undefined) return undefined;
-  return { utc, localDay: day };
+  const utcOffsetMinutes =
+    (sign === "-" ? -1 : 1) * (Number(hh) * 60 + Number(mm));
+  return { utc, localDay: day, utcOffsetMinutes };
 }
 
 /** Parse to canonical UTC only (legacy helper). */
@@ -63,13 +67,32 @@ export function utcTodayDay(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
-/** Closed-day cutoff: `min(exportLocalDay, todayUtcDay)`, or today when ExportDate is absent. */
-export function closedDayCutoff(
-  exportLocalDay: string | undefined,
-  todayUtcDay: string,
-): string {
-  if (exportLocalDay !== undefined && exportLocalDay < todayUtcDay) {
-    return exportLocalDay;
-  }
-  return todayUtcDay;
+/** Closed-day calendar ceiling: `min(exportLocalDay, todayUtcDay)`. */
+export function closedDayCutoff(exportLocalDay: string, todayUtcDay: string): string {
+  return exportLocalDay < todayUtcDay ? exportLocalDay : todayUtcDay;
+}
+
+/** Previous UTC calendar day (`YYYY-MM-DD`). */
+export function dayBeforeUtc(day: string): string {
+  const parts = day.split("-");
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  const d = Number(parts[2]);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Exclusive end of a local calendar day as a canonical UTC instant.
+ * Local midnight of the next day in a zone with `utcOffsetMinutes` east of UTC.
+ */
+export function localDayEndUtc(localDay: string, utcOffsetMinutes: number): string {
+  const parts = localDay.split("-");
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  const d = Number(parts[2]);
+  const nextLocalMidnightUtcMs =
+    Date.UTC(y, m - 1, d + 1, 0, 0, 0) - utcOffsetMinutes * 60_000;
+  return new Date(nextLocalMidnightUtcMs).toISOString();
 }

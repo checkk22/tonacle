@@ -2,10 +2,7 @@ import { hkdfSync } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import Database from "better-sqlite3-multiple-ciphers";
 import { isoWeekUtc } from "../contracts/aggregate.js";
-import {
-  isDerivedDailyMetric,
-  type DerivedDailyMetric,
-} from "../contracts/derived-daily-metric.js";
+import { isDerivedDailyMetric } from "../contracts/derived-daily-metric.js";
 import type { Domain } from "../contracts/domain.js";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
 import { HKDF, SQLCIPHER } from "../contracts/keys.js";
@@ -77,22 +74,29 @@ export type ImportCounts = {
    */
   excluded_frozen: number;
   /**
-   * Existing import keys whose value was updated because the metric is in
-   * `replaceUnfrozenDerivedDaily` and the ISO week is not frozen.
-   * Always 0 for CSV / MQTT / ingest and for point metrics.
+   * Existing derived-daily import keys whose value was updated by a later
+   * ExportDate. Always 0 for CSV / MQTT / ingest and for point metrics.
    */
   replaced: number;
+  /**
+   * Existing derived-daily keys ignored because the incoming ExportDate is
+   * older than or equal to the ExportDate that produced the stored total.
+   */
+  stale_export_skipped: number;
 };
+
+/** Provenance for an Apple Health derived daily total (origin-tagged in SQL). */
+export type DerivedDailyOrigin = {
+  readonly localDay: string;
+  /** Canonical UTC ExportDate instant that produced this total. */
+  readonly exportAt: string;
+};
+
 export type ImportEntry = {
   row: RecordRow;
   point: { metric: string; value: number; ts: string };
-};
-export type ImportMetricOptions = {
-  /**
-   * Closed set of derived daily metrics that may replace an unfrozen point on
-   * value mismatch. Point metrics are never in this set; CSV/MQTT omit it.
-   */
-  readonly replaceUnfrozenDerivedDaily?: ReadonlySet<DerivedDailyMetric>;
+  /** Present only for Apple Health derived daily totals. */
+  readonly derivedDaily?: DerivedDailyOrigin;
 };
 
 /** Owner-only DB file. SQLite gives new journal/WAL/shm files the same mode. */
@@ -178,7 +182,6 @@ export type SealedSqlCipherDb = {
     produce: (accept: (entry: ImportEntry) => void) => Promise<void>,
     onConflict: (index: number) => Error,
     beforeCommit: () => void,
-    opts?: ImportMetricOptions,
   ): Promise<ImportCounts>;
   /** Visible live points in insertion order (`ts >= notBefore`). */
   listMetricPoints(
@@ -257,6 +260,9 @@ function seal(raw: RawDb): SealedSqlCipherDb {
   let stmtInsertMetricPoint: NamedStmt | undefined;
   let stmtFindImportKey: PositionalStmt | undefined;
   let stmtClaimImportKey: PositionalStmt | undefined;
+  let stmtFindDerived: PositionalStmt | undefined;
+  let stmtClaimDerived: PositionalStmt | undefined;
+  let stmtUpdateDerivedExport: PositionalStmt | undefined;
   let stmtWeekFrozen: PositionalStmt | undefined;
   let stmtUpdatePoint: PositionalStmt | undefined;
   let stmtUpdatePayload: PositionalStmt | undefined;
@@ -289,6 +295,25 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     ) as PositionalStmt;
     return stmtClaimImportKey;
   };
+  const findDerivedStmt = (): PositionalStmt => {
+    stmtFindDerived ??= raw.prepare(
+      `SELECT export_at AS export_at FROM derived_daily_points WHERE record_id = ?`,
+    ) as PositionalStmt;
+    return stmtFindDerived;
+  };
+  const claimDerivedStmt = (): PositionalStmt => {
+    stmtClaimDerived ??= raw.prepare(
+      `INSERT INTO derived_daily_points (record_id, source, metric, local_day, export_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    ) as PositionalStmt;
+    return stmtClaimDerived;
+  };
+  const updateDerivedExportStmt = (): PositionalStmt => {
+    stmtUpdateDerivedExport ??= raw.prepare(
+      `UPDATE derived_daily_points SET export_at = ? WHERE record_id = ?`,
+    ) as PositionalStmt;
+    return stmtUpdateDerivedExport;
+  };
   const weekFrozenStmt = (): PositionalStmt => {
     stmtWeekFrozen ??= raw.prepare(
       `SELECT 1 AS hit FROM frozen_weeks WHERE metric = ? AND week = ? LIMIT 1`,
@@ -308,14 +333,21 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     return stmtUpdatePayload;
   };
 
+  const emptyCounts = (): ImportCounts => ({
+    imported: 0,
+    skipped: 0,
+    excluded_frozen: 0,
+    replaced: 0,
+    stale_export_skipped: 0,
+  });
+
   const acceptImportEntry = (
     entry: ImportEntry,
     index: number,
     counts: ImportCounts,
     onConflict: (index: number) => Error,
-    replaceUnfrozenDerivedDaily: ReadonlySet<DerivedDailyMetric> | undefined,
   ): void => {
-    const { row, point } = entry;
+    const { row, point, derivedDaily } = entry;
     const known = findImportKeyStmt().get(row.source, point.metric, row.occurred_at) as
       | { record_id: string; value: number; sensitivity: string }
       | undefined;
@@ -324,24 +356,46 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         counts.skipped += 1;
         return;
       }
-      const week = isoWeekUtc(new Date(point.ts));
+      // Replace only origin-tagged derived daily rows — never a raw CSV/MQTT/ingest point.
       if (
-        replaceUnfrozenDerivedDaily !== undefined &&
-        isDerivedDailyMetric(point.metric) &&
-        replaceUnfrozenDerivedDaily.has(point.metric) &&
-        known.sensitivity === row.sensitivity &&
-        !weekFrozenStmt().get(point.metric, week)
+        derivedDaily !== undefined &&
+        isDerivedDailyMetric(point.metric)
       ) {
-        updatePointStmt().run(point.value, known.record_id);
-        updatePayloadStmt().run(row.payload_json, known.record_id);
-        counts.replaced += 1;
-        return;
+        const origin = findDerivedStmt().get(known.record_id) as
+          | { export_at: string }
+          | undefined;
+        if (origin) {
+          if (derivedDaily.exportAt <= origin.export_at) {
+            counts.stale_export_skipped += 1;
+            return;
+          }
+          const week = isoWeekUtc(new Date(point.ts));
+          if (
+            known.sensitivity === row.sensitivity &&
+            !weekFrozenStmt().get(point.metric, week)
+          ) {
+            updatePointStmt().run(point.value, known.record_id);
+            updatePayloadStmt().run(row.payload_json, known.record_id);
+            updateDerivedExportStmt().run(derivedDaily.exportAt, known.record_id);
+            counts.replaced += 1;
+            return;
+          }
+        }
       }
       throw onConflict(index);
     }
     insertRecordStmt().run(row);
     insertMetricPointStmt().run({ record_id: row.id, ...point });
     claimImportKeyStmt().run(row.source, point.metric, row.occurred_at, row.id);
+    if (derivedDaily !== undefined && isDerivedDailyMetric(point.metric)) {
+      claimDerivedStmt().run(
+        row.id,
+        row.source,
+        point.metric,
+        derivedDaily.localDay,
+        derivedDaily.exportAt,
+      );
+    }
     counts.imported += 1;
     const week = isoWeekUtc(new Date(point.ts));
     if (weekFrozenStmt().get(point.metric, week)) counts.excluded_frozen += 1;
@@ -552,26 +606,25 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     importMetricRecords(entries, onConflict, beforeCommit): ImportCounts {
       return raw
         .transaction(() => {
-          const counts = { imported: 0, skipped: 0, excluded_frozen: 0, replaced: 0 };
+          const counts = emptyCounts();
           entries.forEach((entry, index) => {
-            acceptImportEntry(entry, index, counts, onConflict, undefined);
+            acceptImportEntry(entry, index, counts, onConflict);
           });
           beforeCommit();
           return counts;
         })
         .immediate();
     },
-    async importMetricRecordsStreaming(produce, onConflict, beforeCommit, opts): Promise<ImportCounts> {
+    async importMetricRecordsStreaming(produce, onConflict, beforeCommit): Promise<ImportCounts> {
       // Explicit BEGIN so the async sax producer can accept() between ticks.
       raw.exec("BEGIN IMMEDIATE");
-      const counts = { imported: 0, skipped: 0, excluded_frozen: 0, replaced: 0 };
-      const replaceUnfrozenDerivedDaily = opts?.replaceUnfrozenDerivedDaily;
+      const counts = emptyCounts();
       let index = 0;
       try {
         // Bound page cache during large streaming imports (keeps RSS predictable).
         raw.pragma("cache_size=-65536"); // 64 MiB
         await produce((entry) => {
-          acceptImportEntry(entry, index, counts, onConflict, replaceUnfrozenDerivedDaily);
+          acceptImportEntry(entry, index, counts, onConflict);
           index += 1;
         });
         beforeCommit();

@@ -141,7 +141,13 @@ const MUTANTS = [
     id: "apple-health-replace-point",
     bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-point/cli.js",
     target: "E1",
-    reason: '"replaced":1,"partial_day_excluded":0}',
+    reason: '"replaced":1,"stale_export_skipped":0,"partial_day_excluded":0}',
+  },
+  {
+    id: "apple-health-replace-without-origin",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-without-origin/cli.js",
+    target: "E3",
+    reason: '"replaced":1,"stale_export_skipped":0,"partial_day_excluded":0}',
   },
   {
     id: "apple-health-no-dedupe",

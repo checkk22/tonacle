@@ -21,7 +21,6 @@ import {
   type FrozenWeekRow,
   type ImportCounts,
   type ImportEntry,
-  type ImportMetricOptions,
   type MetricStats,
   type SealedSqlCipherDb,
 } from "./sqlcipher.js";
@@ -61,7 +60,6 @@ export type DomainStore = DomainStoragePort<Domain> & {
     produce: (accept: (entry: ImportEntry) => void) => Promise<void>,
     onConflict: (index: number) => Error,
     beforeCommit: () => void,
-    opts?: ImportMetricOptions,
   ): Promise<ImportCounts>;
   close(): void;
 };
@@ -143,8 +141,8 @@ export function openDomainStore(
         beforeCommit,
       );
     },
-    importRecordsStreaming(db, produce, onConflict, beforeCommit, opts) {
-      return connection(db).importMetricRecordsStreaming(produce, onConflict, beforeCommit, opts);
+    importRecordsStreaming(db, produce, onConflict, beforeCommit) {
+      return connection(db).importMetricRecordsStreaming(produce, onConflict, beforeCommit);
     },
     listMetricPoints(db, metric, allowed, notBefore) {
       return connection(db).listMetricPoints(metric, allowed, notBefore);

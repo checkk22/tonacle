@@ -91,7 +91,9 @@ const STRICT_DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 const MAX_ABS = 1e12;
 const MAX_KEYS = 256;
 
-function parseApple(value: string): { utc: string; localDay: string } | undefined {
+function parseApple(
+  value: string,
+): { utc: string; localDay: string; utcOffsetMinutes: number } | undefined {
   const m = APPLE_DATE.exec(value);
   if (!m) return undefined;
   const day = m[1];
@@ -102,7 +104,29 @@ function parseApple(value: string): { utc: string; localDay: string } | undefine
   if (!day || !time || !sign || !hh || !mm) return undefined;
   const utc = normalizeInstant(`${day}T${time}${sign}${hh}:${mm}`);
   if (!utc) return undefined;
-  return { utc, localDay: day };
+  const utcOffsetMinutes =
+    (sign === "-" ? -1 : 1) * (Number(hh) * 60 + Number(mm));
+  return { utc, localDay: day, utcOffsetMinutes };
+}
+
+function dayBeforeUtc(day: string): string {
+  const parts = day.split("-");
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  const d = Number(parts[2]);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+}
+
+function localDayEndUtc(localDay: string, utcOffsetMinutes: number): string {
+  const parts = localDay.split("-");
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  const d = Number(parts[2]);
+  const nextLocalMidnightUtcMs =
+    Date.UTC(y, m - 1, d + 1, 0, 0, 0) - utcOffsetMinutes * 60_000;
+  return new Date(nextLocalMidnightUtcMs).toISOString();
 }
 
 function attr(tag: string, name: string): string | undefined {
@@ -175,6 +199,7 @@ type Sample = {
   value: number;
   occurred_at: string;
   localDay: string;
+  utcOffsetMinutes: number;
   sourceName: string;
   device: string;
 };
@@ -211,6 +236,7 @@ export function importAppleHealth(
     | "skipAppleHealthDedupe"
     | "rankWearablesBelowPhone"
     | "replaceAnyAppleHealthMetric"
+    | "replaceWithoutDerivedOrigin"
   > = {},
 ): {
   read: number;
@@ -221,6 +247,7 @@ export function importAppleHealth(
   excluded_frozen: number;
   deduped: number;
   replaced: number;
+  stale_export_skipped: number;
   partial_day_excluded: number;
 } {
   const deny = (msg: string): never => {
@@ -244,9 +271,11 @@ export function importAppleHealth(
   const rejected = new Map<string, number>();
   const ignoredOther = { n: 0 };
   const rejectedOther = { n: 0 };
-  let exportLocalDay: string | undefined;
   const exportMatch = /<ExportDate\b[^>]*value="([^"]+)"/.exec(text);
-  if (exportMatch?.[1]) exportLocalDay = parseApple(exportMatch[1])?.localDay;
+  const exportParsed = exportMatch?.[1] ? parseApple(exportMatch[1]) : undefined;
+  if (exportParsed === undefined) return deny("ExportDate is required");
+  const exportAt = exportParsed.utc;
+  const exportLocalDay = exportParsed.localDay;
 
   const samples: Sample[] = [];
   let read = 0;
@@ -285,6 +314,7 @@ export function importAppleHealth(
         value: minutes,
         occurred_at: s.utc,
         localDay: e.localDay,
+        utcOffsetMinutes: e.utcOffsetMinutes,
         sourceName: attr(tag, "sourceName") ?? "",
         device: attr(tag, "device") ?? "",
       });
@@ -327,21 +357,36 @@ export function importAppleHealth(
       value,
       occurred_at: instant.utc,
       localDay: instant.localDay,
+      utcOffsetMinutes: instant.utcOffsetMinutes,
       sourceName: attr(tag, "sourceName") ?? "",
       device: attr(tag, "device") ?? "",
     });
   }
 
   const todayUtcDay = new Date().toISOString().slice(0, 10);
-  const cutoff =
-    exportLocalDay !== undefined && exportLocalDay < todayUtcDay
-      ? exportLocalDay
-      : todayUtcDay;
+  const cutoff = exportLocalDay < todayUtcDay ? exportLocalDay : todayUtcDay;
+  const lastBeforeExport = dayBeforeUtc(exportLocalDay);
+  const dayOffsets = new Map<string, Set<number>>();
+  for (const s of samples) {
+    const set = dayOffsets.get(s.localDay);
+    if (set) set.add(s.utcOffsetMinutes);
+    else dayOffsets.set(s.localDay, new Set([s.utcOffsetMinutes]));
+  }
+  const dayIsClosed = (localDay: string): boolean => {
+    if (localDay >= cutoff) return false;
+    if (localDay !== lastBeforeExport) return true;
+    const offsets = dayOffsets.get(localDay);
+    if (!offsets || offsets.size === 0) return false;
+    for (const off of offsets) {
+      if (!(exportAt > localDayEndUtc(localDay, off))) return false;
+    }
+    return true;
+  };
 
   const partialDays = new Set<string>();
   let deduped = 0;
   const closed = samples.filter((s) => {
-    if (s.localDay >= cutoff) {
+    if (!dayIsClosed(s.localDay)) {
       partialDays.add(s.localDay);
       return false;
     }
@@ -357,7 +402,13 @@ export function importAppleHealth(
     else groups.set(key, [s]);
   }
 
-  type Point = { metric: string; value: number; occurred_at: string };
+  type Point = {
+    metric: string;
+    value: number;
+    occurred_at: string;
+    localDay: string;
+    derived: boolean;
+  };
   const points: Point[] = [];
   for (const group of groups.values()) {
     const first = group[0];
@@ -379,10 +430,18 @@ export function importAppleHealth(
         metric: first.metric,
         value: kept.reduce((a, s) => a + s.value, 0),
         occurred_at: `${first.localDay}T12:00:00.000Z`,
+        localDay: first.localDay,
+        derived: true,
       });
     } else {
       for (const s of kept) {
-        points.push({ metric: s.metric, value: s.value, occurred_at: s.occurred_at });
+        points.push({
+          metric: s.metric,
+          value: s.value,
+          occurred_at: s.occurred_at,
+          localDay: s.localDay,
+          derived: false,
+        });
       }
     }
   }
@@ -398,6 +457,7 @@ export function importAppleHealth(
       excluded_frozen: 0,
       deduped,
       replaced: 0,
+      stale_export_skipped: 0,
       partial_day_excluded,
     };
   }
@@ -409,6 +469,7 @@ export function importAppleHealth(
   let duplicates = 0;
   let excluded_frozen = 0;
   let replaced = 0;
+  let stale_export_skipped = 0;
 
   for (const point of points) {
     const id = `csv:${JSON.stringify([source, point.metric, point.occurred_at])}`;
@@ -422,13 +483,30 @@ export function importAppleHealth(
       }
       const week = isoWeek(Date.parse(point.occurred_at));
       const frozen = store.frozenWeeks.some((f) => f.metric === point.metric && f.week === week);
-      const mayReplace =
+      const isDerivedMetric = DERIVED_DAILY.has(point.metric);
+      const hasOrigin = typeof known.derived_export_at === "string";
+      const mayReplacePoint = mutations.replaceAnyAppleHealthMetric === true && !isDerivedMetric;
+      const mayReplaceDerived =
+        point.derived &&
+        isDerivedMetric &&
+        (hasOrigin || mutations.replaceWithoutDerivedOrigin === true);
+      if (
         !frozen &&
         known.sensitivity === sensitivity &&
-        (DERIVED_DAILY.has(point.metric) || mutations.replaceAnyAppleHealthMetric === true);
-      if (mayReplace) {
+        (mayReplacePoint || mayReplaceDerived)
+      ) {
+        if (
+          hasOrigin &&
+          point.derived &&
+          known.derived_export_at !== undefined &&
+          exportAt <= known.derived_export_at
+        ) {
+          stale_export_skipped += 1;
+          continue;
+        }
         known.metrics = { [point.metric]: point.value };
         known.occurred_at = point.occurred_at;
+        if (point.derived) known.derived_export_at = exportAt;
         replaced += 1;
         continue;
       }
@@ -441,6 +519,7 @@ export function importAppleHealth(
       sensitivity,
       occurred_at: point.occurred_at,
       metrics: { [point.metric]: point.value },
+      ...(point.derived ? { derived_export_at: exportAt } : {}),
     });
     imported += 1;
     const week = isoWeek(Date.parse(point.occurred_at));
@@ -450,6 +529,9 @@ export function importAppleHealth(
   }
 
   appendAudit(vp, "allow", APPLE_HEALTH_AUDIT_TOKEN_ID);
+  if (replaced > 0) {
+    appendAudit(vp, "allow", `${APPLE_HEALTH_AUDIT_TOKEN_ID}:replaced=${replaced}`);
+  }
   writeDomain(vp, domain, store);
   return {
     read,
@@ -460,6 +542,7 @@ export function importAppleHealth(
     excluded_frozen,
     deduped,
     replaced,
+    stale_export_skipped,
     partial_day_excluded,
   };
 }

@@ -27,6 +27,7 @@ export function importHealthCsv(
   session: VaultSession,
   lines: readonly string[],
   sensitivity: McpTokenPolicy["max_sensitivity"] = "secret",
+  source = "csv-watch",
 ): Promise<CliResult> {
   const file = path.join(session.ws.root, "import.csv");
   writeFileSync(file, `${[HEADER, ...lines].join("\n")}\n`, { mode: 0o600 });
@@ -35,7 +36,7 @@ export function importHealthCsv(
     "--data-dir", session.ws.dataDir,
     "--master-key-file", session.ws.masterKeyFile,
     "--domain", "health",
-    "--source", "csv-watch",
+    "--source", source,
     "--sensitivity", sensitivity,
     "--file", file,
   ]);

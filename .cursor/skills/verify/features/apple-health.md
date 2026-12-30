@@ -9,7 +9,8 @@
 - Zip only `export.xml` or `apple_health_export/export.xml` (single match, entry cap)
 - Cap is on **retained** mapped records (1e6); ignored tags do not consume the cap
 - Cumulative metrics (`steps`, `sleep_minutes`, `active_energy` = `DerivedDailyMetric`) stored as one noon-UTC point per closed local day; sleep uses the wake day
-- Closed days: `localDay < min(ExportDate, today UTC)`; without ExportDate, today alone (injected clock; no `Date.now` in rollup)
+- Closed days: `localDay < min(ExportDate, today UTC)`; ExportDate required (deny + audit); last day before ExportDate closed only if ExportDate is after that day's end in the sample timezone; injected clock (no `Date.now` in rollup)
+- Derived daily rows are origin-tagged in `derived_daily_points` with `export_at`; only those may be replaced; older/equal ExportDate → `stale_export_skipped`; source `apple-health` reserved for CSV/`/ingest`/MQTT
 - Source dedupe: Apple Watch, else non-phone wearable (most samples), else iPhone (`watch` | `other_wearable` | `phone`; device model first); memory is groups `(metric, local day, source)`, never a record list
 - Two streaming passes; reimport is idempotent; only derived daily metrics may `replace` an unfrozen day; point metrics / CSV / MQTT always conflict and roll back
 - Sax value conflicts surface as `conflicting value` + audit deny (try/catch around `saxParser.write`), no stack dump

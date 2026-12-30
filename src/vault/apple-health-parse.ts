@@ -49,6 +49,8 @@ export type AppleHealthRow = {
   readonly occurred_at: string;
   /** Local calendar day that owns this sample (wake day for sleep). */
   readonly localDay: string;
+  /** Minutes east of UTC from the sample's startDate / endDate offset. */
+  readonly utcOffsetMinutes: number;
   readonly sensitivity: "public" | "internal" | "secret" | "top_secret";
   readonly type: AppleHealthType;
   readonly sourceName: string;
@@ -58,8 +60,10 @@ export type AppleHealthRow = {
 export type AppleHealthParseReport = {
   readonly read: number;
   readonly retained: number;
-  /** Local calendar day of ExportDate, or undefined if absent. */
-  readonly exportLocalDay: string | undefined;
+  /** Canonical UTC instant of ExportDate (required). */
+  readonly exportAt: string;
+  /** Local calendar day of ExportDate. */
+  readonly exportLocalDay: string;
   readonly ignored_by_type: Readonly<Record<string, number>>;
   readonly rejected_by_reason: Readonly<Record<string, number>>;
 };
@@ -321,6 +325,7 @@ function mapRecord(attrs: Record<string, string>): {
         value: minutes,
         occurred_at,
         localDay: endInstant.localDay,
+        utcOffsetMinutes: endInstant.utcOffsetMinutes,
         sensitivity: mapped.sensitivity,
         sourceName,
         device,
@@ -346,6 +351,7 @@ function mapRecord(attrs: Record<string, string>): {
       value,
       occurred_at,
       localDay: startInstant.localDay,
+      utcOffsetMinutes: startInstant.utcOffsetMinutes,
       sensitivity: mapped.sensitivity,
       sourceName,
       device,
@@ -367,6 +373,7 @@ export async function streamAppleHealthExport(
   let read = 0;
   let retained = 0;
   let bytes = 0;
+  let exportAt: string | undefined;
   let exportLocalDay: string | undefined;
 
   return new Promise((resolve, reject) => {
@@ -379,10 +386,15 @@ export async function streamAppleHealthExport(
     };
     const ok = () => {
       if (settled) return;
+      if (exportAt === undefined || exportLocalDay === undefined) {
+        fail(new AppleHealthImportError("ExportDate is required"));
+        return;
+      }
       settled = true;
       resolve({
         read,
         retained,
+        exportAt,
         exportLocalDay,
         ignored_by_type: Object.freeze(ignored.toObject()),
         rejected_by_reason: Object.freeze(rejected.toObject()),
@@ -403,10 +415,17 @@ export async function streamAppleHealthExport(
       if (node.name === "ExportDate") {
         const raw = node.attributes["value"];
         const value = typeof raw === "string" ? raw : raw !== undefined ? String((raw as { value: string }).value) : undefined;
-        if (value !== undefined) {
-          const parsed = parseAppleHealthInstant(value);
-          if (parsed) exportLocalDay = parsed.localDay;
+        if (value === undefined) {
+          fail(new AppleHealthImportError("ExportDate is required"));
+          return;
         }
+        const parsed = parseAppleHealthInstant(value);
+        if (!parsed) {
+          fail(new AppleHealthImportError("ExportDate is required"));
+          return;
+        }
+        exportAt = parsed.utc;
+        exportLocalDay = parsed.localDay;
         return;
       }
       if (node.name !== "Record") return;

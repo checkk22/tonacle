@@ -369,6 +369,7 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
       skipAppleHealthDedupe: vp.mutations.skipAppleHealthDedupe === true,
       rankWearablesBelowPhone: vp.mutations.rankWearablesBelowPhone === true,
       replaceAnyAppleHealthMetric: vp.mutations.replaceAnyAppleHealthMetric === true,
+      replaceWithoutDerivedOrigin: vp.mutations.replaceWithoutDerivedOrigin === true,
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return;

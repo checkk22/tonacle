@@ -40,6 +40,8 @@ export const MAX_ALLOWED_METRICS = 32;
 export const IMPORT_AUDIT_TOKEN_ID = "admin:import-csv";
 /** Audit `token_id` recorded for `admin import-apple-health`. */
 export const APPLE_HEALTH_AUDIT_TOKEN_ID = "admin:import-apple-health";
+/** Reserved vault source for Apple Health import (CSV / ingest / MQTT refuse it). */
+export const RESERVED_APPLE_HEALTH_SOURCE = "apple-health";
 
 /** Audit token_id prefixes for MQTT ingest rejects / allows / rate limits. */
 export const MQTT_REJECT_AUDIT_PREFIX = "mqtt:reject:";
