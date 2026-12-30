@@ -7,7 +7,9 @@
  *   FROM/mutants-shard-0/mutants-shard-0.json
  *   ...
  *
- * Anything else (extra artifact dir, extra file, nested dir) is an error.
+ * Anything else (extra artifact dir, unexpected artifact name, extra
+ * file, nested dir) is an error. CI downloads every artifact (no
+ * pattern filter) so an unexpected name cannot hide from this check.
  *
  * Usage:
  *   node scripts/flatten-mutant-artifacts.mjs --from DIR --to DIR

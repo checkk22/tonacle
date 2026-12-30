@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   MUTANTS,
   MUTANT_SHARD_COUNT,
@@ -12,6 +15,14 @@ import {
   type Mutant,
   type ScenarioId,
 } from "../../scripts/mutation-matrix.mjs";
+
+const tmpDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tmpDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe("mutation matrix (typed declarative table)", () => {
   it("SCENARIO_IDS matches the ScenarioId union exactly", () => {
@@ -88,6 +99,28 @@ describe("mutation matrix (typed declarative table)", () => {
         expect(pattern).toContain("F10");
       }
     }
+  });
+
+  it("validateMutationMatrix fails when the workflow shard matrix drifts from MUTANT_SHARD_COUNT", () => {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), "tonacle-matrix-"));
+    tmpDirs.push(repoRoot);
+    const workflowDir = path.join(repoRoot, ".github/workflows");
+    mkdirSync(workflowDir, { recursive: true });
+    writeFileSync(
+      path.join(workflowDir, "verify.yml"),
+      [
+        "jobs:",
+        "  mutants:",
+        "    strategy:",
+        "      matrix:",
+        "        shard: [0, 1, 2, 3, 4, 5]",
+        "",
+      ].join("\n"),
+    );
+    const result = validateMutationMatrix(repoRoot);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected matrix validation to fail");
+    expect(result.errors.join("\n")).toMatch(/MUTANT_SHARD_COUNT|workflow.*shard/i);
   });
 
   it("shards partition the full mutant list without gaps or duplicates", () => {

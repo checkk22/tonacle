@@ -373,6 +373,12 @@ export function titleToScenarioId(title) {
  */
 export function validateMutationMatrix(repoRoot = root) {
   const errors = [];
+  errors.push(...workflowShardMatrixErrors(repoRoot));
+  const scenariosDir = path.join(repoRoot, "harness/scenarios");
+  if (!existsSync(scenariosDir)) {
+    errors.push(`missing harness scenarios dir ${scenariosDir}`);
+    return { ok: false, errors };
+  }
   const titles = discoverScenarioTitles(repoRoot);
   const presentIds = new Set();
   for (const title of titles) {
@@ -456,6 +462,103 @@ export function mutantsForShard(shard, shardCount = MUTANT_SHARD_COUNT) {
 
 export function allMutantIds() {
   return MUTANTS.map((m) => m.id);
+}
+
+/**
+ * Compare `.github/workflows/verify.yml` mutants.strategy.matrix.shard
+ * to 0..MUTANT_SHARD_COUNT-1. Fail closed on parse errors.
+ * @param {string} repoRoot
+ * @returns {string[]}
+ */
+export function workflowShardMatrixErrors(repoRoot) {
+  const workflowPath = path.join(repoRoot, ".github/workflows/verify.yml");
+  if (!existsSync(workflowPath)) {
+    return [`missing workflow ${workflowPath}`];
+  }
+  let shards;
+  try {
+    shards = parseWorkflowMutantShards(readFileSync(workflowPath, "utf8"));
+  } catch (err) {
+    return [`workflow shard matrix: ${err instanceof Error ? err.message : err}`];
+  }
+  const expected = [...Array(MUTANT_SHARD_COUNT).keys()];
+  if (
+    shards.length !== expected.length ||
+    expected.some((n, i) => shards[i] !== n)
+  ) {
+    return [
+      `workflow matrix shard [${shards.join(", ")}] !== 0..${MUTANT_SHARD_COUNT - 1} (MUTANT_SHARD_COUNT=${MUTANT_SHARD_COUNT})`,
+    ];
+  }
+  return [];
+}
+
+/**
+ * @param {string} yaml
+ * @returns {number[]}
+ */
+export function parseWorkflowMutantShards(yaml) {
+  const lines = yaml.split(/\r?\n/);
+  let inMutants = false;
+  let mutantsIndent = -1;
+  let inMatrix = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (/^\s*#/.test(line) || line.trim() === "") continue;
+    const indent = line.match(/^ */)?.[0].length ?? 0;
+    if (inMutants && indent <= mutantsIndent && line.trim() !== "") {
+      inMutants = false;
+      inMatrix = false;
+    }
+    if (/^  mutants:\s*$/.test(line)) {
+      inMutants = true;
+      mutantsIndent = 2;
+      inMatrix = false;
+      continue;
+    }
+    if (!inMutants) continue;
+    if (/^\s+matrix:\s*$/.test(line)) {
+      inMatrix = true;
+      continue;
+    }
+    if (!inMatrix) continue;
+    const inline = line.match(/^\s+shard:\s*\[([^\]]*)\]\s*$/);
+    if (inline) {
+      return parseShardList(inline[1] ?? "");
+    }
+    if (/^\s+shard:\s*$/.test(line)) {
+      const items = [];
+      for (let j = i + 1; j < lines.length; j++) {
+        const next = lines[j] ?? "";
+        if (next.trim() === "" || /^\s*#/.test(next)) continue;
+        const item = next.match(/^\s+-\s+(\d+)\s*$/);
+        if (!item) break;
+        items.push(Number(item[1]));
+      }
+      if (items.length === 0) {
+        throw new Error("mutants.strategy.matrix.shard list is empty");
+      }
+      return items;
+    }
+  }
+  throw new Error("could not find jobs.mutants.strategy.matrix.shard");
+}
+
+/**
+ * @param {string} body
+ * @returns {number[]}
+ */
+function parseShardList(body) {
+  const parts = body.split(",").map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 0) {
+    throw new Error("mutants.strategy.matrix.shard list is empty");
+  }
+  return parts.map((p) => {
+    if (!/^\d+$/.test(p)) {
+      throw new Error(`invalid shard entry ${JSON.stringify(p)}`);
+    }
+    return Number(p);
+  });
 }
 
 export { root as REPO_ROOT };
