@@ -7,6 +7,7 @@ import {
   assertAppleHealthImportConflict,
   assertAppleHealthImportFailed,
   assertAppleHealthImportRejected,
+  assertPreNormalizationVaultRefused,
   assertAppleHealthImported,
   assertAppleHealthReplaced,
   assertAppleHealthReport,
@@ -23,6 +24,7 @@ import {
   importAppleHealthExport,
   importHealthCsv,
   mintWeekToken,
+  plantNonCanonicalIngestToken,
   plantRawAppleHealthMetric,
   scenarioTest,
   withAuditWritesBlocked,
@@ -33,6 +35,7 @@ import {
   writeAppleHealthRawXml,
   writeSyntheticAppleHealth,
   writeSyntheticAppleHealthDedupe,
+  verifyAudit,
 } from "../lib/scenario.js";
 
 const HR = { metric: "heart_rate" };
@@ -224,6 +227,18 @@ describe("Scenario E — Apple Health import and restricted week aggregate", () 
           await importHealthCsv(session, raw, "secret", "apple\u2011health"),
           "invalid --source",
         );
+        assertImportSourceRejected(
+          await importHealthCsv(session, raw, "secret", "apple_health"),
+          'source "apple-health" is reserved',
+        );
+        assertImportSourceRejected(
+          await importHealthCsv(session, raw, "secret", "apple.health"),
+          'source "apple-health" is reserved',
+        );
+        assertImportSourceRejected(
+          await importHealthCsv(session, raw, "secret", "applehealth"),
+          'source "apple-health" is reserved',
+        );
 
         plantRawAppleHealthMetric(session, "steps", "2024-11-04T12:00:00.000Z", 999);
         plantRawAppleHealthMetric(session, "steps", "2024-11-05T12:00:00.000Z", 999);
@@ -333,6 +348,36 @@ describe("Scenario E — Apple Health import and restricted week aggregate", () 
           masterKeyFile: session.ws.masterKeyFile,
         });
         assertLastAppleHealthAuditDecision(audit.entries, "deny");
+
+        const lower = writeAppleHealthRawXml(
+          session,
+          "export-lower-date.xml",
+          `${appleHealthXmlHeader()}
+<HealthData locale="en_US">
+  <exportdate value="2024-11-10 12:00:00 +0000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0000" value="1"/>
+</HealthData>
+`,
+        );
+        assertAppleHealthImportRejected(
+          await importAppleHealthExport(session, lower),
+          "ExportDate tag case is invalid",
+        );
+      });
+    },
+  );
+
+  scenarioTest(
+    "E5 non-canonical stored source refuses vault open",
+    async () => {
+      await withVaultSession(async (session) => {
+        plantNonCanonicalIngestToken(session);
+        assertPreNormalizationVaultRefused(
+          await verifyAudit({
+            dataDir: session.ws.dataDir,
+            masterKeyFile: session.ws.masterKeyFile,
+          }),
+        );
       });
     },
   );

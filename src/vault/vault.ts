@@ -53,9 +53,14 @@ import {
   auditMatchesAnchor,
   openAuditLog,
 } from "./audit.js";
+import { sourceIsCanonical } from "../contracts/apple-health-source.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { AppleHealthDailyRollup } from "./apple-health-daily.js";
-import { exportDateIsFuture, utcTodayDay } from "./apple-health-dates.js";
+import {
+  exportDateIsFuture,
+  futureExportDateMessage,
+  utcTodayDay,
+} from "./apple-health-dates.js";
 import {
   ingestConflictAuditId,
   ingestConflictRateLimitedAuditId,
@@ -215,6 +220,32 @@ function weekSeries(
   return series.length > 0 ? series.slice(-MAX_WEEK_BUCKETS) : null;
 }
 
+export const PRE_NORMALIZATION_VAULT =
+  "coffre créé avant la normalisation des sources, à recréer";
+
+function assertCanonicalStoredSources(
+  controlDb: ReturnType<typeof openSqlCipher>,
+  store: ReturnType<typeof openDomainStore>,
+): void {
+  for (const row of controlDb.listTokenGrants()) {
+    if (row.kind !== "ingest") continue;
+    let source: unknown;
+    try {
+      source = (JSON.parse(row.grant_json) as { source?: unknown }).source;
+    } catch {
+      throw new Error(PRE_NORMALIZATION_VAULT);
+    }
+    if (typeof source !== "string" || !sourceIsCanonical(source)) {
+      throw new Error(PRE_NORMALIZATION_VAULT);
+    }
+  }
+  for (const domain of CLOSED_DOMAINS) {
+    for (const source of store.listDistinctSources(domain)) {
+      if (!sourceIsCanonical(source)) throw new Error(PRE_NORMALIZATION_VAULT);
+    }
+  }
+}
+
 function vaultHasDomainOrAuditFiles(dataDir: string): boolean {
   if (existsSync(path.join(dataDir, DATA_FILES.audit))) return true;
   return CLOSED_DOMAINS.some((domain) =>
@@ -362,6 +393,14 @@ export function openVault(
     throw err;
   }
   if (auditDb === undefined) throw new Error(AUDIT_ANCHOR_MISMATCH);
+  try {
+    assertCanonicalStoredSources(controlDb, store);
+  } catch (err) {
+    store.close();
+    auditDb.close();
+    controlDb.close();
+    throw err;
+  }
   let activeAuditDb = auditDb;
 
   let audit = openAuditLog(activeAuditDb, keys.auditChainHmacKey, controlDb, {
@@ -882,7 +921,9 @@ export function openVault(
             rollup.observe(row);
           });
           if (exportDateIsFuture(parsed.exportAt, now)) {
-            throw new AppleHealthImportError("ExportDate is in the future");
+            throw new AppleHealthImportError(
+              futureExportDateMessage(parsed.exportClock, now),
+            );
           }
           rollup.finalize(
             parsed.exportAt,

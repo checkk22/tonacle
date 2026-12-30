@@ -44,6 +44,7 @@ export {
   assertAppleHealthImportConflict,
   assertAppleHealthImportFailed,
   assertAppleHealthImportRejected,
+  assertPreNormalizationVaultRefused,
   assertAppleHealthImported,
   assertAppleHealthReplaced,
   assertAppleHealthReport,
@@ -56,7 +57,8 @@ export {
   writeSyntheticAppleHealth,
   writeSyntheticAppleHealthDedupe,
 } from "./apple-health.js";
-export { plantRawAppleHealthMetric } from "./health-disk.js";
+export { plantNonCanonicalIngestToken, plantRawAppleHealthMetric } from "./health-disk.js";
+export { verifyAudit } from "./cli.js";
 export { APPLE_HEALTH_AUDIT_TOKEN_ID } from "./contract.js";
 
 // Lifecycle

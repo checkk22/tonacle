@@ -112,6 +112,18 @@ function parseApple(
   return { utc, localDay: day, utcOffsetMinutes };
 }
 
+function formatFixtureClock(instant: Date, offsetMinutes: number): string {
+  const shifted = new Date(instant.getTime() + offsetMinutes * 60_000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const sign = offsetMinutes < 0 ? "-" : "+";
+  const abs = Math.abs(offsetMinutes);
+  return (
+    `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}` +
+    ` ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}` +
+    ` ${sign}${pad(Math.floor(abs / 60))}${pad(abs % 60)}`
+  );
+}
+
 function parseExportDate(
   value: string,
 ): { utc: string; localDay: string; utcOffsetMinutes: number } | undefined {
@@ -295,6 +307,13 @@ export function importAppleHealth(
   const rejected = new Map<string, number>();
   const ignoredOther = { n: 0 };
   const rejectedOther = { n: 0 };
+  const exportTags = [...text.matchAll(/<\/?([A-Za-z][A-Za-z0-9]*)\b/g)];
+  for (const tag of exportTags) {
+    const name = tag[1];
+    if (name !== undefined && name.toLowerCase() === "exportdate" && name !== "ExportDate") {
+      return deny("ExportDate tag case is invalid");
+    }
+  }
   const exportMatches = [...text.matchAll(/<ExportDate\b[^>]*value="([^"]+)"/g)];
   if (exportMatches.length > 1) return deny("multiple ExportDate");
   const exportRaw = exportMatches[0]?.[1];
@@ -303,8 +322,11 @@ export function importAppleHealth(
   if (instant === undefined) return deny("ExportDate is required");
   const exportParsed = parseExportDate(exportRaw);
   if (exportParsed === undefined) return deny("ExportDate offset out of range");
-  if (Date.parse(exportParsed.utc) > Date.now() + EXPORT_DATE_FUTURE_SLACK_MS) {
-    return deny("ExportDate is in the future");
+  const now = new Date();
+  if (Date.parse(exportParsed.utc) > now.getTime() + EXPORT_DATE_FUTURE_SLACK_MS) {
+    return deny(
+      `ExportDate is in the future: export ${formatFixtureClock(new Date(exportParsed.utc), exportParsed.utcOffsetMinutes)}, server ${formatFixtureClock(now, -now.getTimezoneOffset())}`,
+    );
   }
   const exportAt = exportParsed.utc;
   const exportLocalDay = exportParsed.localDay;

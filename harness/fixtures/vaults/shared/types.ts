@@ -48,6 +48,8 @@ export type VaultMutations = {
   replaceWithoutDerivedOrigin?: boolean;
   /** Accept reserved source `apple-health` on CSV import (targets E3). */
   acceptReservedAppleHealthSource?: boolean;
+  /** Open a vault whose stored sources are not canonical (targets E5). */
+  skipCanonicalSourceCheck?: boolean;
   /**
    * Write the `replaced=N` Apple Health audit entry after the domain commit
    * instead of before (targets E4).

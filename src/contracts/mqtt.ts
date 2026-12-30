@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   RESERVED_APPLE_HEALTH_SOURCE,
+  isReservedAppleHealthSource,
   normalizeSourceName,
 } from "./apple-health-source.js";
 import { METRIC_NAME_RE } from "./metric-name.js";
@@ -86,7 +87,7 @@ export const MqttSubscriptionSchema = z
           ctx.addIssue({ code: "custom", message: "invalid source" });
           return z.NEVER;
         }
-        if (canonical === RESERVED_APPLE_HEALTH_SOURCE) {
+        if (isReservedAppleHealthSource(canonical)) {
           ctx.addIssue({
             code: "custom",
             message: `source "${RESERVED_APPLE_HEALTH_SOURCE}" is reserved`,

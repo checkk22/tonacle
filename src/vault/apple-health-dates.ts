@@ -65,6 +65,31 @@ export function exportDateIsFuture(exportAt: string, now: Date): boolean {
   return Date.parse(exportAt) > now.getTime() + EXPORT_DATE_FUTURE_SLACK_MS;
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** Wall clock `yyyy-MM-dd HH:mm:ss ±HHMM` for an instant and an offset east of UTC. */
+export function formatOffsetClock(instant: Date, offsetMinutes: number): string {
+  const shifted = new Date(instant.getTime() + offsetMinutes * 60_000);
+  const sign = offsetMinutes < 0 ? "-" : "+";
+  const abs = Math.abs(offsetMinutes);
+  return (
+    `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}` +
+    ` ${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}:${pad2(shifted.getUTCSeconds())}` +
+    ` ${sign}${pad2(Math.floor(abs / 60))}${pad2(abs % 60)}`
+  );
+}
+
+/** Server clock in the process local timezone, with that zone's offset. */
+export function formatServerClock(now: Date): string {
+  return formatOffsetClock(now, -now.getTimezoneOffset());
+}
+
+export function futureExportDateMessage(exportClock: string, now: Date): string {
+  return `ExportDate is in the future: export ${exportClock}, server ${formatServerClock(now)}`;
+}
+
 /** Parse to canonical UTC only (legacy helper). */
 export function parseAppleHealthDate(value: string): string | undefined {
   return parseAppleHealthInstant(value)?.utc;

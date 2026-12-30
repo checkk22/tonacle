@@ -24,7 +24,17 @@ export function normalizeSourceName(source: string): string | undefined {
   return normalized;
 }
 
-/** True when the canonical form is the reserved Apple Health source. */
+/**
+ * Lookalikes of the reserved source after dropping `.`, `_` and `-`
+ * (`apple-health`, `apple_health`, `apple.health`, `applehealth`).
+ */
 export function isReservedAppleHealthSource(source: string): boolean {
-  return normalizeSourceName(source) === RESERVED_APPLE_HEALTH_SOURCE;
+  const canonical = normalizeSourceName(source);
+  if (canonical === undefined) return false;
+  return canonical.replace(/[._-]/g, "") === "applehealth";
+}
+
+/** True when `source` is already exactly its normalized form. */
+export function sourceIsCanonical(source: string): boolean {
+  return normalizeSourceName(source) === source;
 }

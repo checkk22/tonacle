@@ -10,5 +10,11 @@ export function normalizeSourceName(source: string): string | undefined {
 }
 
 export function isReservedAppleHealthSource(source: string): boolean {
-  return normalizeSourceName(source) === RESERVED_APPLE_HEALTH_SOURCE;
+  const canonical = normalizeSourceName(source);
+  if (canonical === undefined) return false;
+  return canonical.replace(/[._-]/g, "") === "applehealth";
+}
+
+export function sourceIsCanonical(source: string): boolean {
+  return normalizeSourceName(source) === source;
 }

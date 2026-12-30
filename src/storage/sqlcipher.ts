@@ -227,6 +227,8 @@ export type SealedSqlCipherDb = {
   insertToken(row: TokenRow): void;
   findTokenByHash(tokenHash: string): TokenRow | undefined;
   findTokenById(tokenId: string): TokenRow | undefined;
+  listTokenGrants(): { kind: string; grant_json: string }[];
+  listDistinctSources(): string[];
   revokeToken(tokenId: string): boolean;
   /** Run `fn` inside a single SQLite transaction on this sealed handle. */
   transaction<T>(fn: () => T): T;
@@ -879,6 +881,21 @@ function seal(raw: RawDb): SealedSqlCipherDb {
            FROM tokens WHERE token_id = ?`,
         )
         .get(tokenId) as TokenRow | undefined;
+    },
+    listTokenGrants(): { kind: string; grant_json: string }[] {
+      return raw
+        .prepare(`SELECT kind, grant_json FROM tokens`)
+        .all() as { kind: string; grant_json: string }[];
+    },
+    listDistinctSources(): string[] {
+      const rows = raw
+        .prepare(
+          `SELECT source FROM records
+           UNION SELECT source FROM import_keys
+           UNION SELECT source FROM derived_daily_points`,
+        )
+        .all() as { source: string }[];
+      return rows.map((row) => row.source);
     },
     revokeToken(tokenId): boolean {
       return (

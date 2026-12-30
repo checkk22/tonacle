@@ -26,6 +26,7 @@ import {
 import {
   isReservedAppleHealthSource,
   normalizeSourceName,
+  sourceIsCanonical,
 } from "./source.js";
 import type {
   IngestTokenRecord,
@@ -96,6 +97,24 @@ const SENSITIVITY_RANK: Record<string, number> = {
   top_secret: 3,
 };
 
+const PRE_NORMALIZATION_VAULT =
+  "coffre créé avant la normalisation des sources, à recréer";
+
+function assertFixtureCanonicalSources(vp: VaultPaths): void {
+  const meta = readMeta(vp);
+  for (const token of meta.tokens) {
+    if (token.kind === "ingest" && !sourceIsCanonical(token.source)) {
+      throw new Error(PRE_NORMALIZATION_VAULT);
+    }
+  }
+  for (const domain of CLOSED_DOMAINS) {
+    const store = readDomain(vp, domain);
+    for (const event of store.events) {
+      if (!sourceIsCanonical(event.source)) throw new Error(PRE_NORMALIZATION_VAULT);
+    }
+  }
+}
+
 export function loadVault(
   dataDir: string,
   master: string,
@@ -103,6 +122,7 @@ export function loadVault(
 ): VaultPaths {
   const vp: VaultPaths = { dataDir, master, mutations };
   ensureLayout(vp);
+  if (mutations.skipCanonicalSourceCheck !== true) assertFixtureCanonicalSources(vp);
   return vp;
 }
 

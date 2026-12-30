@@ -17,6 +17,7 @@ import {
   type MetricKind,
 } from "./apple-health-mapping.js";
 import {
+  formatOffsetClock,
   parseAppleHealthExportDate,
   parseAppleHealthInstant,
 } from "./apple-health-dates.js";
@@ -65,6 +66,8 @@ export type AppleHealthParseReport = {
   readonly retained: number;
   /** Canonical UTC instant of ExportDate (required). */
   readonly exportAt: string;
+  /** Export wall clock with its own offset, for refusal messages. */
+  readonly exportClock: string;
   /** Local calendar day of ExportDate. */
   readonly exportLocalDay: string;
   readonly ignored_by_type: Readonly<Record<string, number>>;
@@ -377,6 +380,7 @@ export async function streamAppleHealthExport(
   let retained = 0;
   let bytes = 0;
   let exportAt: string | undefined;
+  let exportClock: string | undefined;
   let exportLocalDay: string | undefined;
   let exportDateCount = 0;
 
@@ -390,7 +394,7 @@ export async function streamAppleHealthExport(
     };
     const ok = () => {
       if (settled) return;
-      if (exportAt === undefined || exportLocalDay === undefined) {
+      if (exportAt === undefined || exportLocalDay === undefined || exportClock === undefined) {
         fail(new AppleHealthImportError("ExportDate is required"));
         return;
       }
@@ -399,6 +403,7 @@ export async function streamAppleHealthExport(
         read,
         retained,
         exportAt,
+        exportClock,
         exportLocalDay,
         ignored_by_type: Object.freeze(ignored.toObject()),
         rejected_by_reason: Object.freeze(rejected.toObject()),
@@ -416,6 +421,10 @@ export async function streamAppleHealthExport(
       if (!isAllowedHealthDataDtd(doctype)) forbidHostile();
     };
     saxParser.onopentag = (node) => {
+      if (node.name.toLowerCase() === "exportdate" && node.name !== "ExportDate") {
+        fail(new AppleHealthImportError("ExportDate tag case is invalid"));
+        return;
+      }
       if (node.name === "ExportDate") {
         exportDateCount += 1;
         if (exportDateCount > 1) {
@@ -440,6 +449,7 @@ export async function streamAppleHealthExport(
         }
         exportAt = parsed.utc;
         exportLocalDay = parsed.localDay;
+        exportClock = formatOffsetClock(new Date(parsed.utc), parsed.utcOffsetMinutes);
         return;
       }
       if (node.name !== "Record") return;

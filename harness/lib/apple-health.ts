@@ -238,6 +238,16 @@ export function assertAppleHealthImportFailed(res: CliResult): void {
   }
 }
 
+/** Vault open refused because a stored source is not canonical. */
+export function assertPreNormalizationVaultRefused(res: CliResult): void {
+  const reason = "coffre créé avant la normalisation des sources, à recréer";
+  if (res.code === 0 || res.code === null || !res.stderr.includes(reason)) {
+    throw new Error(
+      `expected pre-normalization vault refusal; got ${res.code}: ${res.stdout}${res.stderr}`,
+    );
+  }
+}
+
 /** Non-zero exit; stderr must contain `reason`. */
 export function assertAppleHealthImportRejected(res: CliResult, reason: string): void {
   if (res.code === 0 || res.code === null || !res.stderr.includes(reason)) {

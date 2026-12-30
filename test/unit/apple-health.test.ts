@@ -17,7 +17,14 @@ import {
   parseAppleHealthDate,
   parseAppleHealthExportDate,
 } from "../../src/vault/apple-health-dates.js";
-import { normalizeSourceName } from "../../src/contracts/apple-health-source.js";
+import {
+  isReservedAppleHealthSource,
+  normalizeSourceName,
+} from "../../src/contracts/apple-health-source.js";
+import {
+  formatServerClock,
+  futureExportDateMessage,
+} from "../../src/vault/apple-health-dates.js";
 import { classifySource } from "../../src/vault/apple-health-daily.js";
 import {
   AppleHealthImportError,
@@ -105,6 +112,10 @@ describe("Apple Health dates and units", () => {
     expect(normalizeSourceName("apple-health ")).toBe("apple-health");
     expect(normalizeSourceName("аpple-health")).toBeUndefined();
     expect(normalizeSourceName("apple\u2011health")).toBeUndefined();
+    expect(isReservedAppleHealthSource("apple_health")).toBe(true);
+    expect(isReservedAppleHealthSource("apple.health")).toBe(true);
+    expect(isReservedAppleHealthSource("applehealth")).toBe(true);
+    expect(isReservedAppleHealthSource("Apple_Health")).toBe(true);
   });
 
   it("converts body mass units to kg and rejects unknown units", () => {
@@ -674,7 +685,15 @@ describe("Apple Health vault import", () => {
         todayUtcDay: "2024-11-05",
         now: new Date("2026-12-30T00:00:00Z"),
       }),
-    ).rejects.toThrow(/ExportDate is in the future/);
+    ).rejects.toThrow(
+      futureExportDateMessage("2099-01-01 00:00:00 +0000", new Date("2026-12-30T00:00:00Z")),
+    );
+    expect(
+      futureExportDateMessage("2099-01-01 00:00:00 +0000", new Date("2026-12-30T00:00:00Z")),
+    ).toContain("export 2099-01-01 00:00:00 +0000");
+    expect(
+      futureExportDateMessage("2099-01-01 00:00:00 +0000", new Date("2026-12-30T00:00:00Z")),
+    ).toContain(`server ${formatServerClock(new Date("2026-12-30T00:00:00Z"))}`);
     expect(
       vault.store.listMetricPoints(
         vault.store.handle("health"),
@@ -713,6 +732,28 @@ describe("Apple Health vault import", () => {
 </HealthData>\n`,
     );
     await expect(vault.importAppleHealth({ file: multi })).rejects.toThrow(/multiple ExportDate/);
+    const lower = path.join(dir, "lower-export-date.xml");
+    writeFileSync(
+      lower,
+      `<?xml version="1.0"?>\n<HealthData locale="en_US">
+  <exportdate value="2024-11-06 12:00:00 +0000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0000" value="4000"/>
+</HealthData>\n`,
+    );
+    await expect(vault.importAppleHealth({ file: lower })).rejects.toThrow(
+      /ExportDate tag case is invalid/,
+    );
+    const upper = path.join(dir, "upper-export-date.xml");
+    writeFileSync(
+      upper,
+      `<?xml version="1.0"?>\n<HealthData locale="en_US">
+  <EXPORTDATE value="2024-11-06 12:00:00 +0000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0000" value="4000"/>
+</HealthData>\n`,
+    );
+    await expect(vault.importAppleHealth({ file: upper })).rejects.toThrow(
+      /ExportDate tag case is invalid/,
+    );
   });
 
   it("keeps the last local day open when ExportDate is before that day's end in LA", async () => {
@@ -972,7 +1013,14 @@ describe("Apple Health vault import", () => {
   it("refuses reserved or invalid CSV sources after normalize", () => {
     const csv = path.join(dir, "reserved.csv");
     writeFileSync(csv, "occurred_at,metric,value\n2024-11-04T12:00:00.000Z,steps,1\n");
-    for (const source of ["apple-health", "Apple-Health", "apple-health "]) {
+    for (const source of [
+      "apple-health",
+      "Apple-Health",
+      "apple-health ",
+      "apple_health",
+      "apple.health",
+      "applehealth",
+    ]) {
       expect(() =>
         vault.importCsv({
           domain: "health",
