@@ -394,7 +394,7 @@ describe("/ingest CONFLICT 409 + rate limit", () => {
           metrics: { heart_rate: 999 },
         }),
       ),
-    ).toEqual({ ok: false, status: 429 });
+    ).toEqual({ ok: false, status: 429, retryAfterSec: 3600 });
   });
 
   it("refuses reserved lookalikes before occupying a key or spending the budget", async () => {
