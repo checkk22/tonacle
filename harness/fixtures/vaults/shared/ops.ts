@@ -333,13 +333,6 @@ export function ingest(
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
   }
   const boundDomain = tok.domain;
-  const limitKey = fixtureBucketKey(vp, boundDomain, boundSource, tok.token_id);
-  if (
-    !vp.mutations.skipIngestConflictRateLimit &&
-    fixtureConflictRateLimited(limitKey, now)
-  ) {
-    return { status: 429, body: { error: { code: "TOO_MANY_REQUESTS" } } };
-  }
   if (!vp.mutations.skipDomainCheck && event.domain !== tok.domain) {
     appendAudit(vp, "deny", tok.token_id);
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
@@ -352,6 +345,16 @@ export function ingest(
   ) {
     appendAudit(vp, "deny", tok.token_id);
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+  }
+  // Mutant: build keys/budget from the raw wire source instead of the canonical form.
+  const keySource =
+    vp.mutations.ingestRawSourceKey === true ? event.source : boundSource;
+  const limitKey = fixtureBucketKey(vp, boundDomain, keySource, tok.token_id);
+  if (
+    !vp.mutations.skipIngestConflictRateLimit &&
+    fixtureConflictRateLimited(limitKey, now)
+  ) {
+    return { status: 429, body: { error: { code: "TOO_MANY_REQUESTS" } } };
   }
   const occurred_at = normalizeInstant(event.occurred_at);
   if (occurred_at === undefined) {
@@ -380,7 +383,7 @@ export function ingest(
       if (metric === undefined) continue;
       const value = metrics[metric];
       if (value === undefined) continue;
-      const known = findStoredMetric(store.events, boundSource, metric, occurred_at);
+      const known = findStoredMetric(store.events, keySource, metric, occurred_at);
       if (known) {
         existingHits += 1;
         if (known.value !== value || known.sensitivity !== sensitivity) {
@@ -393,7 +396,7 @@ export function ingest(
             appendAudit(
               vp,
               "deny",
-              ingestConflictRateLimitedAuditId(boundDomain, boundSource, noted.count),
+              ingestConflictRateLimitedAuditId(boundDomain, keySource, noted.count),
             );
           }
           if (noted.limited) {
@@ -414,7 +417,7 @@ export function ingest(
       const stored: StoredEvent = {
         ...event,
         domain: boundDomain,
-        source: boundSource,
+        source: keySource,
         occurred_at,
         sensitivity,
         metrics: fresh,

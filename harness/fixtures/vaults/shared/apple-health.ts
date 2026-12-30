@@ -261,6 +261,8 @@ export function importAppleHealth(
     | "replaceAnyAppleHealthMetric"
     | "replaceWithoutDerivedOrigin"
     | "appleHealthReplaceAuditAfterCommit"
+    | "ignoreExportDateTagCase"
+    | "plainFutureExportDateMessage"
   > = {},
   opts: { allowOlderExport?: boolean } = {},
 ): {
@@ -310,11 +312,19 @@ export function importAppleHealth(
   const exportTags = [...text.matchAll(/<\/?([A-Za-z][A-Za-z0-9]*)\b/g)];
   for (const tag of exportTags) {
     const name = tag[1];
-    if (name !== undefined && name.toLowerCase() === "exportdate" && name !== "ExportDate") {
+    if (
+      name !== undefined &&
+      name.toLowerCase() === "exportdate" &&
+      name !== "ExportDate" &&
+      vp.mutations.ignoreExportDateTagCase !== true
+    ) {
       return deny("ExportDate tag case is invalid");
     }
   }
-  const exportMatches = [...text.matchAll(/<ExportDate\b[^>]*value="([^"]+)"/g)];
+  const exportMatches =
+    vp.mutations.ignoreExportDateTagCase === true
+      ? [...text.matchAll(/<[Ee][Xx][Pp][Oo][Rr][Tt][Dd][Aa][Tt][Ee]\b[^>]*value="([^"]+)"/g)]
+      : [...text.matchAll(/<ExportDate\b[^>]*value="([^"]+)"/g)];
   if (exportMatches.length > 1) return deny("multiple ExportDate");
   const exportRaw = exportMatches[0]?.[1];
   if (exportRaw === undefined) return deny("ExportDate is required");
@@ -324,6 +334,9 @@ export function importAppleHealth(
   if (exportParsed === undefined) return deny("ExportDate offset out of range");
   const now = new Date();
   if (Date.parse(exportParsed.utc) > now.getTime() + EXPORT_DATE_FUTURE_SLACK_MS) {
+    if (vp.mutations.plainFutureExportDateMessage === true) {
+      return deny("ExportDate is in the future");
+    }
     return deny(
       `ExportDate is in the future: export ${formatFixtureClock(new Date(exportParsed.utc), exportParsed.utcOffsetMinutes)}, server ${formatFixtureClock(now, -now.getTimezoneOffset())}`,
     );

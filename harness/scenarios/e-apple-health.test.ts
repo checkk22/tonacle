@@ -340,7 +340,7 @@ describe("Scenario E — Apple Health import and restricted week aggregate", () 
         );
         assertAppleHealthImportRejected(
           await importAppleHealthExport(session, future),
-          "ExportDate is in the future",
+          "ExportDate is in the future: export 2099-01-01 00:00:00 +0000, server ",
         );
 
         const audit = await expectAuditChainValid({

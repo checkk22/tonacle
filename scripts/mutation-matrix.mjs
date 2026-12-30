@@ -179,6 +179,26 @@ export const MUTANTS = Object.freeze([
     reason: "apple-health duplicates mismatch: got 0 expected 1",
   },
   {
+    id: "ignore-export-date-tag-case",
+    bin: "dist/harness/fixtures/vaults/mutants/ignore-export-date-tag-case/cli.js",
+    scenarios: ["E4"],
+    reason: "expected import-apple-health rejection (ExportDate tag case is invalid)",
+  },
+  {
+    id: "plain-future-export-date-message",
+    bin: "dist/harness/fixtures/vaults/mutants/plain-future-export-date-message/cli.js",
+    scenarios: ["E4"],
+    reason:
+      "expected import-apple-health rejection (ExportDate is in the future: export 2099-01-01 00:00:00 +0000, server )",
+  },
+  {
+    id: "ingest-raw-source-key",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-raw-source-key/cli.js",
+    scenarios: ["F10"],
+    reason:
+      "assertEqual failed: actual=200 expected=409 (canonical source conflict (wire casing) is 409)",
+  },
+  {
     id: "apple-health-no-dedupe",
     bin: "dist/harness/fixtures/vaults/mutants/apple-health-no-dedupe/cli.js",
     scenarios: ["E2"],

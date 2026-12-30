@@ -55,6 +55,15 @@ export type VaultMutations = {
    * instead of before (targets E4).
    */
   appleHealthReplaceAuditAfterCommit?: boolean;
+  /** Accept any casing of the ExportDate tag (targets E4). */
+  ignoreExportDateTagCase?: boolean;
+  /** Future ExportDate deny without export/server clocks (targets E4). */
+  plainFutureExportDateMessage?: boolean;
+  /**
+   * Build `/ingest` import keys and the conflict budget from the raw wire
+   * source instead of the canonical form (targets F10).
+   */
+  ingestRawSourceKey?: boolean;
   /**
    * MQTT: store invalid payloads as zeroed points and skip reject audits
    * (targets scenario F1).

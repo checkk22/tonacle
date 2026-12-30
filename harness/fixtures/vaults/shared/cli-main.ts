@@ -432,6 +432,8 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
         replaceWithoutDerivedOrigin: vp.mutations.replaceWithoutDerivedOrigin === true,
         appleHealthReplaceAuditAfterCommit:
           vp.mutations.appleHealthReplaceAuditAfterCommit === true,
+        ignoreExportDateTagCase: vp.mutations.ignoreExportDateTagCase === true,
+        plainFutureExportDateMessage: vp.mutations.plainFutureExportDateMessage === true,
       },
       { allowOlderExport: rest.includes("--allow-older-export") },
     );
