@@ -190,12 +190,29 @@ export function writeDomain(vp: VaultPaths, domain: Domain, store: DomainStore):
       for (const e of events) ins.run(e.id, JSON.stringify(e));
     });
     tx(store.events);
+    // Check-then-insert: product no_replace trigger aborts INSERT OR IGNORE on a key.
+    const exists = db.prepare(
+      `SELECT 1 AS hit FROM frozen_weeks
+       WHERE metric = ? AND week = ? AND max_sensitivity = ?
+         AND min_bucket_size = ? AND not_before = ?`,
+    );
     const freeze = db.prepare(
-      `INSERT OR IGNORE INTO frozen_weeks
+      `INSERT INTO frozen_weeks
          (metric, week, max_sensitivity, min_bucket_size, not_before, count, avg, frozen_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const row of store.frozenWeeks) {
+      if (
+        exists.get(
+          row.metric,
+          row.week,
+          row.max_sensitivity,
+          row.min_bucket_size,
+          row.not_before,
+        )
+      ) {
+        continue;
+      }
       freeze.run(
         row.metric,
         row.week,

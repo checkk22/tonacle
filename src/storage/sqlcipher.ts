@@ -1,6 +1,7 @@
 import { hkdfSync } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import Database from "better-sqlite3-multiple-ciphers";
+import { isoWeekUtc } from "../contracts/aggregate.js";
 import type { Domain } from "../contracts/domain.js";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
 import { HKDF, SQLCIPHER } from "../contracts/keys.js";
@@ -62,7 +63,15 @@ export type FrozenWeekRow = FrozenWeekKey & {
   frozen_at: string;
 };
 
-export type ImportCounts = { imported: number; skipped: number };
+export type ImportCounts = {
+  imported: number;
+  skipped: number;
+  /**
+   * Newly stored points whose ISO week is already frozen for that metric under
+   * any policy key. Admin-local only — not exposed on the MCP surface.
+   */
+  excluded_frozen: number;
+};
 export type ImportEntry = {
   row: RecordRow;
   point: { metric: string; value: number; ts: string };
@@ -139,8 +148,13 @@ export type SealedSqlCipherDb = {
     limit?: number,
   ): MetricStats;
   getFrozenWeek(key: FrozenWeekKey): { count: number; avg: number } | undefined;
+  /** True if any policy key has frozen this metric+week. */
+  hasFrozenWeek(metric: string, week: string): boolean;
   /** Insert-only; existing rows are left unchanged (late points stay unpublished). */
   freezeWeek(row: FrozenWeekRow): void;
+  tryInsertOrReplaceFrozenWeek(row: FrozenWeekRow): void;
+  tryUpdateFrozenWeekAvg(key: FrozenWeekKey, avg: number): void;
+  tryDeleteFrozenWeek(key: FrozenWeekKey): void;
   insertToken(row: TokenRow): void;
   findTokenByHash(tokenHash: string): TokenRow | undefined;
   revokeToken(tokenId: string): boolean;
@@ -344,9 +358,12 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       const claim = raw.prepare(
         `INSERT INTO import_keys (source, metric, occurred_at, record_id) VALUES (?, ?, ?, ?)`,
       );
+      const weekFrozen = raw.prepare(
+        `SELECT 1 AS hit FROM frozen_weeks WHERE metric = ? AND week = ? LIMIT 1`,
+      );
       return raw
         .transaction(() => {
-          const counts = { imported: 0, skipped: 0 };
+          const counts = { imported: 0, skipped: 0, excluded_frozen: 0 };
           entries.forEach(({ row, point }, index) => {
             const key = [row.source, point.metric, row.occurred_at];
             const known = find.get(...key) as
@@ -363,6 +380,9 @@ function seal(raw: RawDb): SealedSqlCipherDb {
             sealed.insertMetricPoint({ record_id: row.id, ...point });
             claim.run(...key, row.id);
             counts.imported += 1;
+            // Aggregate across any policy key: admin-local signal, no MCP leak.
+            const week = isoWeekUtc(new Date(point.ts));
+            if (weekFrozen.get(point.metric, week)) counts.excluded_frozen += 1;
           });
           beforeCommit();
           return counts;
@@ -432,15 +452,67 @@ function seal(raw: RawDb): SealedSqlCipherDb {
           key.not_before,
         ) as { count: number; avg: number } | undefined;
     },
+    hasFrozenWeek(metric, week) {
+      return (
+        raw
+          .prepare(
+            `SELECT 1 AS hit FROM frozen_weeks WHERE metric = ? AND week = ? LIMIT 1`,
+          )
+          .get(metric, week) !== undefined
+      );
+    },
     freezeWeek(row) {
+      // Check-then-insert: no_replace forbids INSERT OR IGNORE on an existing key.
+      if (sealed.getFrozenWeek(row)) return;
       raw
         .prepare(
-          `INSERT OR IGNORE INTO frozen_weeks
+          `INSERT INTO frozen_weeks
              (metric, week, max_sensitivity, min_bucket_size, not_before, count, avg, frozen_at)
            VALUES
              (@metric, @week, @max_sensitivity, @min_bucket_size, @not_before, @count, @avg, @frozen_at)`,
         )
         .run(row);
+    },
+    tryInsertOrReplaceFrozenWeek(row): void {
+      raw
+        .prepare(
+          `INSERT OR REPLACE INTO frozen_weeks
+             (metric, week, max_sensitivity, min_bucket_size, not_before, count, avg, frozen_at)
+           VALUES
+             (@metric, @week, @max_sensitivity, @min_bucket_size, @not_before, @count, @avg, @frozen_at)`,
+        )
+        .run(row);
+    },
+    tryUpdateFrozenWeekAvg(key, avg): void {
+      raw
+        .prepare(
+          `UPDATE frozen_weeks SET avg = ?
+           WHERE metric = ? AND week = ? AND max_sensitivity = ?
+             AND min_bucket_size = ? AND not_before = ?`,
+        )
+        .run(
+          avg,
+          key.metric,
+          key.week,
+          key.max_sensitivity,
+          key.min_bucket_size,
+          key.not_before,
+        );
+    },
+    tryDeleteFrozenWeek(key): void {
+      raw
+        .prepare(
+          `DELETE FROM frozen_weeks
+           WHERE metric = ? AND week = ? AND max_sensitivity = ?
+             AND min_bucket_size = ? AND not_before = ?`,
+        )
+        .run(
+          key.metric,
+          key.week,
+          key.max_sensitivity,
+          key.min_bucket_size,
+          key.not_before,
+        );
     },
     insertToken(row): void {
       raw

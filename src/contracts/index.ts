@@ -11,4 +11,8 @@ export * from "./keys.js";
 export * from "./audit.js";
 export * from "./ports.js";
 export * from "./future.js";
-export { iso8601ExpiresAt } from "./time.js";
+export {
+  iso8601ExpiresAt,
+  isUtcMondayMidnight,
+  normalizeInstant,
+} from "./time.js";

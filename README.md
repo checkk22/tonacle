@@ -37,7 +37,7 @@ done
 # Jeton MCP valable une heure (max_sensitivity, granularity, allowed_metrics, not_before obligatoires)
 jq -n '{domains:["health"],kinds:["metric"],allowed_fields:["value"],mode:"aggregate_only",
         min_bucket_size:5,max_sensitivity:"secret",granularity:"all",
-        allowed_metrics:["heart_rate"],not_before:"1970-01-01T00:00:00Z",
+        allowed_metrics:["heart_rate"],not_before:"1969-12-29T00:00:00Z",
         expires_at:(now+3600|todate)}' > "$D/policy.json"
 MCP=$(tonacle admin mint-mcp-token "${V[@]}" --policy-file "$D/policy.json")
 
@@ -70,12 +70,12 @@ PID=$!; sleep 1
 # L'import fonctionne pendant que serve tourne ; le relancer n'ajoute rien.
 IMPORT=(admin import-csv "${V[@]}" --domain health --source export-montre
         --sensitivity secret --file examples/heart-rate-weeks.csv)
-tonacle "${IMPORT[@]}"   # {"imported":17,"skipped":0}
-tonacle "${IMPORT[@]}"   # {"imported":0,"skipped":17}
+tonacle "${IMPORT[@]}"   # {"imported":17,"skipped":0,"excluded_frozen":0}
+tonacle "${IMPORT[@]}"   # {"imported":0,"skipped":17,"excluded_frozen":0}
 
 jq -n '{domains:["health"],kinds:["metric"],allowed_fields:["value"],mode:"aggregate_only",
         min_bucket_size:5,max_sensitivity:"secret",granularity:"week",
-        allowed_metrics:["heart_rate"],not_before:"1970-01-01T00:00:00Z",
+        allowed_metrics:["heart_rate"],not_before:"1969-12-29T00:00:00Z",
         expires_at:(now+3600|todate)}' > "$D/week.json"
 MCP=$(tonacle admin mint-mcp-token "${V[@]}" --policy-file "$D/week.json")
 mcp health_aggregate | jq -c '.result.structuredContent.buckets[]'
@@ -89,11 +89,11 @@ Le fichier commence par l'en-tête exact `occurred_at,metric,value`, sans guille
 
 Une seule ligne invalide annule tout l'import. Un point déjà importé avec la même clé `(source, metric, occurred_at)`, la même valeur et la même sensibilité effective est ignoré ; tout autre écart (valeur ou sensibilité) fait échouer l'import, sans modifier le point en place. Cette unicité ne concerne que les points importés : `/ingest` reste en ajout seul, donc une mesure reçue par les deux voies compte deux fois. Chaque tentative est inscrite dans l'audit sous l'identifiant `admin:import-csv`.
 
-`/ingest` applique la même validation d'horodatage que l'import et stocke la forme UTC.
+`/ingest` applique la même validation d'horodatage que l'import, refuse les noms de métrique hors grammaire, et stocke la forme UTC. L'import indique aussi `excluded_frozen` : points nouvellement stockés dont la semaine ISO est déjà figée pour cette métrique.
 
 ## Limites des agrégats
 
-La politique fixe la granularité, la liste `allowed_metrics`, et un début absolu `not_before` (pas de fenêtre glissante : celle-ci, appliquée à `all`, permettrait d'isoler les points qui sortent de la fenêtre). L'appelant ne choisit que `metric`.
+La politique fixe la granularité, la liste `allowed_metrics`, et un début absolu `not_before` qui doit être un lundi à `00:00:00.000` UTC (pas de fenêtre glissante ni de borne en milieu de semaine : celle-ci permettrait d'isoler des jours sous le palier). L'appelant ne choisit que `metric`.
 
 En mode `all`, l'agrégat porte sur les premiers points visibles (`ts >= not_before`), dans leur ordre d'insertion. Le palier vaut `min_bucket_size` arrondi au multiple de 5 supérieur, et la réponse ne change qu'à chaque palier complet.
 

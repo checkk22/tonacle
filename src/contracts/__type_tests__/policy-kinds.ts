@@ -13,7 +13,7 @@ const ok: McpPolicyGrammar<"metric"> = {
   granularity: "all",
   expires_at: "2099-01-01T00:00:00Z",
   allowed_metrics: ["heart_rate"],
-  not_before: "1970-01-01T00:00:00.000Z",
+  not_before: "1969-12-29T00:00:00.000Z",
 };
 void ok;
 
@@ -27,7 +27,7 @@ const filtered: McpPolicyGrammar<"metric", "filtered"> = {
   granularity: "all",
   expires_at: "2099-01-01T00:00:00Z",
   allowed_metrics: ["heart_rate"],
-  not_before: "1970-01-01T00:00:00.000Z",
+  not_before: "1969-12-29T00:00:00.000Z",
 };
 void filtered;
 
@@ -42,7 +42,7 @@ const badKinds: McpPolicyGrammar = {
   granularity: "all",
   expires_at: "2099-01-01T00:00:00Z",
   allowed_metrics: ["heart_rate"],
-  not_before: "1970-01-01T00:00:00.000Z",
+  not_before: "1969-12-29T00:00:00.000Z",
 };
 void badKinds;
 
@@ -57,6 +57,6 @@ const badMode: McpPolicyGrammar = {
   granularity: "all",
   expires_at: "2099-01-01T00:00:00Z",
   allowed_metrics: ["heart_rate"],
-  not_before: "1970-01-01T00:00:00.000Z",
+  not_before: "1969-12-29T00:00:00.000Z",
 };
 void badMode;

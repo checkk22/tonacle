@@ -35,7 +35,8 @@ export function healthAggregatePolicy(
     granularity: "all",
     expires_at: expires,
     allowed_metrics: ["heart_rate"],
-    not_before: "1970-01-01T00:00:00.000Z",
+    // Monday UTC midnight of the ISO week containing the Unix epoch.
+    not_before: "1969-12-29T00:00:00.000Z",
     ...overrides,
   };
 }

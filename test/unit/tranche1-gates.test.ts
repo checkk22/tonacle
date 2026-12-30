@@ -21,7 +21,7 @@ const policy = {
   granularity: "all" as const,
   expires_at: "2099-01-01T00:00:00Z",
   allowed_metrics: ["steps"],
-  not_before: "1970-01-01T00:00:00Z",
+  not_before: "1969-12-29T00:00:00Z",
 };
 const DENIED = { code: -32000, message: "PERMISSION_DENIED", data: { code: "PERMISSION_DENIED" } };
 
@@ -122,8 +122,8 @@ describe("sensitivity floor", () => {
   it("is applied by insertRecord", async () => {
     await seed(1);
     const db = vault.store.handle("health");
-    expect(vault.store.metricStats(db, "steps", ["public"], "1970-01-01T00:00:00.000Z").count).toBe(0);
-    expect(vault.store.metricStats(db, "steps", ["secret"], "1970-01-01T00:00:00.000Z").count).toBe(1);
+    expect(vault.store.metricStats(db, "steps", ["public"], "1969-12-29T00:00:00.000Z").count).toBe(0);
+    expect(vault.store.metricStats(db, "steps", ["secret"], "1969-12-29T00:00:00.000Z").count).toBe(1);
   });
 });
 

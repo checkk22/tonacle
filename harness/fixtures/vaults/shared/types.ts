@@ -28,6 +28,8 @@ export type VaultMutations = {
   denialExtraKey?: boolean;
   /** Put `MCP error -32000: …` on the wire message via McpError (targets B3). */
   denialPrefixedMessage?: boolean;
+  /** Skip week freeze: recompute every read so late points change published weeks (targets D4). */
+  skipWeekFreeze?: boolean;
 };
 
 export type StoredEvent = IngestEvent & { id: string };

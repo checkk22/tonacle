@@ -26,7 +26,7 @@ function load(body: string) {
   writeFileSync(file, HEADER + body);
   return vault.importCsv({ domain: "health", source: "s", sensitivity: "secret", file });
 }
-const NOT_BEFORE = "1970-01-01T00:00:00.000Z";
+const NOT_BEFORE = "1969-12-29T00:00:00.000Z";
 const weekPolicy = {
   domains: ["health"],
   kinds: ["metric"],
@@ -37,7 +37,7 @@ const weekPolicy = {
   granularity: "week" as const,
   expires_at: "2099-01-01T00:00:00Z",
   allowed_metrics: ["m"],
-  not_before: "1970-01-01T00:00:00Z",
+  not_before: "1969-12-29T00:00:00Z",
 };
 const stored = () =>
   vault.store.metricStats(vault.store.handle("health"), "m", ["secret"], NOT_BEFORE).count;
@@ -64,7 +64,7 @@ describe("CSV import", () => {
     const row = "2024-01-01T00:00:00Z,m,1\n";
     expect(() => load(row + "2024-01-01T00:00:00Z,m,2\n")).toThrow(/^line 3: conflicting/);
     expect(stored()).toBe(0);
-    expect(load(row + row)).toEqual({ imported: 1, skipped: 1 });
+    expect(load(row + row)).toEqual({ imported: 1, skipped: 1, excluded_frozen: 0 });
   });
 
   it("stores nothing when the audit write fails", () => {
@@ -81,7 +81,7 @@ describe("CSV import", () => {
     writeFileSync(file, HEADER + row);
     expect(
       vault.importCsv({ domain: "health", source: "s", sensitivity: "secret", file }),
-    ).toEqual({ imported: 1, skipped: 0 });
+    ).toEqual({ imported: 1, skipped: 0, excluded_frozen: 0 });
     expect(() =>
       vault.importCsv({ domain: "health", source: "s", sensitivity: "top_secret", file }),
     ).toThrow(/^line 2: conflicting/);
@@ -122,6 +122,66 @@ describe("ingest occurred_at", () => {
     ).toBe(true);
     const points = vault.store.listMetricPoints(vault.store.handle("health"), "m", ["secret"], NOT_BEFORE);
     expect(points).toEqual([{ value: 1, ts: "2024-02-29T23:30:00.000Z" }]);
+  });
+
+  it("rejects metric names outside METRIC_NAME_RE", async () => {
+    const { token } = vault.tokens.mintIngest("health", "s", "2099-01-01T00:00:00Z");
+    const base = {
+      domain: "health",
+      source: "s",
+      sensitivity: "secret",
+      occurred_at: "2024-11-04T08:00:00Z",
+    };
+    for (const metrics of [
+      { "a b": 1 },
+      { "-leading": 1 },
+      { ["x".repeat(65)]: 1 },
+    ]) {
+      expect(IngestEventSchema.safeParse({ ...base, metrics }).success, JSON.stringify(metrics)).toBe(
+        false,
+      );
+      expect(await vault.ingestEvent(token, JSON.stringify({ ...base, metrics }))).toBe(false);
+    }
+    expect(
+      await vault.ingestEvent(
+        token,
+        JSON.stringify({ ...base, metrics: { heart_rate: 72 } }),
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("import excluded_frozen", () => {
+  it("counts newly stored points whose week is already frozen", async () => {
+    const rows = [4, 5, 6, 7, 8, 9, 10]
+      .map((d, i) => `2024-11-${String(d).padStart(2, "0")}T08:00:00Z,m,${(i + 1) * 10}\n`)
+      .join("");
+    expect(load(rows)).toEqual({ imported: 7, skipped: 0, excluded_frozen: 0 });
+    const { token } = vault.tokens.mintMcp(weekPolicy);
+    const requestId = freshRequestId();
+    const verified = await vault.tokens.verifyMcpToken(token, new Date(), requestId);
+    if (!verified) throw new Error("expected token");
+    const first = await vault.aggregate.aggregate({
+      requestId,
+      verified,
+      db: vault.store.handle("health"),
+      metric: "m",
+      min_bucket_size: 5,
+    });
+    expect(first).toEqual([{ count: 7, avg: 40, bucket: "2024-W45" }]);
+    expect(load("2024-11-04T07:00:00Z,m,999\n")).toEqual({
+      imported: 1,
+      skipped: 0,
+      excluded_frozen: 1,
+    });
+    const again = await vault.aggregate.aggregate({
+      requestId,
+      verified,
+      db: vault.store.handle("health"),
+      metric: "m",
+      min_bucket_size: 5,
+    });
+    expect(again).toEqual([{ count: 7, avg: 40, bucket: "2024-W45" }]);
   });
 });
 

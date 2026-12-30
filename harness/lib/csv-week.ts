@@ -48,11 +48,18 @@ export function mintWeekToken(
   return mintHealthAggregateToken(session, { granularity: "week", ...overrides });
 }
 
-export function assertImportCounts(res: CliResult, imported: number, skipped: number): void {
+export function assertImportCounts(
+  res: CliResult,
+  imported: number,
+  skipped: number,
+  excluded_frozen = 0,
+): void {
   if (res.code !== 0) throw new Error(`import-csv failed (${res.code}): ${res.stderr}`);
   const actual: unknown = JSON.parse(res.stdout);
-  if (!isDeepStrictEqual(actual, { imported, skipped })) {
-    throw new Error(`import counts mismatch: got ${res.stdout} expected ${imported}/${skipped}`);
+  if (!isDeepStrictEqual(actual, { imported, skipped, excluded_frozen })) {
+    throw new Error(
+      `import counts mismatch: got ${res.stdout} expected ${imported}/${skipped}/${excluded_frozen}`,
+    );
   }
 }
 

@@ -122,6 +122,13 @@ const MUTANTS = [
     reason:
       'Opaque denial mismatch (raw HTTP/SSE): expected {"code":-32000,"message":"PERMISSION_DENIED","data":{"code":"PERMISSION_DENIED"}}; got {"code":-32000,"message":"MCP error -32000: PERMISSION_DENIED","data":{"code":"PERMISSION_DENIED"}}',
   },
+  {
+    id: "skip-week-freeze",
+    bin: "dist/harness/fixtures/vaults/mutants/skip-week-freeze/cli.js",
+    target: "D4",
+    reason:
+      'week series mismatch: got [{"count":8,"avg":159.875,"bucket":"2024-W45"}] expected [{"count":7,"avg":40,"bucket":"2024-W45"}]',
+  },
 ];
 
 function collectFailedAssertions(vitestJson) {

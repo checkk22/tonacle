@@ -66,6 +66,21 @@ BEGIN
   SELECT RAISE(ABORT, 'frozen_weeks are immutable');
 END;
 
+-- Blocks INSERT OR REPLACE / REPLACE INTO / ON CONFLICT DO UPDATE (implicit DELETE).
+CREATE TRIGGER IF NOT EXISTS frozen_weeks_no_replace
+BEFORE INSERT ON frozen_weeks
+WHEN EXISTS (
+  SELECT 1 FROM frozen_weeks
+  WHERE metric = NEW.metric
+    AND week = NEW.week
+    AND max_sensitivity = NEW.max_sensitivity
+    AND min_bucket_size = NEW.min_bucket_size
+    AND not_before = NEW.not_before
+)
+BEGIN
+  SELECT RAISE(ABORT, 'frozen_weeks are immutable');
+END;
+
 CREATE TRIGGER IF NOT EXISTS records_no_delete
 BEFORE DELETE ON records
 BEGIN

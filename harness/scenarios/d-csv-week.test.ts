@@ -9,6 +9,7 @@ import {
   assertImportCounts,
   assertImportRejected,
   assertNoCsvLeak,
+  assertNotEqual,
   callToolCaptured,
   countDecisions,
   csvLines,
@@ -21,9 +22,11 @@ import {
   mintHealthAggregateToken,
   mintWeekToken,
   restartVaultServer,
+  runTonacle,
   scenarioTest,
   withMcpSession,
   withVaultSession,
+  writePolicyFile,
 } from "../lib/scenario.js";
 
 const ARGS = { metric: "heart_rate" };
@@ -193,7 +196,7 @@ describe("Scenario D — CSV import and week aggregates", () => {
     await withVaultSession(async (session) => {
       const week = await mintWeekToken(session);
       const daily = csvLines("2024-11-04T08:00:00Z", [10, 20, 30, 40, 50, 60, 70]);
-      assertImportCounts(await importHealthCsv(session, daily), 7, 0);
+      assertImportCounts(await importHealthCsv(session, daily), 7, 0, 0);
 
       await withMcpSession(session, week.token, async (mcp) => {
         const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
@@ -201,10 +204,12 @@ describe("Scenario D — CSV import and week aggregates", () => {
         assertExactWeekSeries(call.result, [{ count: 7, avg: 40, bucket: "2024-W45" }]);
       });
 
+      // Late points are stored but excluded_frozen > 0; published snapshot stays put.
       assertImportCounts(
         await importHealthCsv(session, csvLines("2024-11-04T07:00:00Z", [999])),
         1,
         0,
+        1,
       );
       await withMcpSession(session, week.token, async (mcp) => {
         const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
@@ -218,6 +223,53 @@ describe("Scenario D — CSV import and week aggregates", () => {
         assertCallOk(call);
         assertExactWeekSeries(call.result, [{ count: 7, avg: 40, bucket: "2024-W45" }]);
       });
+    });
+  });
+
+  scenarioTest("D5 mid-week not_before is refused at mint", async () => {
+    await withVaultSession(async (session) => {
+      const midWeek = writePolicyFile(
+        session.ws.root,
+        {
+          domains: ["health"],
+          kinds: ["metric"],
+          allowed_fields: ["value"],
+          mode: "aggregate_only",
+          min_bucket_size: 5,
+          max_sensitivity: "secret",
+          granularity: "week",
+          expires_at: "2099-01-01T00:00:00Z",
+          allowed_metrics: ["heart_rate"],
+          // Wednesday of 2024-W45 — would peel Mon/Tue under a 5-point threshold.
+          not_before: "2024-11-06T00:00:00Z",
+        },
+        "mid-week-not-before.json",
+      );
+      const minted = await runTonacle(
+        [
+          "admin",
+          "mint-mcp-token",
+          "--data-dir",
+          session.ws.dataDir,
+          "--master-key-file",
+          session.ws.masterKeyFile,
+          "--policy-file",
+          midWeek,
+          "--json",
+        ],
+        { timeoutMs: 10_000 },
+      );
+      assertNotEqual(minted.code, 0, "mid-week not_before must be refused at mint");
+      assertEqual(
+        (minted.stderr + minted.stdout).includes("invalid MCP policy"),
+        true,
+        "mint error names invalid MCP policy",
+      );
+
+      const monday = await mintWeekToken(session, {
+        not_before: "2024-11-04T00:00:00Z",
+      });
+      assertEqual(typeof monday.token, "string", "Monday midnight not_before mints");
     });
   });
 });

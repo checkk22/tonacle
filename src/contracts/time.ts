@@ -30,3 +30,12 @@ export function normalizeInstant(value: string): string | undefined {
   const utc = new Date(Date.parse(value)).toISOString();
   return /^\d{4}-/.test(utc) ? utc : undefined;
 }
+
+/**
+ * True iff `iso` is already canonical UTC Monday midnight (`…T00:00:00.000Z`).
+ * Mid-week `not_before` would otherwise let two tokens isolate a day-sized slice.
+ */
+export function isUtcMondayMidnight(iso: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(iso)) return false;
+  return new Date(iso).getUTCDay() === 1;
+}

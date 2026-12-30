@@ -113,7 +113,7 @@ export function importCsv(vp: VaultPaths, domain: Domain, source: string, reques
   const floor = FLOOR[domain];
   const sensitivity = (RANK.indexOf(requested) > RANK.indexOf(floor) ? requested : floor) as IngestEvent["sensitivity"];
   const store = readDomain(vp, domain);
-  const counts = { imported: 0, skipped: 0 };
+  const counts = { imported: 0, skipped: 0, excluded_frozen: 0 };
   readFileSync(file, "utf8").trimEnd().split("\n").slice(1).forEach((raw, i) => {
     const line = i + 2;
     const cols = raw.split(",");
@@ -134,6 +134,10 @@ export function importCsv(vp: VaultPaths, domain: Domain, source: string, reques
     }
     store.events.push({ id, domain, source, sensitivity, occurred_at, metrics: { [metric]: value } });
     counts.imported += 1;
+    const week = isoWeek(Date.parse(occurred_at));
+    if (store.frozenWeeks.some((row) => row.metric === metric && row.week === week)) {
+      counts.excluded_frozen += 1;
+    }
   });
   appendAudit(vp, "allow", IMPORT_AUDIT_TOKEN_ID);
   writeDomain(vp, domain, store);

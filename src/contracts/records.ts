@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CLOSED_DOMAINS } from "./domain.js";
+import { METRIC_NAME_RE } from "./metric-name.js";
 import { SensitivitySchema, type Sensitivity } from "./sensitivity.js";
 import { normalizeInstant } from "./time.js";
 
@@ -13,7 +14,7 @@ export type RecordKind = (typeof RECORD_KINDS)[number];
  */
 export const MetricInputFieldsSchema = z
   .object({
-    metric: z.string().min(1),
+    metric: z.string().regex(METRIC_NAME_RE, { message: "invalid metric name" }),
     value: z.number(),
     ts: z.string().min(1),
     tags: z.array(z.string()).optional(),
@@ -126,7 +127,12 @@ export const IngestEventSchema = z
     source: z.string().min(1),
     sensitivity: SensitivitySchema,
     occurred_at: IngestOccurredAtSchema,
-    metrics: z.record(z.string(), z.number()).optional(),
+    metrics: z
+      .record(
+        z.string().regex(METRIC_NAME_RE, { message: "invalid metric name" }),
+        z.number(),
+      )
+      .optional(),
     raw_notes: z.string().optional(),
     payload: z.record(z.string(), z.unknown()).optional(),
   })
