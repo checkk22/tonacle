@@ -324,7 +324,11 @@ function stateWeekSeries(
     const frozenCounts = parseFrozenCounts(stored.counts_json);
     if (frozenCounts) series.push(...countsToPayloads(frozenCounts, bucket));
   }
-  return series.length > 0 ? series : null;
+  if (series.length === 0) return null;
+  const buckets = [...new Set(series.map((row) => row.bucket))];
+  const keep = new Set(buckets.slice(-MAX_WEEK_BUCKETS));
+  const capped = series.filter((row) => keep.has(row.bucket));
+  return capped.length > 0 ? capped : null;
 }
 
 function vaultHasDomainOrAuditFiles(dataDir: string): boolean {
@@ -628,7 +632,7 @@ export function openVault(
         });
         if (!decision.allow) return null;
         if (policy.granularity !== "week") return null;
-        return stateWeekSeries(
+        const series = stateWeekSeries(
           store.listStatePoints(db, metric, allowed, notBefore, notAfter),
           floor,
           now,
@@ -644,6 +648,14 @@ export function openVault(
             freezeStateWeek: (row) => store.freezeStateWeek(db, row),
           },
         );
+        if (series === null) return null;
+        if (policy.window !== undefined) {
+          const weeks = [...new Set(series.map((row) => row.bucket))];
+          const keep = new Set(weeks.slice(-policy.window.weeks));
+          const capped = series.filter((row) => keep.has(row.bucket));
+          return capped.length > 0 ? capped : null;
+        }
+        return series;
       }
       const decision = policyEvaluator.evaluate({
         policy,

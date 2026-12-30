@@ -140,6 +140,50 @@ describe("MQTT states", () => {
     });
     expect(result).toBeNull();
   });
+
+  it("honors not_after on closed-week state counts", async () => {
+    const week45 = [
+      "2024-11-04T08:00:00.000Z",
+      "2024-11-05T08:00:00.000Z",
+      "2024-11-06T08:00:00.000Z",
+      "2024-11-07T08:00:00.000Z",
+      "2024-11-08T08:00:00.000Z",
+    ];
+    const week46 = [
+      "2024-11-11T08:00:00.000Z",
+      "2024-11-12T08:00:00.000Z",
+      "2024-11-13T08:00:00.000Z",
+      "2024-11-14T08:00:00.000Z",
+      "2024-11-15T08:00:00.000Z",
+    ];
+    for (const ts of week45) await vault.ingestMqttState(doorSub, ts, "open");
+    for (const ts of week46) await vault.ingestMqttState(doorSub, ts, "closed");
+    const minted = vault.tokens.mintMcp({
+      domains: ["home"],
+      kinds: ["state"],
+      allowed_fields: ["value"],
+      mode: "aggregate_only",
+      min_bucket_size: 5,
+      max_sensitivity: "internal",
+      granularity: "week",
+      allowed_metrics: ["front_door"],
+      not_before: "2024-11-04T00:00:00.000Z",
+      not_after: "2024-11-11T00:00:00.000Z",
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    const requestId = freshRequestId();
+    const verified = await vault.tokens.verifyMcpToken(minted.token, new Date(), requestId);
+    expect(verified).toBeTruthy();
+    if (!verified) return;
+    const result = await vault.aggregate.aggregate({
+      requestId,
+      verified,
+      db: vault.store.handle("home"),
+      metric: "front_door",
+      min_bucket_size: 5,
+    });
+    expect(result).toEqual([{ value: "open", count: 5, bucket: "2024-W45" }]);
+  });
 });
 
 describe("429 Retry-After and MQTT block", () => {
