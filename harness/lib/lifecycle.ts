@@ -2,8 +2,9 @@
  * Cleanup helpers for harness scenarios.
  * Scenarios must not use try/catch; lifecycle lives here.
  */
-import { closeSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import { assertExactAggregate } from "./aggregate.js";
+import { runTonacle } from "./cli.js";
 import { WITNESS_EXPECTED_AGGREGATE } from "./contract.js";
 import { deriveAuditKey } from "./crypto-probe.js";
 import { dbPath } from "./disk.js";
@@ -191,6 +192,45 @@ export async function assertServeRefusesToStart(opts: {
     opts.mqttConfigFile !== undefined
       ? "serve started but mqtt-config should have been refused"
       : "serve started but should have been refused",
+  );
+}
+
+/**
+ * A concurrent `serve` on the same data-dir must fail with
+ * `serve lock unavailable` while another serve still holds the directory flock
+ * (F5 during slowed MQTT stop). Uses the product binary via runTonacle.
+ */
+export async function assertServeLockUnavailable(opts: {
+  dataDir: string;
+  masterKeyFile: string;
+  readyFile: string;
+}): Promise<void> {
+  const acquired = "second serve acquired the flock while the first was still stopping";
+  let result: Awaited<ReturnType<typeof runTonacle>>;
+  try {
+    result = await runTonacle(
+      [
+        "serve",
+        "--data-dir",
+        opts.dataDir,
+        "--master-key-file",
+        opts.masterKeyFile,
+        "--http-port",
+        "0",
+        "--ready-file",
+        opts.readyFile,
+      ],
+      { timeoutMs: 5_000 },
+    );
+  } catch {
+    // Timed-out serve means the flock was free (mutant) and serve stayed up.
+    if (existsSync(opts.readyFile)) throw new Error(acquired);
+    throw new Error(acquired);
+  }
+  if (existsSync(opts.readyFile)) throw new Error(acquired);
+  if (result.stderr.includes("serve lock unavailable")) return;
+  throw new Error(
+    `expected serve lock unavailable; got code=${result.code} stderr=${JSON.stringify(result.stderr)}`,
   );
 }
 

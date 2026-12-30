@@ -246,7 +246,7 @@ export const MUTANTS = Object.freeze([
     id: "serve-flock-first",
     bin: "dist/harness/fixtures/vaults/mutants/serve-flock-first/cli.js",
     scenarios: ["F5"],
-    reason: "reset-audit must be refused while serve still holds the flock",
+    reason: "second serve acquired the flock while the first was still stopping",
   },
   {
     id: "mqtt-crash-on-audit-fail",

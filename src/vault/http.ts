@@ -291,12 +291,10 @@ export async function startServer(
     port: address.port,
     publicPort: authorityPort,
     baseUrl: `http://${self}`,
-    // Do not force-close active sockets: LIFO serve stop must be able to wait
-    // on in-flight requests (harness F5 holds one) so the directory flock stays
-    // held until teardown finishes. requestTimeout still bounds hung clients.
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
+        server.closeAllConnections();
       }),
   };
 }
