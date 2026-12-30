@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { CLOSED_DOMAINS, DATA_FILES, type Domain } from "../contracts/domain.js";
 import type { DomainDb } from "../contracts/domain-db.js";
@@ -66,6 +67,7 @@ export type DomainStore = DomainStoragePort<Domain> & {
 export function openDomainStore(
   dataDir: string,
   keyFor: (domain: Domain) => Uint8Array,
+  opts: { readonly?: boolean } = {},
 ): DomainStore {
   const handles = new Map<Domain, AnyDomainDb>();
   const connections = new Map<object, SealedSqlCipherDb>();
@@ -75,14 +77,19 @@ export function openDomainStore(
     for (const domain of CLOSED_DOMAINS) {
       const file = path.join(dataDir, DATA_FILES[domain]);
       precheckExistingSchema(file, keyFor(domain), assertDomainSchema);
-      const conn = openSqlCipher(file, keyFor(domain));
+      if (opts.readonly && !existsSync(file)) continue;
+      const conn = openSqlCipher(
+        file,
+        keyFor(domain),
+        opts.readonly ? { readonly: true } : {},
+      );
       opened.push(conn);
-      if (schemaIsEmpty(conn)) {
+      if (!opts.readonly && schemaIsEmpty(conn)) {
         conn.initializeDomain(SENSITIVITY_FLOOR[domain], () => {
           assertDomainSchema(conn);
         });
       }
-      assertDomainSchema(conn);
+      if (!schemaIsEmpty(conn)) assertDomainSchema(conn);
       const handle = Object.freeze(openDomainDb(domain, file)) as AnyDomainDb;
       handles.set(domain, handle);
       connections.set(handle, conn);

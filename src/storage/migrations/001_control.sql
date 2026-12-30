@@ -18,11 +18,13 @@ END;
 
 -- Witness of the audit chain tip. Lives in control.db so deleting or rolling
 -- back audit.db is detectable. The audit row is committed first; this row
--- follows. A crash can leave the witness one entry behind a verified chain.
+-- follows. A crash can leave the witness behind a verified chain; open may
+-- catch up a bounded gap when the anchored prefix tip still matches.
 CREATE TABLE IF NOT EXISTS audit_anchor (
   id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
   entry_count INTEGER NOT NULL CHECK (entry_count >= 0),
-  tip_hmac TEXT NOT NULL
+  tip_hmac TEXT NOT NULL,
+  reset_count INTEGER NOT NULL DEFAULT 0 CHECK (reset_count >= 0)
 );
 
 CREATE TRIGGER IF NOT EXISTS audit_anchor_no_delete
@@ -31,9 +33,13 @@ BEGIN
   SELECT RAISE(ABORT, 'audit anchor is immutable');
 END;
 
+-- entry_count may jump forward on catch-up; it may drop only when reset_count
+-- advances (declared audit reset). reset_count never decreases.
 CREATE TRIGGER IF NOT EXISTS audit_anchor_monotonic
 BEFORE UPDATE ON audit_anchor
-WHEN NEW.entry_count != OLD.entry_count + 1 OR NEW.id != OLD.id
+WHEN NEW.id != OLD.id
+  OR NEW.reset_count < OLD.reset_count
+  OR (NEW.reset_count = OLD.reset_count AND NEW.entry_count < OLD.entry_count)
 BEGIN
-  SELECT RAISE(ABORT, 'audit anchor must advance by one entry');
+  SELECT RAISE(ABORT, 'audit anchor cannot go backwards');
 END;

@@ -93,7 +93,12 @@ export type AuditEntryView = {
   ts: string;
 };
 
-export type AuditVerifyOk = { ok: true; entries: AuditEntryView[] };
+export type AuditVerifyOk = {
+  ok: true;
+  entries: AuditEntryView[];
+  /** Present on the product binary; fixture vaults may omit it. */
+  resets?: number;
+};
 export type AuditVerifyFail = { ok: false; reason: "chain_broken" };
 
 /** Known heart_rate series for the positive witness (length = DEFAULT_MIN_BUCKET_SIZE). */
@@ -160,7 +165,7 @@ export const CRYPTO = {
  *     --http-host 127.0.0.1 --http-port 0 --ready-file <path>
  *   Forbidden: --master-key <value>, TONACLE_MASTER_KEY / MASTER_KEY env.
  *
- *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit|import-csv|import-apple-health
+ *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit|import-csv|import-apple-health|reset-audit
  *
  *   Audit tamper for B5 is performed by the harness via direct SQLCipher file access
  *   with the HKDF-derived audit key (test-only). No product admin mutate subcommand.

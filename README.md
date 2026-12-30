@@ -147,4 +147,12 @@ Ces protections laissent plusieurs fuites possibles :
 - **Recoupement entre plusieurs jetons** : deux jetons aux `max_sensitivity` (ou `not_before` / palier) différents voient des ensembles distincts et des gels distincts. Ne confiez pas plusieurs jetons à un même lecteur.
 - **Deux jetons de granularités différentes** : un jeton donné ne voit que le total ou que les semaines. Un agent qui détient un jeton `all` et un jeton `week` peut retrancher les semaines du total et retrouver le nombre et la moyenne des points restants (semaine en cours, semaines sous le seuil, reliquats de palier), parfois un seul point.
 
+## Audit et ancre
+
+Chaque append d'audit écrit d'abord `audit.db`, puis avance l'ancre (`entry_count`, `tip_hmac`, `reset_count`) dans `control.db`. L'ouverture exige toujours que le HMAC de l'entrée n° `entry_count` de l'ancre (ou `GENESIS` si le compte vaut 0) soit égal à `tip_hmac`. Un écart authentique borné (au plus 32 entrées) peut être rattrapé au démarrage ; un échec d'écriture de l'ancre bloque ensuite toute opération auditée jusqu'au redémarrage.
+
+`tonacle admin verify-audit` est strictement en lecture seule (aucun chmod, aucune création). Si le journal manque ou a été remis en arrière alors que les données de domaine sont intactes, le message indique `tonacle admin reset-audit --acknowledge-loss` (clé maître obligatoire ; refusé tant que `serve` tourne). Cette commande démarre une nouvelle chaîne, écrit une première entrée permanente `audit_reset` (ancien compte, ancien tip, date), et incrémente un compteur de réinitialisations que `verify-audit` affiche. Une perte non déclarée reste refusée.
+
+**Limite :** une paire `audit.db` + `control.db` ancienne et cohérente (même sauvegarde à froid) est acceptée faute de témoin externe. Une restauration complète et cohérente du dossier, faite à froid, rouvre le coffre normalement.
+
 Le binaire sous test est désigné par `TONACLE_BIN` (défaut : `dist/src/cli.js`). Voir `.cursor/skills/verify/SKILL.md` et `ARCHITECTURE.md`.

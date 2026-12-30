@@ -7,8 +7,12 @@ import {
 } from "./migrate.js";
 import { openSqlCipher, type SealedSqlCipherDb } from "./sqlcipher.js";
 
-export const AUDIT_ANCHOR_MISMATCH =
-  "audit log does not match the control anchor";
+export const AUDIT_ANCHOR_MISMATCH = [
+  "The audit log is missing or was rolled back.",
+  "Domain data is intact.",
+  "To start a new audit chain and acknowledge the loss of prior audit history, run:",
+  "tonacle admin reset-audit --acknowledge-loss --data-dir <dir> --master-key-file <key>",
+].join(" ");
 
 export const VAULT_SCHEMA_MISMATCH = [
   "vault schema mismatch; recreate the data directory.",

@@ -131,9 +131,13 @@ export type SealedSqlCipherDb = {
     floors: Readonly<Record<string, string>>,
     verify: () => void,
   ): void;
-  readAuditAnchor(): { entry_count: number; tip_hmac: string } | undefined;
+  readAuditAnchor():
+    | { entry_count: number; tip_hmac: string; reset_count: number }
+    | undefined;
   seedAuditAnchor(genesis: string): void;
   writeAuditAnchor(entryCount: number, tipHmac: string): void;
+  /** Declared reset: may lower entry_count while advancing reset_count. */
+  resetAuditAnchor(entryCount: number, tipHmac: string): void;
   insertMetricRecord(
     row: RecordRow,
     point: { metric: string; value: number; ts: string },
@@ -460,13 +464,18 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     },
     readAuditAnchor() {
       return raw
-        .prepare(`SELECT entry_count, tip_hmac FROM audit_anchor WHERE id = 1`)
-        .get() as { entry_count: number; tip_hmac: string } | undefined;
+        .prepare(
+          `SELECT entry_count, tip_hmac, reset_count FROM audit_anchor WHERE id = 1`,
+        )
+        .get() as
+        | { entry_count: number; tip_hmac: string; reset_count: number }
+        | undefined;
     },
     seedAuditAnchor(genesis): void {
       raw
         .prepare(
-          `INSERT OR IGNORE INTO audit_anchor (id, entry_count, tip_hmac) VALUES (1, 0, ?)`,
+          `INSERT OR IGNORE INTO audit_anchor (id, entry_count, tip_hmac, reset_count)
+           VALUES (1, 0, ?, 0)`,
         )
         .run(genesis);
     },
@@ -474,6 +483,16 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       const changed = raw
         .prepare(
           `UPDATE audit_anchor SET entry_count = ?, tip_hmac = ? WHERE id = 1`,
+        )
+        .run(entryCount, tipHmac).changes;
+      if (changed !== 1) throw new Error("audit anchor missing");
+    },
+    resetAuditAnchor(entryCount, tipHmac): void {
+      const changed = raw
+        .prepare(
+          `UPDATE audit_anchor
+           SET entry_count = ?, tip_hmac = ?, reset_count = reset_count + 1
+           WHERE id = 1`,
         )
         .run(entryCount, tipHmac).changes;
       if (changed !== 1) throw new Error("audit anchor missing");

@@ -18,12 +18,25 @@ export type AuditLog = AuditWriterPort & {
 
 const view = ({ decision, token_id, ts }: AuditEntry) => ({ decision, token_id, ts });
 
-export type AuditAnchor = { entry_count: number; tip_hmac: string };
+export type AuditAnchor = {
+  entry_count: number;
+  tip_hmac: string;
+  reset_count: number;
+};
+
+/**
+ * Maximum number of audit entries the open path will catch up when the
+ * control anchor lags a verified chain. Chosen to cover a short burst of
+ * audited operations under a locked control.db (busy_timeout 5s) before the
+ * process fences further writes, without accepting an unbounded forged tail.
+ */
+export const MAX_ANCHOR_RECOVER = 32;
 
 /**
  * Compare the log to the control-db witness.
- * `repair` advances a witness left one entry behind by a crash after the
- * audit commit. verify-audit passes repair=false and stays read-only.
+ * Always requires the HMAC of entry `anchor.entry_count` (or GENESIS when
+ * count is 0) to equal `anchor.tip_hmac`. Catch-up is allowed only when the
+ * chain is authentic and the gap is in 1..MAX_ANCHOR_RECOVER.
  */
 export function auditChainAuthentic(
   db: SealedSqlCipherDb,
@@ -49,20 +62,28 @@ export function auditChainAuthentic(
   return tip === prev;
 }
 
+export function anchoredPrefixMatches(
+  db: SealedSqlCipherDb,
+  anchor: AuditAnchor,
+): boolean {
+  if (anchor.entry_count === 0) return anchor.tip_hmac === AUDIT_GENESIS;
+  const { rows } = db.readAuditSnapshot();
+  if (rows.length < anchor.entry_count) return false;
+  return rows[anchor.entry_count - 1]?.hmac === anchor.tip_hmac;
+}
+
 export function auditMatchesAnchor(
   db: SealedSqlCipherDb,
   anchor: AuditAnchor | undefined,
   authenticChain: boolean,
 ): "match" | "recover" | "broken" {
   if (anchor === undefined) return "broken";
+  if (!anchoredPrefixMatches(db, anchor)) return "broken";
   const state = db.auditLogState();
   const tip = state.tip ?? AUDIT_GENESIS;
   if (state.count === anchor.entry_count && tip === anchor.tip_hmac) return "match";
-  if (
-    authenticChain &&
-    state.count === anchor.entry_count + 1 &&
-    tip !== anchor.tip_hmac
-  ) {
+  const gap = state.count - anchor.entry_count;
+  if (authenticChain && gap >= 1 && gap <= MAX_ANCHOR_RECOVER) {
     return "recover";
   }
   return "broken";
@@ -83,11 +104,17 @@ export function openAuditLog(
   };
   if (opts.seedTip !== false) db.initAuditTip(AUDIT_GENESIS);
 
+  /** Once an anchor write fails after a durable audit row, refuse more audited ops. */
+  let fenceWrites = false;
+
   const appendNow = ({ decision, token_id, ts }: AuditEntryView): AuditEntryView => {
+      if (fenceWrites) {
+        throw new Error("audit writes blocked after anchor failure; restart required");
+      }
       // Log first: the append is the durable record, written before any data return.
       // The anchor follows in control.db. The two files cannot share a transaction
       // (ATTACH stays unavailable on the sealed handle). A crash between them leaves
-      // a verified chain one entry ahead of the witness, which open repairs.
+      // a verified chain ahead of the witness, which open repairs within a bound.
       // The opposite order would make that crash look like a truncated log.
       db.appendAuditEntry((head, tip) => {
         const prev_hmac = head?.hmac ?? AUDIT_GENESIS;
@@ -99,8 +126,16 @@ export function openAuditLog(
         return { ...entry, hmac: mac(entry) };
       });
       const state = db.auditLogState();
-      if (state.tip === undefined) throw new Error("audit tip missing");
-      control.writeAuditAnchor(state.count, state.tip);
+      if (state.tip === undefined) {
+        fenceWrites = true;
+        throw new Error("audit tip missing");
+      }
+      try {
+        control.writeAuditAnchor(state.count, state.tip);
+      } catch (err) {
+        fenceWrites = true;
+        throw err;
+      }
       return { decision, token_id, ts };
   };
 
@@ -119,14 +154,23 @@ export function openAuditLog(
         prev = row.hmac;
       }
       if (tip !== prev) return { ok: false, reason: "chain_broken" };
-      const relation = auditMatchesAnchor(db, control.readAuditAnchor(), true);
+      const anchor = control.readAuditAnchor();
+      const relation = auditMatchesAnchor(db, anchor, true);
       if (relation === "broken") return { ok: false, reason: "chain_broken" };
-      if (relation === "recover" && opts.repairAnchor !== false) {
+      if (relation === "recover") {
+        // verify-audit never writes; a lagging anchor is not ok until repaired.
+        if (opts.repairAnchor === false) {
+          return { ok: false, reason: "chain_broken" };
+        }
         const state = db.auditLogState();
         if (state.tip === undefined) return { ok: false, reason: "chain_broken" };
         control.writeAuditAnchor(state.count, state.tip);
       }
-      return { ok: true, entries: rows.map(view) };
+      return {
+        ok: true,
+        entries: rows.map(view),
+        resets: anchor?.reset_count ?? 0,
+      };
     },
   };
 }

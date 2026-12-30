@@ -1,25 +1,38 @@
 import { createHmac } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
+  statSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3-multiple-ciphers";
 import { afterEach, describe, expect, it } from "vitest";
 import { AUDIT_GENESIS, auditChainPayload } from "../../src/contracts/audit.js";
-import { SQLCIPHER } from "../../src/contracts/keys.js";
+import { CONTROL_DB_FILE, SQLCIPHER } from "../../src/contracts/keys.js";
 import { AUDIT_ANCHOR_MISMATCH } from "../../src/storage/schema-check.js";
 import {
   deriveAuditChainHmacKey,
   deriveAuditKey,
+  deriveControlKey,
   deriveDomainKey,
   openSqlCipher,
   sqlcipherKeyPragma,
 } from "../../src/storage/sqlcipher.js";
+import {
+  auditChainAuthentic,
+  auditMatchesAnchor,
+  MAX_ANCHOR_RECOVER,
+  openAuditLog,
+} from "../../src/vault/audit.js";
+import { SERVE_LOCK_FILE } from "../../src/vault/serve-lock.js";
 import { openVault } from "../../src/vault/vault.js";
 
 const MASTER = Buffer.from("unit-test-master");
@@ -108,6 +121,100 @@ describe("audit chain anchor in control.db", () => {
     chain.close();
   });
 
+  it("refuses recovery when a middle entry was rewritten before a new tip", () => {
+    const vaultDir = opened();
+    // Grow to 4 entries with a matching anchor.
+    {
+      const vault = openVault(vaultDir, MASTER);
+      vault.audit.appendNow({
+        decision: "allow",
+        token_id: "tok",
+        ts: "2024-01-01T00:00:02.000Z",
+      });
+      vault.audit.appendNow({
+        decision: "allow",
+        token_id: "tok",
+        ts: "2024-01-01T00:00:03.000Z",
+      });
+      vault.close();
+    }
+    const auditFile = path.join(vaultDir, "audit.db");
+    const macKey = deriveAuditChainHmacKey(MASTER);
+    const mac = (entry: {
+      id: number;
+      decision: "allow" | "deny";
+      token_id: string;
+      ts: string;
+      prev_hmac: string;
+    }) => createHmac("sha256", macKey).update(auditChainPayload(entry)).digest("hex");
+    withRaw(auditFile, deriveAuditKey(MASTER), (db) => {
+      const triggerSql = (
+        [
+          "audit_entries_no_update",
+          "audit_entries_no_delete",
+          "audit_entries_no_replace",
+        ] as const
+      ).map((name) => {
+        const row = db
+          .prepare(`SELECT sql FROM sqlite_schema WHERE name = ?`)
+          .get(name) as { sql: string };
+        db.exec(`DROP TRIGGER ${name}`);
+        return row.sql;
+      });
+      const rows = db
+        .prepare(
+          `SELECT id, decision, token_id, ts, prev_hmac, hmac FROM audit_entries ORDER BY id`,
+        )
+        .all() as {
+        id: number;
+        decision: "allow" | "deny";
+        token_id: string;
+        ts: string;
+        prev_hmac: string;
+        hmac: string;
+      }[];
+      expect(rows).toHaveLength(4);
+      let prev: string = AUDIT_GENESIS;
+      for (const row of rows) {
+        // Flip entry 2 so recomputed HMACs diverge from the anchored tip.
+        const decision = row.id === 2 ? ("allow" as const) : row.decision;
+        const entry = {
+          id: row.id,
+          decision,
+          token_id: row.token_id,
+          ts: row.ts,
+          prev_hmac: prev,
+        };
+        const hmac = mac(entry);
+        db.prepare(
+          `UPDATE audit_entries SET decision = ?, prev_hmac = ?, hmac = ? WHERE id = ?`,
+        ).run(decision, prev, hmac, row.id);
+        prev = hmac;
+      }
+      db.prepare(`UPDATE audit_meta SET v = ? WHERE k = 'tip'`).run(prev);
+      const entry5 = {
+        id: 5,
+        decision: "allow" as const,
+        token_id: "tok",
+        ts: "2024-01-01T00:00:04.000Z",
+        prev_hmac: prev,
+      };
+      const hmac5 = mac(entry5);
+      db.prepare(
+        `INSERT INTO audit_entries (id, decision, token_id, ts, prev_hmac, hmac)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(5, "allow", "tok", entry5.ts, prev, hmac5);
+      db.prepare(`UPDATE audit_meta SET v = ? WHERE k = 'tip'`).run(hmac5);
+      for (const sql of triggerSql) db.exec(sql);
+    });
+    // Mutant without the anchored-prefix tip check would reopen and advance the
+    // anchor to 5; the product must refuse instead.
+    expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+    const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
+    expect(chain.audit.verify()).toEqual({ ok: false, reason: "chain_broken" });
+    chain.close();
+  });
+
   it("repairs a crash between the audit commit and the anchor update", () => {
     const vaultDir = opened();
     const auditFile = path.join(vaultDir, "audit.db");
@@ -136,8 +243,259 @@ describe("audit chain anchor in control.db", () => {
     vault.close();
 
     const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
-    expect(chain.audit.verify().ok).toBe(true);
+    expect(chain.audit.verify()).toMatchObject({ ok: true, resets: 0 });
     chain.close();
+  });
+
+  it("mutant without prefix tip check would recover a rewritten chain", () => {
+    // Demonstrates why the product always pins tip_hmac at entry_count.
+    const weak = (
+      count: number,
+      tip: string,
+      anchor: { entry_count: number; tip_hmac: string },
+      authentic: boolean,
+    ): "match" | "recover" | "broken" => {
+      if (count === anchor.entry_count && tip === anchor.tip_hmac) return "match";
+      if (authentic && count === anchor.entry_count + 1 && tip !== anchor.tip_hmac) {
+        return "recover";
+      }
+      return "broken";
+    };
+    expect(
+      weak(5, "new-tip", { entry_count: 4, tip_hmac: "old-tip" }, true),
+    ).toBe("recover");
+  });
+
+  it("refuses to reseed an anchor after control.db is deleted", () => {
+    const vaultDir = opened();
+    unlinkSync(path.join(vaultDir, CONTROL_DB_FILE));
+    expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+    expect(() => openVault(vaultDir, MASTER, { auditChainVerify: true })).toThrow(
+      AUDIT_ANCHOR_MISMATCH,
+    );
+    expect(existsSync(path.join(vaultDir, CONTROL_DB_FILE))).toBe(false);
+  });
+
+  it("verify-audit never creates control or audit files", () => {
+    dir = mkdtempSync(path.join(tmpdir(), "tonacle-verify-empty-"));
+    expect(() => openVault(dir, MASTER, { auditChainVerify: true })).toThrow(
+      AUDIT_ANCHOR_MISMATCH,
+    );
+    expect(existsSync(path.join(dir, CONTROL_DB_FILE))).toBe(false);
+    expect(existsSync(path.join(dir, "audit.db"))).toBe(false);
+  });
+
+  it("catches up a bounded authentic gap when the anchored prefix tip matches", () => {
+    const vaultDir = opened();
+    const auditFile = path.join(vaultDir, "audit.db");
+    const macKey = deriveAuditChainHmacKey(MASTER);
+    const appendOne = (ts: string) => {
+      const audit = openSqlCipher(auditFile, deriveAuditKey(MASTER));
+      audit.appendAuditEntry((head, tip) => {
+        const prev = head?.hmac ?? AUDIT_GENESIS;
+        if (tip !== prev) throw new Error("tip");
+        const entry = {
+          id: (head?.id ?? 0) + 1,
+          decision: "allow" as const,
+          token_id: "tok",
+          ts,
+          prev_hmac: prev,
+        };
+        return {
+          ...entry,
+          hmac: createHmac("sha256", macKey)
+            .update(auditChainPayload(entry))
+            .digest("hex"),
+        };
+      });
+      const count = audit.auditLogState().count;
+      audit.close();
+      return count;
+    };
+    expect(appendOne("2024-01-01T00:00:10.000Z")).toBe(3);
+    expect(appendOne("2024-01-01T00:00:11.000Z")).toBe(4);
+    expect(appendOne("2024-01-01T00:00:12.000Z")).toBe(5);
+    expect(MAX_ANCHOR_RECOVER).toBeGreaterThanOrEqual(3);
+    const auditProbe = openSqlCipher(auditFile, deriveAuditKey(MASTER), {
+      readonly: true,
+    });
+    const controlProbe = openSqlCipher(
+      path.join(vaultDir, CONTROL_DB_FILE),
+      deriveControlKey(MASTER),
+      { readonly: true },
+    );
+    const anchor = controlProbe.readAuditAnchor();
+    expect(anchor?.entry_count).toBe(2);
+    expect(
+      auditMatchesAnchor(
+        auditProbe,
+        anchor,
+        auditChainAuthentic(auditProbe, macKey),
+      ),
+    ).toBe("recover");
+    auditProbe.close();
+    controlProbe.close();
+
+    const vault = openVault(vaultDir, MASTER);
+    expect(vault.audit.verify()).toMatchObject({ ok: true });
+    vault.close();
+    const after = openSqlCipher(
+      path.join(vaultDir, CONTROL_DB_FILE),
+      deriveControlKey(MASTER),
+      { readonly: true },
+    );
+    expect(after.readAuditAnchor()?.entry_count).toBe(5);
+    after.close();
+  });
+
+  it("fences further audited writes after an anchor write failure", () => {
+    const vaultDir = opened();
+    const auditDb = openSqlCipher(
+      path.join(vaultDir, "audit.db"),
+      deriveAuditKey(MASTER),
+    );
+    const controlDb = openSqlCipher(
+      path.join(vaultDir, CONTROL_DB_FILE),
+      deriveControlKey(MASTER),
+    );
+    let failAnchor = false;
+    const wrapped = new Proxy(controlDb, {
+      get(target, prop, receiver) {
+        if (prop === "writeAuditAnchor") {
+          return (entryCount: number, tipHmac: string) => {
+            if (failAnchor) throw new Error("simulated anchor write failure");
+            return target.writeAuditAnchor(entryCount, tipHmac);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const log = openAuditLog(
+      auditDb,
+      deriveAuditChainHmacKey(MASTER),
+      wrapped,
+      { seedTip: false },
+    );
+    failAnchor = true;
+    expect(() =>
+      log.appendNow({
+        decision: "allow",
+        token_id: "tok",
+        ts: "2024-01-01T00:00:20.000Z",
+      }),
+    ).toThrow(/simulated anchor write failure/);
+    expect(() =>
+      log.appendNow({
+        decision: "deny",
+        token_id: "tok",
+        ts: "2024-01-01T00:00:21.000Z",
+      }),
+    ).toThrow(/audit writes blocked after anchor failure/);
+    auditDb.close();
+    controlDb.close();
+  });
+
+  it("mismatch message names reset-audit without paths or secrets", () => {
+    const vaultDir = opened();
+    unlinkSync(path.join(vaultDir, "audit.db"));
+    try {
+      openVault(vaultDir, MASTER);
+      expect.unreachable("should throw");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      expect(message).toContain("audit log is missing or was rolled back");
+      expect(message).toContain("Domain data is intact");
+      expect(message).toContain("tonacle admin reset-audit --acknowledge-loss");
+      expect(message).not.toContain(vaultDir);
+      expect(message).not.toContain("unit-test-master");
+      expect(message).not.toMatch(/\/home\/|\/tmp\/|\/var\//);
+    }
+  });
+
+  it("reset-audit starts a new chain with a permanent audit_reset entry", () => {
+    const vaultDir = opened();
+    unlinkSync(path.join(vaultDir, "audit.db"));
+    writeFileSync(path.join(vaultDir, SERVE_LOCK_FILE), "1\n", { mode: 0o600 });
+    expect(() =>
+      openVault(vaultDir, MASTER, { allowAuditReset: true }).resetAudit(),
+    ).toThrow(/serve is running/);
+    unlinkSync(path.join(vaultDir, SERVE_LOCK_FILE));
+
+    const vault = openVault(vaultDir, MASTER, { allowAuditReset: true });
+    const result = vault.resetAudit();
+    expect(result.ok).toBe(true);
+    expect(result.previous_entry_count).toBe(2);
+    expect(result.resets).toBe(1);
+    const verified = vault.audit.verify();
+    expect(verified).toMatchObject({ ok: true, resets: 1 });
+    if (!verified.ok) throw new Error("expected ok");
+    expect(verified.entries).toHaveLength(1);
+    expect(verified.entries[0]?.token_id.startsWith("audit_reset:")).toBe(true);
+    const payload = JSON.parse(
+      verified.entries[0]!.token_id.slice("audit_reset:".length),
+    ) as {
+      previous_entry_count: number;
+      previous_tip_hmac: string;
+      reset_at: string;
+    };
+    expect(payload.previous_entry_count).toBe(2);
+    expect(payload.previous_tip_hmac).toBe(result.previous_tip_hmac);
+    expect(payload.reset_at).toMatch(/^\d{4}-/);
+    vault.close();
+
+    const undeclared = opened();
+    unlinkSync(path.join(undeclared, "audit.db"));
+    expect(() => openVault(undeclared, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+  });
+
+  it("reopens a cold coherent full-folder restore", () => {
+    const vaultDir = opened();
+    const backup = mkdtempSync(path.join(tmpdir(), "tonacle-backup-"));
+    cpSync(vaultDir, backup, { recursive: true });
+    const live = openVault(vaultDir, MASTER);
+    live.audit.appendNow({
+      decision: "allow",
+      token_id: "tok",
+      ts: "2024-01-01T00:00:09.000Z",
+    });
+    live.close();
+    // Restore the cold pair (control.db + audit.db from the same snapshot).
+    for (const name of [CONTROL_DB_FILE, "audit.db", "health.db", "finance.db", "home.db", "docs.db"]) {
+      copyFileSync(path.join(backup, name), path.join(vaultDir, name));
+    }
+    const restored = openVault(vaultDir, MASTER);
+    expect(restored.audit.verify()).toMatchObject({ ok: true, resets: 0 });
+    restored.close();
+    rmSync(backup, { recursive: true, force: true });
+  });
+
+  it("verify-audit opens control and domains read-only without chmod", () => {
+    const vaultDir = opened();
+    const files = [
+      CONTROL_DB_FILE,
+      "audit.db",
+      "health.db",
+      "finance.db",
+      "home.db",
+      "docs.db",
+    ];
+    for (const name of files) {
+      chmodSync(path.join(vaultDir, name), 0o644);
+    }
+    const before = Object.fromEntries(
+      files.map((name) => {
+        const file = path.join(vaultDir, name);
+        return [name, { bytes: readFileSync(file), mode: statSync(file).mode & 0o777 }];
+      }),
+    );
+    const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
+    expect(chain.audit.verify()).toMatchObject({ ok: true, resets: 0 });
+    chain.close();
+    for (const name of files) {
+      const file = path.join(vaultDir, name);
+      expect(statSync(file).mode & 0o777).toBe(0o644);
+      expect(readFileSync(file).equals(before[name]!.bytes)).toBe(true);
+    }
   });
 });
 
@@ -150,8 +508,14 @@ describe("interrupted domain initialization", () => {
 
   it("rolls back a stop between schema and floor, then reopens cleanly", () => {
     dir = mkdtempSync(path.join(tmpdir(), "tonacle-init-"));
+    // Brand-new vault first, then interrupt a domain re-init is not the case —
+    // an interrupted init leaves an empty encrypted file. Seed a vault, wipe
+    // one domain file content via an interrupted BEGIN, and reopen.
+    const vault = openVault(dir, MASTER);
+    vault.close();
     const file = path.join(dir, "health.db");
     const key = deriveDomainKey(MASTER, "health");
+    rmSync(file, { force: true });
     const db = new Database(file);
     db.pragma(`cipher='${SQLCIPHER.cipher}'`);
     db.pragma(sqlcipherKeyPragma(key));
@@ -163,9 +527,9 @@ describe("interrupted domain initialization", () => {
     expect(probe.schemaObjects().filter((o) => !o.name.startsWith("sqlite_"))).toEqual([]);
     probe.close();
 
-    const vault = openVault(dir, MASTER);
-    vault.close();
     const again = openVault(dir, MASTER);
     again.close();
+    const third = openVault(dir, MASTER);
+    third.close();
   });
 });

@@ -6,10 +6,15 @@ import { MqttConfigSchema, type MqttConfig } from "./contracts/mqtt.js";
 import { assertLoopback, startServer } from "./vault/http.js";
 import { keyProvider } from "./vault/keys.js";
 import { startMqttBridge, type MqttBridge } from "./vault/mqtt-bridge.js";
+import {
+  acquireServeLock,
+  releaseServeLock,
+  serveIsRunning,
+} from "./vault/serve-lock.js";
 import { openVault, type Vault } from "./vault/vault.js";
 
 const USAGE =
-  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit|import-csv|import-apple-health>";
+  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit|import-csv|import-apple-health|reset-audit>";
 
 const str = { type: "string" } as const;
 const bool = { type: "boolean" } as const;
@@ -41,6 +46,7 @@ function parse(argv: string[]) {
         file: str,
         "expires-at": str,
         "token-id": str,
+        "acknowledge-loss": bool,
         json: bool,
       },
     });
@@ -134,6 +140,12 @@ const admin: Record<string, AdminFn> = {
       file,
     });
   },
+  "reset-audit": (v, f) => {
+    if (!f["acknowledge-loss"]) {
+      throw new Error("reset-audit requires --acknowledge-loss");
+    }
+    return v.resetAudit();
+  },
 };
 
 async function main(argv: string[]): Promise<void> {
@@ -154,8 +166,18 @@ async function main(argv: string[]): Promise<void> {
   assertLoopback(host);
   const port = integer(flags["http-port"] ?? "0", "http-port", 65535);
 
+  if (sub === "reset-audit") {
+    if (!flags["acknowledge-loss"]) {
+      throw new Error("reset-audit requires --acknowledge-loss");
+    }
+    if (serveIsRunning(dataDir)) {
+      throw new Error("refuse reset-audit while serve is running");
+    }
+  }
+
   const vault = openVault(dataDir, await keyProvider.resolveMasterKey(source), {
     auditChainVerify: sub === "verify-audit",
+    allowAuditReset: sub === "reset-audit",
   });
   if (!serving && run) {
     try {
@@ -166,12 +188,14 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
 
+  acquireServeLock(dataDir);
+
   let mqttBridge: MqttBridge | undefined;
   const mqttConfigPath = flags["mqtt-config"];
   if (mqttConfigPath !== undefined) {
     const mqttConfig = readMqttConfig(mqttConfigPath);
     mqttBridge = startMqttBridge(mqttConfig, {
-      ingestPoint: (sub, occurred_at, value) => vault.ingestMqttPoint(sub, occurred_at, value),
+      ingestPoint: (topic, occurred_at, value) => vault.ingestMqttPoint(topic, occurred_at, value),
       audit: (decision, token_id) => {
         vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
       },
@@ -192,6 +216,7 @@ async function main(argv: string[]): Promise<void> {
       if (mqttBridge) await mqttBridge.stop();
       await server.close();
       vault.close();
+      releaseServeLock(dataDir);
     })();
   };
   process.once("SIGTERM", stop);
