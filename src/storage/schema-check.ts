@@ -4,9 +4,11 @@ import path from "node:path";
 import {
   applyAuditMigration,
   applyControlMigration,
-  applyDomainMigration,
 } from "./migrate.js";
 import { openSqlCipher, type SealedSqlCipherDb } from "./sqlcipher.js";
+
+export const AUDIT_ANCHOR_MISMATCH =
+  "audit log does not match the control anchor";
 
 export const VAULT_SCHEMA_MISMATCH = [
   "vault schema mismatch; recreate the data directory.",
@@ -36,7 +38,7 @@ function dumpMigrated(
   const db = openSqlCipher(file, EXPECTED_KEY);
   try {
     apply(db);
-    return db.schemaObjects();
+    return userSchemaObjects(db);
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -51,8 +53,39 @@ function refuse(): never {
   throw new Error(VAULT_SCHEMA_MISMATCH);
 }
 
+const STAT_SQL: Readonly<Record<string, string>> = {
+  sqlite_stat1: "CREATE TABLE sqlite_stat1(tbl,idx,stat)",
+  sqlite_stat2: "CREATE TABLE sqlite_stat2(tbl,idx,sampleno,sample)",
+  sqlite_stat3: "CREATE TABLE sqlite_stat3(tbl,idx,neq,nlt,ndlt,sample)",
+  sqlite_stat4: "CREATE TABLE sqlite_stat4(tbl,idx,neq,nlt,ndlt,sample)",
+};
+
+const SQLITE_SEQUENCE_SQL = "CREATE TABLE sqlite_sequence(name,seq)";
+
+/** Drop only well-formed SQLite internals. Anything else stays in the catalog. */
+export function userSchemaObjects(db: SealedSqlCipherDb): SchemaObject[] {
+  const kept: SchemaObject[] = [];
+  for (const object of db.schemaObjects()) {
+    if (object.name === "sqlite_sequence") {
+      if (object.type !== "table" || object.sql !== SQLITE_SEQUENCE_SQL) refuse();
+      continue;
+    }
+    if (object.name.startsWith("sqlite_stat")) {
+      if (object.type !== "table" || STAT_SQL[object.name] !== object.sql) refuse();
+      continue;
+    }
+    if (object.name.startsWith("sqlite_autoindex_")) {
+      if (object.type !== "index" || object.sql !== null) refuse();
+      continue;
+    }
+    if (object.name.startsWith("sqlite_")) refuse();
+    kept.push(object);
+  }
+  return kept;
+}
+
 export function schemaIsEmpty(db: SealedSqlCipherDb): boolean {
-  return db.schemaObjects().length === 0;
+  return userSchemaObjects(db).length === 0;
 }
 
 /**
@@ -77,12 +110,11 @@ export function precheckExistingSchema(
 /** Domain file: full user schema, plus frozen_weeks WITHOUT ROWID. */
 export function assertDomainSchema(db: SealedSqlCipherDb): void {
   domainExpected ??= dumpMigrated((conn) => {
-    applyDomainMigration(conn);
-    conn.installSensitivityFloor({ metric: "secret" });
+    conn.initializeDomain({ metric: "secret" }, () => undefined);
   });
-  if (!sameCatalog(db.schemaObjects(), domainExpected)) refuse();
+  if (!sameCatalog(userSchemaObjects(db), domainExpected)) refuse();
   if (!db.tableWithoutRowid("frozen_weeks")) refuse();
-  const names = new Set(db.schemaObjects().map((o) => o.name));
+  const names = new Set(userSchemaObjects(db).map((o) => o.name));
   for (const required of [
     "frozen_weeks",
     "frozen_weeks_no_update",
@@ -95,8 +127,8 @@ export function assertDomainSchema(db: SealedSqlCipherDb): void {
 
 export function assertAuditSchema(db: SealedSqlCipherDb): void {
   auditExpected ??= dumpMigrated(applyAuditMigration);
-  if (!sameCatalog(db.schemaObjects(), auditExpected)) refuse();
-  const names = new Set(db.schemaObjects().map((o) => o.name));
+  if (!sameCatalog(userSchemaObjects(db), auditExpected)) refuse();
+  const names = new Set(userSchemaObjects(db).map((o) => o.name));
   for (const required of [
     "audit_entries",
     "audit_entries_no_update",
@@ -107,9 +139,36 @@ export function assertAuditSchema(db: SealedSqlCipherDb): void {
   }
 }
 
+const AUDIT_TRIGGERS = [
+  "audit_entries_no_update",
+  "audit_entries_no_delete",
+  "audit_entries_no_replace",
+] as const;
+
+/**
+ * verify-audit may open a log whose append-only triggers were dropped.
+ * Every other difference, including an added trigger or view, is refused.
+ */
+export function assertAuditSchemaForChainVerify(db: SealedSqlCipherDb): void {
+  auditExpected ??= dumpMigrated(applyAuditMigration);
+  const actual = userSchemaObjects(db);
+  const present = new Set(actual.map((object) => object.name));
+  const optional = new Set<string>(AUDIT_TRIGGERS);
+  const expected = auditExpected.filter(
+    (object) => !(optional.has(object.name) && !present.has(object.name)),
+  );
+  if (!sameCatalog(actual, expected)) refuse();
+}
+
 export function assertControlSchema(db: SealedSqlCipherDb): void {
   controlExpected ??= dumpMigrated(applyControlMigration);
-  if (!sameCatalog(db.schemaObjects(), controlExpected)) refuse();
-  const names = new Set(db.schemaObjects().map((o) => o.name));
-  if (!names.has("tokens") || !names.has("tokens_no_unrevoke")) refuse();
+  if (!sameCatalog(userSchemaObjects(db), controlExpected)) refuse();
+  const names = new Set(userSchemaObjects(db).map((o) => o.name));
+  if (
+    !names.has("tokens") ||
+    !names.has("tokens_no_unrevoke") ||
+    !names.has("audit_anchor")
+  ) {
+    refuse();
+  }
 }

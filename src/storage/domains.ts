@@ -9,7 +9,6 @@ import {
   type Sensitivity,
 } from "../contracts/sensitivity.js";
 import { openDomainDb } from "./domain-db.js";
-import { applyDomainMigration } from "./migrate.js";
 import {
   assertDomainSchema,
   precheckExistingSchema,
@@ -79,8 +78,9 @@ export function openDomainStore(
       const conn = openSqlCipher(file, keyFor(domain));
       opened.push(conn);
       if (schemaIsEmpty(conn)) {
-        applyDomainMigration(conn);
-        conn.installSensitivityFloor(SENSITIVITY_FLOOR[domain]);
+        conn.initializeDomain(SENSITIVITY_FLOOR[domain], () => {
+          assertDomainSchema(conn);
+        });
       }
       assertDomainSchema(conn);
       const handle = Object.freeze(openDomainDb(domain, file)) as AnyDomainDb;

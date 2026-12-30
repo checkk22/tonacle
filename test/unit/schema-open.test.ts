@@ -131,6 +131,22 @@ describe("vault open refuses a mismatched on-disk schema", () => {
     }
   });
 
+  it("verify-audit refuses an added audit view and does not chmod the file", () => {
+    const vaultDir = freshVault();
+    const file = path.join(vaultDir, "audit.db");
+    withRaw(file, deriveAuditKey(MASTER), (db) => {
+      db.exec("CREATE VIEW audit_extra AS SELECT id FROM audit_entries");
+    });
+    chmodSync(file, 0o644);
+    const before = snapshot(file);
+    expect(() => openVault(vaultDir, MASTER, { auditChainVerify: true })).toThrow(
+      VAULT_SCHEMA_MISMATCH,
+    );
+    const after = snapshot(file);
+    expect(after.bytes.equals(before.bytes)).toBe(true);
+    expect(after.mode).toBe(0o644);
+  });
+
   it("refuses a missing protection trigger and leaves the file byte-identical", () => {
     const cases = [
       {
@@ -169,9 +185,14 @@ describe("vault open refuses a mismatched on-disk schema", () => {
         expect(row).toBeUndefined();
       });
       if (item.trigger === "audit_entries_no_replace") {
+        chmodSync(file, 0o644);
+        const beforeVerify = snapshot(file);
         const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
         expect(chain.audit.verify().ok).toBe(true);
         chain.close();
+        const afterVerify = snapshot(file);
+        expect(afterVerify.bytes.equals(beforeVerify.bytes)).toBe(true);
+        expect(afterVerify.mode).toBe(0o644);
         withRaw(file, item.key, (db) => {
           const row = db
             .prepare(`SELECT name FROM sqlite_schema WHERE name = ?`)

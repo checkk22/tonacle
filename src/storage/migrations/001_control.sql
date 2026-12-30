@@ -15,3 +15,25 @@ WHEN OLD.revoked = 1 AND NEW.revoked = 0
 BEGIN
   SELECT RAISE(ABORT, 'revocation is final');
 END;
+
+-- Witness of the audit chain tip. Lives in control.db so deleting or rolling
+-- back audit.db is detectable. The audit row is committed first; this row
+-- follows. A crash can leave the witness one entry behind a verified chain.
+CREATE TABLE IF NOT EXISTS audit_anchor (
+  id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+  entry_count INTEGER NOT NULL CHECK (entry_count >= 0),
+  tip_hmac TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS audit_anchor_no_delete
+BEFORE DELETE ON audit_anchor
+BEGIN
+  SELECT RAISE(ABORT, 'audit anchor is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS audit_anchor_monotonic
+BEFORE UPDATE ON audit_anchor
+WHEN NEW.entry_count != OLD.entry_count + 1 OR NEW.id != OLD.id
+BEGIN
+  SELECT RAISE(ABORT, 'audit anchor must advance by one entry');
+END;

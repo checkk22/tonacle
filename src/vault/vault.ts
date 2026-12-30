@@ -34,11 +34,15 @@ import { openDomainStore } from "../storage/domains.js";
 import { applyAuditMigration, applyControlMigration } from "../storage/migrate.js";
 import {
   assertAuditSchema,
+  assertAuditSchemaForChainVerify,
   assertControlSchema,
   assertDomainSchema,
+  AUDIT_ANCHOR_MISMATCH,
   precheckExistingSchema,
   schemaIsEmpty,
 } from "../storage/schema-check.js";
+import { AUDIT_GENESIS } from "../contracts/audit.js";
+import { auditChainAuthentic, auditMatchesAnchor } from "./audit.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { openAuditLog } from "./audit.js";
 import {
@@ -178,20 +182,33 @@ function precheckVaultFiles(
       assertDomainSchema,
     );
   }
-  // verify-audit must still read a tampered chain after a key holder dropped
-  // append-only triggers (harness B5). It does not recreate those triggers.
-  if (!opts.auditChainVerify) {
-    precheckExistingSchema(
-      path.join(dataDir, DATA_FILES.audit),
-      keyProvider.deriveKeys(master, "health").auditDbKey,
-      assertAuditSchema,
-    );
-  }
+  const auditPath = path.join(dataDir, DATA_FILES.audit);
+  const controlPath = path.join(dataDir, CONTROL_DB_FILE);
+  // verify-audit accepts only missing append-only triggers (harness B5).
+  // It does not recreate them, and it opens audit.db read-only.
   precheckExistingSchema(
-    path.join(dataDir, CONTROL_DB_FILE),
+    auditPath,
+    keyProvider.deriveKeys(master, "health").auditDbKey,
+    opts.auditChainVerify ? assertAuditSchemaForChainVerify : assertAuditSchema,
+  );
+  precheckExistingSchema(
+    controlPath,
     deriveControlKey(master),
     assertControlSchema,
   );
+  if (!existsSync(auditPath) && existsSync(controlPath)) {
+    const control = openSqlCipher(controlPath, deriveControlKey(master), {
+      readonly: true,
+    });
+    try {
+      const anchor = schemaIsEmpty(control) ? undefined : control.readAuditAnchor();
+      if (anchor !== undefined && anchor.entry_count > 0) {
+        throw new Error(AUDIT_ANCHOR_MISMATCH);
+      }
+    } finally {
+      control.close();
+    }
+  }
 }
 
 export function openVault(
@@ -200,31 +217,68 @@ export function openVault(
   opts: { auditChainVerify?: boolean } = {},
 ) {
   precheckVaultFiles(dataDir, master, opts);
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  chmodSync(dataDir, 0o700);
+  if (!opts.auditChainVerify) {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    chmodSync(dataDir, 0o700);
+  }
   const keys = keyProvider.deriveKeys(master, "health");
   const store = openDomainStore(
     dataDir,
     (domain) => keyProvider.deriveKeys(master, domain).domainKey,
   );
   const auditPath = path.join(dataDir, DATA_FILES.audit);
-  const auditDb = openSqlCipher(auditPath, keys.auditDbKey);
   const controlPath = path.join(dataDir, CONTROL_DB_FILE);
   const controlDb = openSqlCipher(controlPath, deriveControlKey(master));
+  let auditDb: ReturnType<typeof openSqlCipher> | undefined;
   try {
-    const auditWasEmpty = schemaIsEmpty(auditDb);
-    if (auditWasEmpty) applyAuditMigration(auditDb);
-    if (schemaIsEmpty(controlDb)) applyControlMigration(controlDb);
-    if (!opts.auditChainVerify || auditWasEmpty) assertAuditSchema(auditDb);
+    if (schemaIsEmpty(controlDb)) {
+      applyControlMigration(controlDb);
+      controlDb.seedAuditAnchor(AUDIT_GENESIS);
+    }
     assertControlSchema(controlDb);
+    const anchor = controlDb.readAuditAnchor();
+    if (!existsSync(auditPath)) {
+      if (opts.auditChainVerify || (anchor !== undefined && anchor.entry_count > 0)) {
+        throw new Error(AUDIT_ANCHOR_MISMATCH);
+      }
+    }
+    auditDb = openSqlCipher(auditPath, keys.auditDbKey, {
+      readonly: Boolean(opts.auditChainVerify),
+    });
+    const auditWasEmpty = schemaIsEmpty(auditDb);
+    if (auditWasEmpty) {
+      if (opts.auditChainVerify || (anchor !== undefined && anchor.entry_count > 0)) {
+        throw new Error(AUDIT_ANCHOR_MISMATCH);
+      }
+      applyAuditMigration(auditDb);
+    }
+    if (opts.auditChainVerify) assertAuditSchemaForChainVerify(auditDb);
+    else assertAuditSchema(auditDb);
+    const relation = auditMatchesAnchor(
+      auditDb,
+      anchor,
+      auditChainAuthentic(auditDb, keys.auditChainHmacKey),
+    );
+    if (relation === "broken" && !opts.auditChainVerify) {
+      throw new Error(AUDIT_ANCHOR_MISMATCH);
+    }
+    if (relation === "recover" && !opts.auditChainVerify) {
+      const state = auditDb.auditLogState();
+      if (state.tip === undefined) throw new Error(AUDIT_ANCHOR_MISMATCH);
+      controlDb.writeAuditAnchor(state.count, state.tip);
+    }
   } catch (err) {
     store.close();
-    auditDb.close();
+    auditDb?.close();
     controlDb.close();
     throw err;
   }
+  if (auditDb === undefined) throw new Error(AUDIT_ANCHOR_MISMATCH);
 
-  const audit = openAuditLog(auditDb, keys.auditChainHmacKey);
+  const audit = openAuditLog(auditDb, keys.auditChainHmacKey, controlDb, {
+    seedTip: !opts.auditChainVerify,
+    repairAnchor: !opts.auditChainVerify,
+  });
   const tokens = createTokenService(controlDb);
   const record = (decision: AuditDecision, token_id: string) =>
     audit.append({ decision, token_id, ts: new Date().toISOString() });
