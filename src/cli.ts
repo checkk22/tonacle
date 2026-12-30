@@ -172,7 +172,9 @@ async function main(argv: string[]): Promise<void> {
   assertLoopback(host);
   const port = integer(flags["http-port"] ?? "0", "http-port", 65535);
 
-  if (sub === "verify-audit" && !existsSync(dataDir)) {
+  // Admin commands never initialize a vault: refuse a missing data-dir
+  // before any lock, mkdir, or database open. Only `serve` may create it.
+  if (!serving && !existsSync(dataDir)) {
     throw new Error(DATA_DIR_NOT_FOUND);
   }
 

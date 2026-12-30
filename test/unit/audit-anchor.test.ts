@@ -492,12 +492,13 @@ describe("audit chain anchor in control.db", () => {
     ) as {
       previous_entry_count: number;
       previous_tip_hmac: string;
-      previous_audit_reset_id: number | null;
+      previous_audit_reset_hmac: string | null;
       reset_at: string;
     };
     expect(payload.previous_entry_count).toBe(2);
     expect(payload.previous_tip_hmac).toBe(result.previous_tip_hmac);
-    expect(payload.previous_audit_reset_id).toBeNull();
+    expect(payload.previous_audit_reset_hmac).toBeNull();
+    expect(JSON.stringify(payload)).not.toContain("previous_audit_reset_id");
     expect(payload.reset_at).toMatch(/^\d{4}-/);
     vault.close();
 
@@ -506,7 +507,7 @@ describe("audit chain anchor in control.db", () => {
     expect(() => openVault(undeclared, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
   });
 
-  it("chains successive audit_reset entries by previous tip and index", () => {
+  it("chains successive audit_reset entries by previous reset HMAC", () => {
     const vaultDir = opened();
     const first = openVault(vaultDir, MASTER, { allowAuditReset: true });
     const firstResult = first.resetAudit();
@@ -517,11 +518,18 @@ describe("audit chain anchor in control.db", () => {
       firstVerify.entries[0]!.token_id.slice("audit_reset:".length),
     ) as {
       previous_tip_hmac: string;
-      previous_audit_reset_id: number | null;
+      previous_audit_reset_hmac: string | null;
     };
-    expect(firstPayload.previous_audit_reset_id).toBeNull();
+    expect(firstPayload.previous_audit_reset_hmac).toBeNull();
     expect(firstPayload.previous_tip_hmac).toBe(firstResult.previous_tip_hmac);
-    const firstResetId = 1;
+    let firstResetHmac = "";
+    withRaw(path.join(vaultDir, "audit.db"), deriveAuditKey(MASTER), (db) => {
+      const row = db
+        .prepare(`SELECT hmac FROM audit_entries WHERE id = 1`)
+        .get() as { hmac: string };
+      firstResetHmac = row.hmac;
+    });
+    expect(firstResetHmac).toMatch(/^[0-9a-f]{64}$/);
     first.close();
 
     const second = openVault(vaultDir, MASTER, { allowAuditReset: true });
@@ -535,12 +543,29 @@ describe("audit chain anchor in control.db", () => {
       secondVerify.entries[0]!.token_id.slice("audit_reset:".length),
     ) as {
       previous_tip_hmac: string;
-      previous_audit_reset_id: number | null;
+      previous_audit_reset_hmac: string | null;
     };
-    expect(secondPayload.previous_audit_reset_id).toBe(firstResetId);
+    expect(secondPayload.previous_audit_reset_hmac).toBe(firstResetHmac);
     expect(secondPayload.previous_tip_hmac).toBe(secondResult.previous_tip_hmac);
     expect(secondPayload.previous_tip_hmac).not.toBe(firstPayload.previous_tip_hmac);
     second.close();
+
+    const auditFile = path.join(vaultDir, "audit.db");
+    withRaw(auditFile, deriveAuditKey(MASTER), (db) => {
+      const trigger = db
+        .prepare(`SELECT sql FROM sqlite_schema WHERE name = 'audit_entries_no_update'`)
+        .get() as { sql: string };
+      db.exec("DROP TRIGGER audit_entries_no_update");
+      const row = db
+        .prepare(`SELECT token_id FROM audit_entries WHERE id = 1`)
+        .get() as { token_id: string };
+      const tampered = row.token_id.replace(firstResetHmac, "0".repeat(64));
+      db.prepare(`UPDATE audit_entries SET token_id = ? WHERE id = 1`).run(tampered);
+      db.exec(trigger.sql);
+    });
+    const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
+    expect(chain.audit.verify()).toEqual({ ok: false, reason: "chain_broken" });
+    chain.close();
   });
 
   it("reopens a cold coherent full-folder restore", () => {

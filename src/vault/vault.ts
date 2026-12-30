@@ -234,7 +234,7 @@ export function openVault(
   if (readOnly && allowReset) {
     throw new Error("verify-audit and reset-audit are mutually exclusive");
   }
-  if (readOnly && !existsSync(dataDir)) {
+  if ((readOnly || allowReset) && !existsSync(dataDir)) {
     throw new Error(DATA_DIR_NOT_FOUND);
   }
   precheckVaultFiles(dataDir, master, opts);
@@ -340,13 +340,13 @@ export function openVault(
     const previous = controlDb.readAuditAnchor();
     if (previous === undefined) throw new Error("audit anchor missing");
     const reset_at = new Date().toISOString();
-    let previous_audit_reset_id: number | null = null;
+    let previous_audit_reset_hmac: string | null = null;
     if (!schemaIsEmpty(activeAuditDb)) {
       const { rows } = activeAuditDb.readAuditSnapshot();
       for (let i = rows.length - 1; i >= 0; i--) {
         const row = rows[i];
         if (row && String(row.token_id).startsWith("audit_reset:")) {
-          previous_audit_reset_id = row.id;
+          previous_audit_reset_hmac = row.hmac;
           break;
         }
       }
@@ -354,7 +354,7 @@ export function openVault(
     const token_id = `audit_reset:${JSON.stringify({
       previous_entry_count: previous.entry_count,
       previous_tip_hmac: previous.tip_hmac,
-      previous_audit_reset_id,
+      previous_audit_reset_hmac,
       reset_at,
     })}`;
     activeAuditDb.close();

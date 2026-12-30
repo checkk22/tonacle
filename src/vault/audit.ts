@@ -18,6 +18,39 @@ export type AuditLog = AuditWriterPort & {
 
 const view = ({ decision, token_id, ts }: AuditEntry) => ({ decision, token_id, ts });
 
+const RESET_HMAC_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * After a declared reset the log starts with one `audit_reset` whose payload
+ * records `previous_audit_reset_hmac` (null on the first reset). Later appends
+ * keep that first row. Tampering the recorded HMAC without recomputing the
+ * entry HMAC is already a chain break; a well-formed payload is still required
+ * so a forged-but-HMAC'd row cannot drop the cryptographic link field.
+ */
+function resetChainLooksIntact(
+  rows: readonly AuditEntry[],
+  resets: number,
+): boolean {
+  if (resets <= 0) return true;
+  const first = rows[0];
+  if (first === undefined || !String(first.token_id).startsWith("audit_reset:")) {
+    return false;
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(String(first.token_id).slice("audit_reset:".length));
+  } catch {
+    return false;
+  }
+  if (payload === null || typeof payload !== "object") return false;
+  const hmac = (payload as { previous_audit_reset_hmac?: unknown }).previous_audit_reset_hmac;
+  // First reset has no previous HMAC. A later reset after a wiped log also
+  // stores null because the previous audit_reset row could not be read.
+  if (hmac === null) return true;
+  if (resets === 1) return false;
+  return typeof hmac === "string" && RESET_HMAC_RE.test(hmac);
+}
+
 export type AuditAnchor = {
   entry_count: number;
   tip_hmac: string;
@@ -166,10 +199,14 @@ export function openAuditLog(
         if (state.tip === undefined) return { ok: false, reason: "chain_broken" };
         control.writeAuditAnchor(state.count, state.tip);
       }
+      const resets = anchor?.reset_count ?? 0;
+      if (!resetChainLooksIntact(rows, resets)) {
+        return { ok: false, reason: "chain_broken" };
+      }
       return {
         ok: true,
         entries: rows.map(view),
-        resets: anchor?.reset_count ?? 0,
+        resets,
       };
     },
   };

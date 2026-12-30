@@ -69,4 +69,29 @@ describe("exclusive directory flock for serve/reset", () => {
     expect(existsSync(path.join(dir, CONTROL_DB_FILE))).toBe(true);
     vault.close();
   });
+
+  it("tryAcquire on a missing data-dir does not mkdir", async () => {
+    dir = path.join(tmpdir(), `tonacle-flock-missing-${Date.now()}`);
+    expect(existsSync(dir)).toBe(false);
+    await expect(tryAcquireExclusiveServeLock(dir)).resolves.toBeUndefined();
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("missing flock binary throws serve lock unavailable without mkdir", async () => {
+    dir = path.join(tmpdir(), `tonacle-flock-enoent-${Date.now()}`);
+    const emptyBin = mkdtempSync(path.join(tmpdir(), "tonacle-empty-path-"));
+    const previous = process.env["PATH"];
+    process.env["PATH"] = emptyBin;
+    try {
+      expect(existsSync(dir)).toBe(false);
+      await expect(acquireServeLock(dir)).rejects.toThrow(/serve lock unavailable/);
+      expect(existsSync(dir)).toBe(false);
+      await expect(tryAcquireExclusiveServeLock(dir)).rejects.toThrow(
+        /serve lock unavailable/,
+      );
+    } finally {
+      process.env["PATH"] = previous;
+      rmSync(emptyBin, { recursive: true, force: true });
+    }
+  });
 });
