@@ -81,9 +81,19 @@ export async function startServer(vault: Vault, host: string, port: number) {
     const token = bearer(req);
 
     if (req.url === "/ingest") {
-      return (await vault.ingestEvent(token, body))
-        ? { status: 200, body: { ok: true } }
-        : { ...httpError(403, "PERMISSION_DENIED"), audited: true };
+      const result = await vault.ingestEvent(token, body);
+      if (result.ok) return { status: 200, body: { ok: true } };
+      if (result.status === 409) {
+        return {
+          status: 409,
+          body: { error: "CONFLICT", index: result.index, metric: result.metric },
+          audited: true,
+        };
+      }
+      if (result.status === 429) {
+        return { ...httpError(429, "TOO_MANY_REQUESTS"), audited: true };
+      }
+      return { ...httpError(403, "PERMISSION_DENIED"), audited: true };
     }
     const headers = new Headers();
     for (const name of ["accept", "content-type", "mcp-protocol-version"]) {

@@ -48,6 +48,24 @@ export const MQTT_REJECT_AUDIT_PREFIX = "mqtt:reject:";
 export const MQTT_ALLOW_AUDIT_PREFIX = "mqtt:allow:";
 export const MQTT_RATE_LIMITED_AUDIT_PREFIX = "mqtt:rate_limited:";
 
+/** HTTP `/ingest` conflict audit prefixes + in-memory rate limit (product ≡ harness). */
+export const INGEST_CONFLICT_AUDIT_PREFIX = "ingest:conflict:";
+export const INGEST_CONFLICT_RATE_LIMITED_AUDIT_PREFIX = "ingest:conflict_rate_limited:";
+export const INGEST_CONFLICT_LIMIT = 10;
+export const INGEST_CONFLICT_WINDOW_MS = 60 * 60 * 1000;
+
+export function ingestConflictAuditId(tokenId: string): string {
+  return `${INGEST_CONFLICT_AUDIT_PREFIX}${tokenId}`;
+}
+
+export function ingestConflictRateLimitedAuditId(
+  domain: string,
+  source: string,
+  count: number,
+): string {
+  return `${INGEST_CONFLICT_RATE_LIMITED_AUDIT_PREFIX}${domain}:${source}:n=${count}`;
+}
+
 /**
  * Length-prefixed audit HMAC payload — must match product `auditChainPayload`.
  */

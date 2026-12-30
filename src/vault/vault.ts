@@ -53,6 +53,10 @@ import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { AppleHealthDailyRollup } from "./apple-health-daily.js";
 import { utcTodayDay } from "./apple-health-dates.js";
 import {
+  ingestConflictAuditId,
+  ingestConflictRateLimitedAuditId,
+} from "../contracts/ingest.js";
+import {
   MqttConflictError,
   mqttAllowAuditId,
   type MqttSubscription,
@@ -69,6 +73,10 @@ import {
   parseMetricCsv,
   readCsvFile,
 } from "./csv-import.js";
+import {
+  isIngestConflictRateLimited,
+  noteIngestConflictHits,
+} from "./ingest-conflict-limit.js";
 import { keyProvider } from "./keys.js";
 import { createTokenService, isBoundToRequest } from "./tokens.js";
 
@@ -89,13 +97,27 @@ export const policyEvaluator: PolicyEvaluatorPort = {
 
 export const freshRequestId = () => Object.freeze(newRequestId<string>(randomUUID()));
 
-/** Thrown from `importRecords` onConflict for HTTP `/ingest` (maps to 403). */
+/**
+ * Thrown from `importRecords` onConflict for HTTP `/ingest`.
+ * Maps to 409 CONFLICT (or 429 after the per-token conflict budget).
+ */
 export class IngestConflictError extends Error {
-  constructor() {
+  readonly index: number;
+  readonly metric: string;
+  constructor(index: number, metric: string) {
     super("ingest conflict");
     this.name = "IngestConflictError";
+    this.index = index;
+    this.metric = metric;
   }
 }
+
+/** Result of HTTP `/ingest` after token + body checks (already audited when denied). */
+export type IngestHttpResult =
+  | { ok: true }
+  | { ok: false; status: 403 }
+  | { ok: false; status: 409; index: number; metric: string }
+  | { ok: false; status: 429 };
 
 export type Vault = ReturnType<typeof openVault>;
 
@@ -434,8 +456,14 @@ export function openVault(
         store.importRecords(
           store.handle(domain),
           [{ ...rec, sensitivity: effective.value }],
-          () => new IngestConflictError(),
-          () => {
+          (index) =>
+            new IngestConflictError(
+              index,
+              typeof rec.fields.metric === "string" ? rec.fields.metric : "",
+            ),
+          (counts) => {
+            // Align with MQTT: skip-only imports must not write allow.
+            if (counts.imported === 0) return;
             audit.appendNow({
               decision: "allow",
               token_id: token.token_id,
@@ -445,7 +473,7 @@ export function openVault(
         );
       } catch (err) {
         if (err instanceof IngestConflictError) {
-          await record("deny", token.token_id);
+          await record("deny", ingestConflictAuditId(token.token_id));
           return { ok: false };
         }
         throw err;
@@ -509,31 +537,63 @@ export function openVault(
    * One DomainRecord per metric of the HTTP event. All metrics, the allow
    * audit, and the control.db anchor advance share one `importRecords`
    * transaction — rolled back entirely if audit/anchor fails. A conflict on
-   * any metric refuses the whole event (403, deny audited, zero rows).
-   * Audit/anchor failures propagate (HTTP 500) with nothing stored.
+   * any metric refuses the whole event (409 CONFLICT, deny audited with reason
+   * `conflict`, zero rows). In a rejected batch, every entry through the
+   * conflict that hits an existing key (same-value skips and the conflict)
+   * increments the in-memory `(domain, source)` hit counter; accepted batches
+   * (including pure duplicate replays) do not. After more than
+   * `INGEST_CONFLICT_LIMIT` hits in a rolling hour, every write for that
+   * `(domain, source)` gets 429 until older hits age out (restart clears the
+   * counter). Audit/anchor failures propagate (HTTP 500) with nothing stored.
+   *
+   * Import keys are built server-side from `(token.domain, token.source,
+   * metric, occurred_at)` — never from a client-supplied source alone.
    */
-  async function ingestEvent(rawToken: string, body: string): Promise<boolean> {
-    const deny = async (id: string) => {
+  async function ingestEvent(
+    rawToken: string,
+    body: string,
+  ): Promise<IngestHttpResult> {
+    const deny403 = async (id: string): Promise<IngestHttpResult> => {
       await record("deny", id);
-      return false;
+      return { ok: false, status: 403 };
     };
     const requestId = freshRequestId();
     const verified = await tokens.verifyIngestToken(rawToken, new Date(), requestId);
-    if (!verified) return deny(tokens.auditIdOf(rawToken));
+    if (!verified) return deny403(tokens.auditIdOf(rawToken));
     const token = verified.token;
     const { token_id } = token;
+
+    // Bound before body parse: rate limit is per (domain, source), shared by tokens.
+    if (isIngestConflictRateLimited(token.domain, token.source)) {
+      return { ok: false, status: 429 };
+    }
 
     let json: unknown;
     try {
       json = JSON.parse(body);
     } catch {
-      return deny(token_id);
+      return deny403(token_id);
     }
     const parsed = IngestEventSchema.safeParse(json);
-    if (!parsed.success) return deny(token_id);
+    if (!parsed.success) return deny403(token_id);
     const { domain, source, occurred_at, metrics, raw_notes, payload } = parsed.data;
-    if (isReservedAppleHealthSource(source)) return deny(token_id);
-    const sensitivity = applySensitivityFloor(domain, "metric", parsed.data.sensitivity);
+    if (isReservedAppleHealthSource(source)) return deny403(token_id);
+    if (
+      !isBoundToRequest(verified, requestId) ||
+      token.kind !== "ingest" ||
+      token.domain !== domain ||
+      token.source !== source
+    ) {
+      return deny403(token_id);
+    }
+    // Key material comes from the verified token, not the wire `source` alone.
+    const boundSource = token.source;
+    const boundDomain = token.domain;
+    const sensitivity = applySensitivityFloor(
+      boundDomain,
+      "metric",
+      parsed.data.sensitivity,
+    );
     // `payload` has no slot in MetricRecord; keep it in the never-exposed notes.
     const notes =
       payload === undefined
@@ -545,7 +605,7 @@ export function openVault(
         kind: "metric",
         id: randomUUID(),
         sensitivity: sensitivity.value,
-        source,
+        source: boundSource,
         occurred_at,
         fields: {
           metric,
@@ -554,30 +614,35 @@ export function openVault(
           ...(notes === undefined ? {} : { raw_notes: notes }),
         },
       });
-      if (!rec.success) return deny(token_id);
+      if (!rec.success) return deny403(token_id);
       records.push(rec.data);
     }
-    if (records.length === 0) return deny(token_id);
+    if (records.length === 0) return deny403(token_id);
     if (
-      !isBoundToRequest(verified, requestId) ||
-      token.kind !== "ingest" ||
-      token.domain !== domain ||
-      token.source !== source ||
       records.some(
         (rec) =>
-          rec.source !== source ||
+          rec.source !== boundSource ||
           !token.allowed_kinds.includes(rec.kind) ||
           (rec.fields.tags ?? []).some((t) => !token.allowed_tags.includes(t)),
       )
     ) {
-      return deny(token_id);
+      return deny403(token_id);
     }
+    const db = store.handle(boundDomain);
     try {
       store.importRecords(
-        store.handle(domain),
+        db,
         records.map((rec) => ({ ...rec, sensitivity: sensitivity.value })),
-        () => new IngestConflictError(),
-        () => {
+        (index) => {
+          const metric = records[index]?.fields.metric;
+          return new IngestConflictError(
+            index,
+            typeof metric === "string" ? metric : "",
+          );
+        },
+        (counts) => {
+          // Pure duplicate replay must not grow audit.db (MQTT-aligned).
+          if (counts.imported === 0) return;
           audit.appendNow({
             decision: "allow",
             token_id,
@@ -585,11 +650,37 @@ export function openVault(
           });
         },
       );
-      return true;
+      return { ok: true };
     } catch (err) {
       if (err instanceof IngestConflictError) {
-        await record("deny", token_id);
-        return false;
+        // After rollback: only keys that existed before this POST still match.
+        let hits = 0;
+        for (let i = 0; i <= err.index; i++) {
+          const rec = records[i];
+          if (!rec) continue;
+          const metric = rec.fields.metric;
+          if (typeof metric !== "string") continue;
+          if (store.hasImportKey(db, boundSource, metric, rec.occurred_at)) {
+            hits += 1;
+          }
+        }
+        const noted = noteIngestConflictHits(boundDomain, boundSource, hits);
+        await record("deny", ingestConflictAuditId(token_id));
+        if (noted.auditRateLimit) {
+          await record(
+            "deny",
+            ingestConflictRateLimitedAuditId(boundDomain, boundSource, noted.count),
+          );
+        }
+        if (noted.limited) {
+          return { ok: false, status: 429 };
+        }
+        return {
+          ok: false,
+          status: 409,
+          index: err.index,
+          metric: err.metric,
+        };
       }
       throw err;
     }

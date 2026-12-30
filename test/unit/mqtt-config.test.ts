@@ -9,7 +9,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { readMqttConfigFile } from "../../src/vault/mqtt-config-file.js";
-import { createMqttStderrGate } from "../../src/vault/mqtt-stderr.js";
+import {
+  createMqttStderrGate,
+  escapeMqttTopicForStderr,
+} from "../../src/vault/mqtt-stderr.js";
 import { auditChainPayload } from "../../src/contracts/audit.js";
 import {
   assertBrokerTlsPolicy,
@@ -104,13 +107,19 @@ describe("MqttConfigSchema", () => {
     expect(parsed.success).toBe(false);
   });
 
-  it("rejects Cc/Cf in subscription topic (newline, ESC, bidi)", () => {
+  it("rejects Cc/Cf/Zl/Zp in subscription topic (newline, ESC, bidi, LS/PS)", () => {
     const broker = {
       url: "mqtt://127.0.0.1:1883",
       username: "u",
       password: "p",
     };
-    for (const topic of ["t/a\nFAKE", "t/a\u001bFAKE", "t/\u202Eevil"]) {
+    for (const topic of [
+      "t/a\nFAKE",
+      "t/a\u001bFAKE",
+      "t/\u202Eevil",
+      "rt/\u2028ls",
+      "rt/\u2029ps",
+    ]) {
       const parsed = MqttConfigSchema.safeParse({
         broker,
         subscriptions: [{ ...baseSub, topic }],
@@ -358,7 +367,7 @@ describe("readMqttConfigFile", () => {
 });
 
 describe("createMqttStderrGate", () => {
-  it("escapes topic control characters with JSON.stringify", () => {
+  it("escapes topic control characters and U+2028/U+2029 on stderr", () => {
     const lines: string[] = [];
     const gate = createMqttStderrGate(1_000, (line) => lines.push(line));
     gate.note("t/a\nFAKE", "retained", "s1", 1_000);
@@ -370,6 +379,17 @@ describe("createMqttStderrGate", () => {
     expect(lines[1]).toContain("summary");
     expect(lines[1]).toMatch(/\+1 supprimés/);
     expect(lines.every((l) => !l.includes("\nFAKE"))).toBe(true);
+
+    const ls = "rt/\u2028ls";
+    const ps = "rt/\u2029ps";
+    expect(JSON.stringify(ls)).toContain("\u2028");
+    expect(escapeMqttTopicForStderr(ls)).toBe('"rt/\\u2028ls"');
+    expect(escapeMqttTopicForStderr(ps)).toBe('"rt/\\u2029ps"');
+    const zlLines: string[] = [];
+    const zlGate = createMqttStderrGate(1_000, (line) => zlLines.push(line));
+    zlGate.note(ls, "retained", "s1", 2_000);
+    expect(zlLines[0]).toContain("\\u2028");
+    expect(zlLines[0]?.includes("\u2028")).toBe(false);
   });
 
   it("bounds stderr lines across 64 flooded subscriptions", () => {

@@ -1,6 +1,7 @@
 import {
   DEFAULT_MIN_BUCKET_SIZE,
   HEALTH_TOOL,
+  INGEST_CONFLICT_LIMIT,
   WITNESS_EXPECTED_AGGREGATE,
   assertAtLeast,
   assertCallOk,
@@ -694,6 +695,185 @@ describe("Scenario F — MQTT ingest bridge", () => {
               });
               expectOpaqueDenial(healthCall);
             });
+          },
+        );
+      });
+    },
+  );
+
+  scenarioTest(
+    "F10: /ingest conflict is 409; shared (domain,source) budget; batch hits; clean 429",
+    async () => {
+      await withWorkspace(async (ws) => {
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async (server) => {
+            const sourceA1 = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: "source-a",
+            });
+            const sourceA2 = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: "source-a",
+            });
+            const sourceB = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: "source-b",
+            });
+            const seed = await ingestEvent(server.baseUrl, sourceA1.token, {
+              domain: "health",
+              source: "source-a",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { heart_rate: 70, steps: 100 },
+            });
+            assertEqual(seed.status, 200, "seed source-a");
+
+            const conflict = await ingestEvent(server.baseUrl, sourceA1.token, {
+              domain: "health",
+              source: "source-a",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { heart_rate: 71 },
+            });
+            assertEqual(conflict.status, 409, "same-source conflict is 409");
+            assertEqual(
+              JSON.stringify(conflict.json),
+              JSON.stringify({ error: "CONFLICT", index: 0, metric: "heart_rate" }),
+              "409 body shape",
+            );
+            assertExcludes(conflict.bodyText, "70", "409 must not leak stored value");
+            assertExcludes(conflict.bodyText, "71", "409 must not echo submitted value");
+
+            const otherSource = await ingestEvent(server.baseUrl, sourceB.token, {
+              domain: "health",
+              source: "source-b",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { heart_rate: 99 },
+            });
+            assertEqual(
+              otherSource.status,
+              200,
+              "other source must not collide with source-a key",
+            );
+
+            const absent = await ingestEvent(server.baseUrl, sourceB.token, {
+              domain: "health",
+              source: "source-b",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:01.000Z",
+              metrics: { heart_rate: 99 },
+            });
+            assertEqual(
+              absent.status,
+              otherSource.status,
+              "source-b cannot distinguish foreign occupied key from absent via status",
+            );
+
+            // 1 hit already from the first conflict. Drive to 9 with single conflicts.
+            let n = 1;
+            while (n < INGEST_CONFLICT_LIMIT - 1) {
+              const again = await ingestEvent(server.baseUrl, sourceA1.token, {
+                domain: "health",
+                source: "source-a",
+                sensitivity: "secret",
+                occurred_at: "2026-03-01T00:00:00.000Z",
+                metrics: { heart_rate: 80 + n },
+              });
+              assertEqual(again.status, 409, "conflict inside budget");
+              n = n + 1;
+            }
+            // count=9. Batch: same-value steps (hit) + conflicting heart_rate (hit) = +2 → 11 → 429.
+            // Mutant that counts 1/batch stays at 10 and would still return 409.
+            const batch = await ingestEvent(server.baseUrl, sourceA1.token, {
+              domain: "health",
+              source: "source-a",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { steps: 100, heart_rate: 999 },
+            });
+            assertEqual(batch.status, 429, "batch existing-key hits must trip 429");
+
+            // Second token of the same source: clean write still 429 (per-token mutant would allow).
+            const shared = await ingestEvent(server.baseUrl, sourceA2.token, {
+              domain: "health",
+              source: "source-a",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:09.000Z",
+              metrics: { heart_rate: 1 },
+            });
+            assertEqual(
+              shared.status,
+              429,
+              "shared source second token clean write must be 429",
+            );
+          },
+        );
+      });
+    },
+  );
+
+  scenarioTest(
+    "F11: /ingest identical duplicate replay does not re-audit allow",
+    async () => {
+      await withWorkspace(async (ws) => {
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async (server) => {
+            const ingestTok = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: "watch",
+            });
+            const first = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: "watch",
+              sensitivity: "secret",
+              occurred_at: "2026-04-01T00:00:00.000Z",
+              metrics: { heart_rate: 60 },
+            });
+            assertEqual(first.status, 200, "first ingest");
+            const second = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: "watch",
+              sensitivity: "secret",
+              occurred_at: "2026-04-01T00:00:00.000Z",
+              metrics: { heart_rate: 60 },
+            });
+            assertEqual(second.status, 200, "duplicate ingest");
+            const third = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: "watch",
+              sensitivity: "secret",
+              occurred_at: "2026-04-01T00:00:00.000Z",
+              metrics: { heart_rate: 60 },
+            });
+            assertEqual(third.status, 200, "second duplicate ingest");
+            const audit = await expectAuditChainValid({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+            });
+            assertEqual(
+              countTokenId(audit.entries, ingestTok.token_id),
+              1,
+              "duplicate replay must not re-audit allow",
+            );
           },
         );
       });

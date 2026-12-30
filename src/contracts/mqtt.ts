@@ -50,9 +50,9 @@ const ExactTopicSchema = z
     message: "MQTT topic must be exact (no + or # wildcards)",
   })
   .refine((t) => !t.includes("\0"), { message: "MQTT topic must not contain NUL" })
-  // Cc/Cf: newlines, ESC, bidi controls — keep stderr/topic lines single-line.
-  .refine((t) => !/[\p{Cc}\p{Cf}]/u.test(t), {
-    message: "MQTT topic must not contain control or format characters",
+  // Cc/Cf: newlines, ESC, bidi; Zl/Zp (U+2028/U+2029) — JSON.stringify leaves those raw.
+  .refine((t) => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(t), {
+    message: "MQTT topic must not contain control, format, or line/paragraph separators",
   });
 
 const MetricNameSchema = z

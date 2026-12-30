@@ -7,6 +7,7 @@ export * from "./denial.js";
 export * from "./metric-name.js";
 export * from "./sensitivity.js";
 export * from "./records.js";
+export * from "./ingest.js";
 export * from "./policy.js";
 export * from "./tokens.js";
 export * from "./keys.js";

@@ -200,6 +200,34 @@ const MUTANTS = [
     target: "F9",
     reason: "Opaque denial expected",
   },
+  {
+    id: "ingest-no-conflict-limit",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-no-conflict-limit/cli.js",
+    target: "F10",
+    reason:
+      "assertEqual failed: actual=409 expected=429 (batch existing-key hits must trip 429)",
+  },
+  {
+    id: "ingest-conflict-per-token",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-conflict-per-token/cli.js",
+    target: "F10",
+    reason:
+      "assertEqual failed: actual=200 expected=429 (shared source second token clean write must be 429)",
+  },
+  {
+    id: "ingest-conflict-one-per-batch",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-conflict-one-per-batch/cli.js",
+    target: "F10",
+    reason:
+      "assertEqual failed: actual=409 expected=429 (batch existing-key hits must trip 429)",
+  },
+  {
+    id: "ingest-allow-on-skip",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-allow-on-skip/cli.js",
+    target: "F11",
+    reason:
+      "assertEqual failed: actual=3 expected=1 (duplicate replay must not re-audit allow)",
+  },
 ];
 function collectFailedAssertions(vitestJson) {
   const failed = [];

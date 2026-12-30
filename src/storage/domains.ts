@@ -49,6 +49,12 @@ export type DomainStore = DomainStoragePort<Domain> & {
     key: FrozenWeekKey,
   ): { count: number; avg: number } | undefined;
   freezeWeek(db: AnyDomainDb, row: FrozenWeekRow): { count: number; avg: number };
+  hasImportKey(
+    db: AnyDomainDb,
+    source: string,
+    metric: string,
+    occurred_at: string,
+  ): boolean;
   importRecords(
     db: AnyDomainDb,
     records: readonly DomainRecord[],
@@ -133,6 +139,9 @@ export function openDomainStore(
       const conn = connection(db);
       const { row, point } = toEntry(db, input);
       conn.insertMetricRecord(row, point);
+    },
+    hasImportKey(db, source, metric, occurred_at) {
+      return connection(db).hasImportKey(source, metric, occurred_at);
     },
     importRecords(db, records, onConflict, beforeCommit) {
       return connection(db).importMetricRecords(

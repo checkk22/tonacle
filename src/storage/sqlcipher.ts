@@ -168,6 +168,8 @@ export type SealedSqlCipherDb = {
    * skipped; any other difference throws `onConflict(index)`. `beforeCommit`
    * runs inside the transaction, including when every row was skipped.
    */
+  /** True when `(source, metric, occurred_at)` already occupies an import key. */
+  hasImportKey(source: string, metric: string, occurred_at: string): boolean;
   importMetricRecords(
     entries: readonly ImportEntry[],
     onConflict: (index: number) => Error,
@@ -602,6 +604,9 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         sealed.insertRecord(row);
         sealed.insertMetricPoint({ record_id: row.id, ...point });
       })();
+    },
+    hasImportKey(source, metric, occurred_at): boolean {
+      return findImportKeyStmt().get(source, metric, occurred_at) !== undefined;
     },
     importMetricRecords(entries, onConflict, beforeCommit): ImportCounts {
       return raw

@@ -85,8 +85,11 @@ function createStderrGate(windowMs: number): StderrGate {
         return;
       }
       loggedReasons.add(reason);
+      const escaped = JSON.stringify(topic)
+        .replace(/\u2028/g, "\\u2028")
+        .replace(/\u2029/g, "\\u2029");
       process.stderr.write(
-        `mqtt reject topic=${JSON.stringify(topic)} reason=${reason} sub=${subId} +${suppressed} supprimés\n`,
+        `mqtt reject topic=${escaped} reason=${reason} sub=${subId} +${suppressed} supprimés\n`,
       );
     },
     roll(now) {
@@ -367,7 +370,7 @@ export function parseFixtureMqttConfig(raw: string): FixtureMqttConfig {
     if (sub.topic.includes("+") || sub.topic.includes("#")) {
       throw new Error("MQTT topic must be exact (no + or # wildcards)");
     }
-    if (/[\p{Cc}\p{Cf}]/u.test(sub.topic)) {
+    if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(sub.topic)) {
       throw new Error("MQTT topic must not contain control or format characters");
     }
     if (sub.window_ms !== undefined && sub.window_ms < 1_000) {

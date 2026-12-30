@@ -17,6 +17,7 @@ import {
   openSqlCipher,
   sqlcipherKeyPragma,
 } from "../../src/storage/sqlcipher.js";
+import { resetIngestConflictLimitsForTests } from "../../src/vault/ingest-conflict-limit.js";
 import { startServer } from "../../src/vault/http.js";
 import { openVault, type Vault } from "../../src/vault/vault.js";
 
@@ -36,6 +37,7 @@ let vaultDir: string;
 let vault: Vault;
 
 beforeEach(() => {
+  resetIngestConflictLimitsForTests();
   dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-ingest-"));
   vaultDir = path.join(dir, "vault");
   vault = openVault(vaultDir, MASTER);
@@ -126,10 +128,10 @@ describe("MQTT ingestMqttPoint", () => {
           metrics: { heart_rate: value },
         }),
       );
-    expect(await ingest("2026-01-01T00:00:00.000Z", 60)).toBe(true);
+    expect(await ingest("2026-01-01T00:00:00.000Z", 60)).toEqual({ ok: true });
     await expect(vault.ingestMqttPoint(sub, "2026-01-01T00:00:00.000Z", 60)).resolves.toBe("skipped");
     await expect(vault.ingestMqttPoint(sub, "2026-01-01T00:00:01.000Z", 70)).resolves.toBe("imported");
-    expect(await ingest("2026-01-01T00:00:01.000Z", 70)).toBe(true);
+    expect(await ingest("2026-01-01T00:00:01.000Z", 70)).toEqual({ ok: true });
     expect(stored()).toBe(2);
   });
 
@@ -192,7 +194,7 @@ describe("/ingest fail-closed + anchor", () => {
           metrics: { heart_rate: 70 },
         }),
       ),
-    ).toBe(true);
+    ).toEqual({ ok: true });
     expect(
       await vault.ingestEvent(
         minted.token,
@@ -204,7 +206,7 @@ describe("/ingest fail-closed + anchor", () => {
           metrics: { steps: 1000, heart_rate: 71 },
         }),
       ),
-    ).toBe(false);
+    ).toEqual({ ok: false, status: 409, index: 1, metric: "heart_rate" });
     expect(stored()).toBe(1);
     expect(stepsStored()).toBe(0);
   });
@@ -223,7 +225,7 @@ describe("/ingest fail-closed + anchor", () => {
           metrics: { heart_rate: 66 },
         }),
       ),
-    ).toBe(true);
+    ).toEqual({ ok: true });
     const after = readAnchor();
     expect(after.entry_count).toBe(before.entry_count + 1);
     expect(after.tip_hmac).not.toBe(before.tip_hmac);

@@ -18,6 +18,10 @@ import {
   IMPORT_AUDIT_TOKEN_ID as HarnessImportId,
   RESERVED_APPLE_HEALTH_SOURCE as HarnessReservedSource,
   MAX_ALLOWED_METRICS as HarnessMaxMetrics,
+  INGEST_CONFLICT_AUDIT_PREFIX as HarnessIngestConflict,
+  INGEST_CONFLICT_LIMIT as HarnessIngestConflictLimit,
+  INGEST_CONFLICT_RATE_LIMITED_AUDIT_PREFIX as HarnessIngestConflictRate,
+  INGEST_CONFLICT_WINDOW_MS as HarnessIngestConflictWindow,
   MQTT_ALLOW_AUDIT_PREFIX as HarnessMqttAllow,
   MQTT_RATE_LIMITED_AUDIT_PREFIX as HarnessMqttRate,
   MQTT_REJECT_AUDIT_PREFIX as HarnessMqttReject,
@@ -30,6 +34,12 @@ import {
 } from "../../harness/lib/contract.js";
 
 import { auditChainPayload as ProductAuditPayload } from "../../src/contracts/audit.js";
+import {
+  INGEST_CONFLICT_AUDIT_PREFIX as ProductIngestConflict,
+  INGEST_CONFLICT_LIMIT as ProductIngestConflictLimit,
+  INGEST_CONFLICT_RATE_LIMITED_AUDIT_PREFIX as ProductIngestConflictRate,
+  INGEST_CONFLICT_WINDOW_MS as ProductIngestConflictWindow,
+} from "../../src/contracts/ingest.js";
 import {
   MQTT_ALLOW_AUDIT_PREFIX as ProductMqttAllow,
   MQTT_RATE_LIMITED_AUDIT_PREFIX as ProductMqttRate,
@@ -61,6 +71,13 @@ describe("product contracts ≡ harness frozen contract", () => {
     expect(ProductMqttReject).toBe(HarnessMqttReject);
     expect(ProductMqttAllow).toBe(HarnessMqttAllow);
     expect(ProductMqttRate).toBe(HarnessMqttRate);
+  });
+
+  it("ingest conflict audit prefixes and rate-limit constants", () => {
+    expect(ProductIngestConflict).toBe(HarnessIngestConflict);
+    expect(ProductIngestConflictRate).toBe(HarnessIngestConflictRate);
+    expect(ProductIngestConflictLimit).toBe(HarnessIngestConflictLimit);
+    expect(ProductIngestConflictWindow).toBe(HarnessIngestConflictWindow);
   });
 
   it("auditChainPayload length-prefix form", () => {

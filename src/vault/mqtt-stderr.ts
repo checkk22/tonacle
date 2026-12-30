@@ -1,8 +1,15 @@
 /**
  * Global stderr gate for MQTT reject notices: at most one line per reason per
  * window across all subscriptions, plus one summary line. Topics are emitted
- * via JSON.stringify so control characters cannot split the line.
+ * via JSON.stringify, then U+2028/U+2029 are escaped (JSON.stringify leaves
+ * those line/paragraph separators raw).
  */
+
+/** Escape a topic for a single-line stderr field (JSON + Zl/Zp). */
+export function escapeMqttTopicForStderr(topic: string): string {
+  return JSON.stringify(topic).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
 export type MqttStderrGate = {
   /** Record a reject that may need an operator-visible stderr line. */
   note(topic: string, reason: string, subId: string, now?: number): void;
@@ -56,7 +63,7 @@ export function createMqttStderrGate(windowMs: number, write = (line: string) =>
       }
       loggedReasons.add(reason);
       emit(
-        `mqtt reject topic=${JSON.stringify(topic)} reason=${reason} sub=${subId} +${suppressed} supprimés\n`,
+        `mqtt reject topic=${escapeMqttTopicForStderr(topic)} reason=${reason} sub=${subId} +${suppressed} supprimés\n`,
       );
     },
     roll(now = Date.now()) {
