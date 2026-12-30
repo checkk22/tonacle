@@ -168,6 +168,17 @@ describe("vault open refuses a mismatched on-disk schema", () => {
           .get(item.trigger);
         expect(row).toBeUndefined();
       });
+      if (item.trigger === "audit_entries_no_replace") {
+        const chain = openVault(vaultDir, MASTER, { auditChainVerify: true });
+        expect(chain.audit.verify().ok).toBe(true);
+        chain.close();
+        withRaw(file, item.key, (db) => {
+          const row = db
+            .prepare(`SELECT name FROM sqlite_schema WHERE name = ?`)
+            .get(item.trigger);
+          expect(row).toBeUndefined();
+        });
+      }
       rmSync(vaultDir, { recursive: true, force: true });
       dir = "";
     }

@@ -155,7 +155,11 @@ function weekSeries(
   return series.length > 0 ? series.slice(-MAX_WEEK_BUCKETS) : null;
 }
 
-function precheckVaultFiles(dataDir: string, master: Uint8Array): void {
+function precheckVaultFiles(
+  dataDir: string,
+  master: Uint8Array,
+  opts: { auditChainVerify?: boolean },
+): void {
   if (!existsSync(dataDir)) return;
   for (const domain of CLOSED_DOMAINS) {
     precheckExistingSchema(
@@ -164,11 +168,15 @@ function precheckVaultFiles(dataDir: string, master: Uint8Array): void {
       assertDomainSchema,
     );
   }
-  precheckExistingSchema(
-    path.join(dataDir, DATA_FILES.audit),
-    keyProvider.deriveKeys(master, "health").auditDbKey,
-    assertAuditSchema,
-  );
+  // verify-audit must still read a tampered chain after a key holder dropped
+  // append-only triggers (harness B5). It does not recreate those triggers.
+  if (!opts.auditChainVerify) {
+    precheckExistingSchema(
+      path.join(dataDir, DATA_FILES.audit),
+      keyProvider.deriveKeys(master, "health").auditDbKey,
+      assertAuditSchema,
+    );
+  }
   precheckExistingSchema(
     path.join(dataDir, CONTROL_DB_FILE),
     deriveControlKey(master),
@@ -176,8 +184,12 @@ function precheckVaultFiles(dataDir: string, master: Uint8Array): void {
   );
 }
 
-export function openVault(dataDir: string, master: Uint8Array) {
-  precheckVaultFiles(dataDir, master);
+export function openVault(
+  dataDir: string,
+  master: Uint8Array,
+  opts: { auditChainVerify?: boolean } = {},
+) {
+  precheckVaultFiles(dataDir, master, opts);
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   chmodSync(dataDir, 0o700);
   const keys = keyProvider.deriveKeys(master, "health");
@@ -190,9 +202,10 @@ export function openVault(dataDir: string, master: Uint8Array) {
   const controlPath = path.join(dataDir, CONTROL_DB_FILE);
   const controlDb = openSqlCipher(controlPath, deriveControlKey(master));
   try {
-    if (schemaIsEmpty(auditDb)) applyAuditMigration(auditDb);
+    const auditWasEmpty = schemaIsEmpty(auditDb);
+    if (auditWasEmpty) applyAuditMigration(auditDb);
     if (schemaIsEmpty(controlDb)) applyControlMigration(controlDb);
-    assertAuditSchema(auditDb);
+    if (!opts.auditChainVerify || auditWasEmpty) assertAuditSchema(auditDb);
     assertControlSchema(controlDb);
   } catch (err) {
     store.close();
