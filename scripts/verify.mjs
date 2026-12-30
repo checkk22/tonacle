@@ -194,6 +194,12 @@ const MUTANTS = [
     target: "F7",
     reason: "duplicate MQTT points must not re-audit allow",
   },
+  {
+    id: "ingest-audit-after-commit",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-audit-after-commit/cli.js",
+    target: "F9",
+    reason: "Opaque denial expected",
+  },
 ];
 function collectFailedAssertions(vitestJson) {
   const failed = [];

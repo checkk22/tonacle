@@ -71,6 +71,11 @@ export type VaultMutations = {
    * (targets scenario F7).
    */
   mqttAllowOnSkip?: boolean;
+  /**
+   * /ingest: persist metrics then write allow audit after commit
+   * (targets scenario F9 — fail-closed regression).
+   */
+  ingestAuditAfterCommit?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {

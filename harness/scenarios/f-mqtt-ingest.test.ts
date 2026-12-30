@@ -361,7 +361,7 @@ describe("Scenario F — MQTT ingest bridge", () => {
   });
 
   scenarioTest(
-    "F5: audit abort on reject leaves serve alive and stores nothing",
+    "F6: audit abort on reject leaves serve alive and stores nothing",
     async () => {
       await withMqttBroker(async (broker) => {
         await withWorkspace(async (ws) => {
@@ -423,7 +423,7 @@ describe("Scenario F — MQTT ingest bridge", () => {
     },
   );
 
-  scenarioTest("F6: three duplicate MQTT points yield one allow audit", async () => {
+  scenarioTest("F7: three duplicate MQTT points yield one allow audit", async () => {
     await withMqttBroker(async (broker) => {
       await withWorkspace(async (ws) => {
         const config = healthMqttConfig(broker.url);
@@ -483,7 +483,7 @@ describe("Scenario F — MQTT ingest bridge", () => {
     });
   });
 
-  scenarioTest("F7: /ingest and MQTT share import_keys in both orders", async () => {
+  scenarioTest("F8: /ingest and MQTT share import_keys in both orders", async () => {
     await withMqttBroker(async (broker) => {
       await withWorkspace(async (ws) => {
         const config = healthMqttConfig(broker.url);
@@ -621,6 +621,66 @@ describe("Scenario F — MQTT ingest bridge", () => {
             },
           );
         });
+      });
+    },
+  );
+
+  scenarioTest(
+    "F9: /ingest audit abort returns 500 and stores nothing",
+    async () => {
+      await withWorkspace(async (ws) => {
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile,
+          },
+          async (server) => {
+            const ingestTok = await mintIngestToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              domain: "health",
+              source: "watch",
+            });
+            installAuditInsertAbort({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+            });
+            const res = await ingestEvent(server.baseUrl, ingestTok.token, {
+              domain: "health",
+              source: "watch",
+              sensitivity: "secret",
+              occurred_at: "2026-01-10T00:00:00.000Z",
+              metrics: { heart_rate: 72 },
+            });
+            assertEqual(res.status, 500, "audit abort must yield HTTP 500");
+            dropAuditInsertAbort({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+            });
+            const policy = healthAggregatePolicy();
+            const policyFile = writePolicyFile(ws.root, policy);
+            const minted = await mintMcpToken({
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              policyFile,
+            });
+            const session = {
+              ws,
+              server,
+              tokens: [minted.token],
+              rawMcpBodies: [] as string[],
+              stop: async () => undefined,
+              canaryCheck: () => undefined,
+            };
+            await withMcpSession(session, minted.token, async (mcp) => {
+              const healthCall = await callToolCaptured(mcp, HEALTH_TOOL, {
+                metric: "heart_rate",
+              });
+              expectOpaqueDenial(healthCall);
+            });
+          },
+        );
       });
     },
   );

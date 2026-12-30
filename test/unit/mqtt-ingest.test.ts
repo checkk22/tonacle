@@ -1,16 +1,23 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3-multiple-ciphers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_GENESIS } from "../../src/contracts/audit.js";
-import { CONTROL_DB_FILE } from "../../src/contracts/keys.js";
+import { CONTROL_DB_FILE, SQLCIPHER } from "../../src/contracts/keys.js";
 import type { MqttSubscription } from "../../src/contracts/mqtt.js";
 import {
   MqttConflictError,
   mqttAllowAuditId,
   mqttRejectAuditId,
 } from "../../src/contracts/mqtt.js";
-import { deriveControlKey, openSqlCipher } from "../../src/storage/sqlcipher.js";
+import {
+  deriveAuditKey,
+  deriveControlKey,
+  openSqlCipher,
+  sqlcipherKeyPragma,
+} from "../../src/storage/sqlcipher.js";
+import { startServer } from "../../src/vault/http.js";
 import { openVault, type Vault } from "../../src/vault/vault.js";
 
 const MASTER = Buffer.from("unit-test-master");
@@ -139,5 +146,145 @@ describe("MQTT ingestMqttPoint", () => {
         .length,
     ).toBe(1);
     expect(stored()).toBe(1);
+  });
+});
+
+describe("/ingest fail-closed + anchor", () => {
+  const stepsStored = () =>
+    vault.store.metricStats(
+      vault.store.handle("health"),
+      "steps",
+      ["secret"],
+      NOT_BEFORE,
+    ).count;
+
+  it("rolls back the whole event when allow-audit fails", async () => {
+    const minted = vault.tokens.mintIngest("health", sub.source);
+    vault.audit.appendNow = () => {
+      throw new Error("audit down");
+    };
+    await expect(
+      vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: sub.source,
+          sensitivity: "secret",
+          occurred_at: "2026-01-02T00:00:00.000Z",
+          metrics: { heart_rate: 80, steps: 1000 },
+        }),
+      ),
+    ).rejects.toThrow(/audit down/);
+    expect(stored()).toBe(0);
+    expect(stepsStored()).toBe(0);
+  });
+
+  it("refuses the whole multi-metric event on one import_keys conflict", async () => {
+    const minted = vault.tokens.mintIngest("health", sub.source);
+    expect(
+      await vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: sub.source,
+          sensitivity: "secret",
+          occurred_at: "2026-01-03T00:00:00.000Z",
+          metrics: { heart_rate: 70 },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      await vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: sub.source,
+          sensitivity: "secret",
+          occurred_at: "2026-01-03T00:00:00.000Z",
+          metrics: { steps: 1000, heart_rate: 71 },
+        }),
+      ),
+    ).toBe(false);
+    expect(stored()).toBe(1);
+    expect(stepsStored()).toBe(0);
+  });
+
+  it("/ingest allow advances the control.db anchor", async () => {
+    const before = readAnchor();
+    const minted = vault.tokens.mintIngest("health", sub.source);
+    expect(
+      await vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: sub.source,
+          sensitivity: "secret",
+          occurred_at: "2026-01-05T00:00:00.000Z",
+          metrics: { heart_rate: 66 },
+        }),
+      ),
+    ).toBe(true);
+    const after = readAnchor();
+    expect(after.entry_count).toBe(before.entry_count + 1);
+    expect(after.tip_hmac).not.toBe(before.tip_hmac);
+  });
+
+  it("blocks /ingest and MQTT after an anchor-failure fence", async () => {
+    vault.audit.appendNow = () => {
+      throw new Error("audit writes blocked after anchor failure; restart required");
+    };
+    const minted = vault.tokens.mintIngest("health", sub.source);
+    await expect(
+      vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: sub.source,
+          sensitivity: "secret",
+          occurred_at: "2026-01-06T00:00:00.000Z",
+          metrics: { heart_rate: 61 },
+        }),
+      ),
+    ).rejects.toThrow(/blocked after anchor failure/);
+    await expect(
+      vault.ingestMqttPoint(sub, "2026-01-06T00:00:01.000Z", 62),
+    ).rejects.toThrow(/blocked after anchor failure/);
+    expect(stored()).toBe(0);
+  });
+
+  it("POST /ingest with audit RAISE(ABORT) returns 500 and stores 0 points", async () => {
+    const minted = vault.tokens.mintIngest("health", sub.source);
+    const server = await startServer(vault, "127.0.0.1", 0);
+    const raw = new Database(path.join(vaultDir, "audit.db"));
+    raw.pragma(`cipher='${SQLCIPHER.cipher}'`);
+    raw.pragma(sqlcipherKeyPragma(deriveAuditKey(MASTER)));
+    raw.exec(`
+      CREATE TRIGGER IF NOT EXISTS audit_entries_unit_abort
+      BEFORE INSERT ON audit_entries
+      BEGIN
+        SELECT RAISE(ABORT, 'audit blocked');
+      END;
+    `);
+    raw.close();
+    try {
+      const res = await fetch(`${server.baseUrl}/ingest`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          domain: "health",
+          source: sub.source,
+          sensitivity: "secret",
+          occurred_at: "2026-01-07T00:00:00.000Z",
+          metrics: { heart_rate: 73 },
+        }),
+      });
+      expect(res.status).toBe(500);
+      expect(stored()).toBe(0);
+    } finally {
+      await server.close();
+    }
   });
 });

@@ -89,6 +89,14 @@ export const policyEvaluator: PolicyEvaluatorPort = {
 
 export const freshRequestId = () => Object.freeze(newRequestId<string>(randomUUID()));
 
+/** Thrown from `importRecords` onConflict for HTTP `/ingest` (maps to 403). */
+export class IngestConflictError extends Error {
+  constructor() {
+    super("ingest conflict");
+    this.name = "IngestConflictError";
+  }
+}
+
 export type Vault = ReturnType<typeof openVault>;
 
 type WeekFreezePort = {
@@ -426,14 +434,22 @@ export function openVault(
         store.importRecords(
           store.handle(domain),
           [{ ...rec, sensitivity: effective.value }],
-          () => new Error("ingest conflict"),
-          () => undefined,
+          () => new IngestConflictError(),
+          () => {
+            audit.appendNow({
+              decision: "allow",
+              token_id: token.token_id,
+              ts: new Date().toISOString(),
+            });
+          },
         );
-      } catch {
-        await record("deny", token.token_id);
-        return { ok: false };
+      } catch (err) {
+        if (err instanceof IngestConflictError) {
+          await record("deny", token.token_id);
+          return { ok: false };
+        }
+        throw err;
       }
-      await record("allow", token.token_id);
       return { ok: true, record_id: rec.id, effective_sensitivity: effective };
     },
   };
@@ -489,7 +505,13 @@ export function openVault(
     },
   };
 
-  /** One DomainRecord per metric of the HTTP event. Returns whether it was stored. */
+  /**
+   * One DomainRecord per metric of the HTTP event. All metrics, the allow
+   * audit, and the control.db anchor advance share one `importRecords`
+   * transaction — rolled back entirely if audit/anchor fails. A conflict on
+   * any metric refuses the whole event (403, deny audited, zero rows).
+   * Audit/anchor failures propagate (HTTP 500) with nothing stored.
+   */
   async function ingestEvent(rawToken: string, body: string): Promise<boolean> {
     const deny = async (id: string) => {
       await record("deny", id);
@@ -498,7 +520,8 @@ export function openVault(
     const requestId = freshRequestId();
     const verified = await tokens.verifyIngestToken(rawToken, new Date(), requestId);
     if (!verified) return deny(tokens.auditIdOf(rawToken));
-    const { token_id } = verified.token;
+    const token = verified.token;
+    const { token_id } = token;
 
     let json: unknown;
     try {
@@ -535,11 +558,41 @@ export function openVault(
       records.push(rec.data);
     }
     if (records.length === 0) return deny(token_id);
-    for (const rec of records) {
-      const out = await ingest.ingest({ requestId, verified, domain, source, sensitivity, record: rec });
-      if (!out.ok) return false;
+    if (
+      !isBoundToRequest(verified, requestId) ||
+      token.kind !== "ingest" ||
+      token.domain !== domain ||
+      token.source !== source ||
+      records.some(
+        (rec) =>
+          rec.source !== source ||
+          !token.allowed_kinds.includes(rec.kind) ||
+          (rec.fields.tags ?? []).some((t) => !token.allowed_tags.includes(t)),
+      )
+    ) {
+      return deny(token_id);
     }
-    return true;
+    try {
+      store.importRecords(
+        store.handle(domain),
+        records.map((rec) => ({ ...rec, sensitivity: sensitivity.value })),
+        () => new IngestConflictError(),
+        () => {
+          audit.appendNow({
+            decision: "allow",
+            token_id,
+            ts: new Date().toISOString(),
+          });
+        },
+      );
+      return true;
+    } catch (err) {
+      if (err instanceof IngestConflictError) {
+        await record("deny", token_id);
+        return false;
+      }
+      throw err;
+    }
   }
 
   /**

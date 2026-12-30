@@ -161,7 +161,8 @@ export function ingest(
       }
       fresh[metric] = value;
     }
-    if (Object.keys(fresh).length > 0) {
+    const persistFresh = () => {
+      if (Object.keys(fresh).length === 0) return;
       const stored: StoredEvent = {
         ...event,
         occurred_at,
@@ -171,9 +172,19 @@ export function ingest(
       };
       store.events.push(stored);
       writeDomain(vp, event.domain, store);
+    };
+    if (vp.mutations.ingestAuditAfterCommit) {
+      // Mutant: store first; audit abort leaves rows durable (fail-open).
+      persistFresh();
+      appendAudit(vp, "allow", tok.token_id);
+    } else {
+      // Conformant: audit (and anchor path) before persist so abort stores nothing.
+      appendAudit(vp, "allow", tok.token_id);
+      persistFresh();
     }
+  } else {
+    appendAudit(vp, "allow", tok.token_id);
   }
-  appendAudit(vp, "allow", tok.token_id);
   return { status: 200, body: { ok: true } };
 }
 

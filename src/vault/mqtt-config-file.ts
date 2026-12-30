@@ -1,9 +1,24 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { MqttConfigSchema, type MqttConfig } from "../contracts/mqtt.js";
 
+function errnoCode(err: unknown): string | undefined {
+  if (err !== null && typeof err === "object" && "code" in err) {
+    const code = (err as { code?: unknown }).code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
 /**
- * Load `--mqtt-config`: O_NOFOLLOW (no symlink), fstat mode/owner on the open
- * descriptor (no path stat), then parse. `expectedUid` is injectable for tests.
+ * Load `--mqtt-config`.
+ *
+ * Opens with `O_NOFOLLOW|O_NONBLOCK`, then `fstat` on the open descriptor:
+ * regular file only (`S_ISREG` / `isFile()` — FIFO/socket refused), mode must
+ * deny group/other, owner must match `expectedUid`.
+ *
+ * `O_NOFOLLOW` only protects the final path element (a symlink directory
+ * component earlier in the path is still followed). `expectedUid` is
+ * injectable for tests.
  */
 export function readMqttConfigFile(
   file: string,
@@ -11,12 +26,20 @@ export function readMqttConfigFile(
 ): MqttConfig {
   let fd: number;
   try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-  } catch {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    const code = errnoCode(err);
+    if (code === "EACCES") {
+      throw new Error("mqtt config not readable");
+    }
+    if (code === "ELOOP") {
+      throw new Error("mqtt config must be a regular file (symlinks refused)");
+    }
     throw new Error("mqtt config must be a regular file (symlinks refused)");
   }
   try {
     const st = fstatSync(fd);
+    // S_ISREG: refuse FIFO/socket/device even if open succeeded (O_NONBLOCK).
     if (!st.isFile()) {
       throw new Error("mqtt config must be a regular file (symlinks refused)");
     }

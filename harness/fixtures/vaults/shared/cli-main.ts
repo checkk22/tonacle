@@ -72,10 +72,19 @@ function hasFlag(argv: string[], name: string): boolean {
 }
 
 function readFixtureMqttConfigFile(file: string): string {
+  // O_NOFOLLOW only protects the final path element (same as product).
   let fd: number;
   try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-  } catch {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    const code =
+      err !== null && typeof err === "object" && "code" in err
+        ? (err as { code?: unknown }).code
+        : undefined;
+    if (code === "EACCES") throw new Error("mqtt config not readable");
+    if (code === "ELOOP") {
+      throw new Error("mqtt config must be a regular file (symlinks refused)");
+    }
     throw new Error("mqtt config must be a regular file (symlinks refused)");
   }
   try {
