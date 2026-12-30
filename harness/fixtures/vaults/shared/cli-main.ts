@@ -458,7 +458,7 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
       loadVault(dataDir, master, mutations);
       process.stdout.write(`${JSON.stringify({ ok: true, resets: 1 })}\n`);
     } finally {
-      lock.release();
+      await lock.release();
     }
     return;
   }
