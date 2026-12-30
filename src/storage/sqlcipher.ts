@@ -134,6 +134,16 @@ export type SealedSqlCipherDb = {
     onConflict: (index: number) => Error,
     beforeCommit: () => void,
   ): ImportCounts;
+  /**
+   * Same semantics as `importMetricRecords`, but rows are accepted one-by-one
+   * from an async producer inside a single `BEGIN IMMEDIATE` transaction.
+   * INSERT statements are prepared once for the sealed connection.
+   */
+  importMetricRecordsStreaming(
+    produce: (accept: (entry: ImportEntry) => void) => Promise<void>,
+    onConflict: (index: number) => Error,
+    beforeCommit: () => void,
+  ): Promise<ImportCounts>;
   /** Visible live points in insertion order (`ts >= notBefore`). */
   listMetricPoints(
     metric: string,
@@ -201,6 +211,78 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         | undefined
     )?.v;
 
+  // Lazy prepare-once (after migrations). Re-preparing per row was a multi-GB RSS sink.
+  type NamedStmt = { run: (row: object) => unknown };
+  type PositionalStmt = {
+    run: (...params: unknown[]) => unknown;
+    get: (...params: unknown[]) => unknown;
+  };
+  let stmtInsertRecord: NamedStmt | undefined;
+  let stmtInsertMetricPoint: NamedStmt | undefined;
+  let stmtFindImportKey: PositionalStmt | undefined;
+  let stmtClaimImportKey: PositionalStmt | undefined;
+  let stmtWeekFrozen: PositionalStmt | undefined;
+
+  const insertRecordStmt = (): NamedStmt => {
+    stmtInsertRecord ??= raw.prepare(
+      `INSERT INTO records (id, kind, sensitivity, source, occurred_at, payload_json, created_at, tombstoned_at)
+       VALUES (@id, @kind, @sensitivity, @source, @occurred_at, @payload_json, @created_at, @tombstoned_at)`,
+    ) as NamedStmt;
+    return stmtInsertRecord;
+  };
+  const insertMetricPointStmt = (): NamedStmt => {
+    stmtInsertMetricPoint ??= raw.prepare(
+      `INSERT INTO metric_points (record_id, metric, value, ts) VALUES (@record_id, @metric, @value, @ts)`,
+    ) as NamedStmt;
+    return stmtInsertMetricPoint;
+  };
+  const findImportKeyStmt = (): PositionalStmt => {
+    stmtFindImportKey ??= raw.prepare(
+      `SELECT m.value AS value, r.sensitivity AS sensitivity FROM import_keys k
+       JOIN metric_points m ON m.record_id = k.record_id
+       JOIN records r ON r.id = k.record_id
+       WHERE k.source = ? AND k.metric = ? AND k.occurred_at = ?`,
+    ) as PositionalStmt;
+    return stmtFindImportKey;
+  };
+  const claimImportKeyStmt = (): PositionalStmt => {
+    stmtClaimImportKey ??= raw.prepare(
+      `INSERT INTO import_keys (source, metric, occurred_at, record_id) VALUES (?, ?, ?, ?)`,
+    ) as PositionalStmt;
+    return stmtClaimImportKey;
+  };
+  const weekFrozenStmt = (): PositionalStmt => {
+    stmtWeekFrozen ??= raw.prepare(
+      `SELECT 1 AS hit FROM frozen_weeks WHERE metric = ? AND week = ? LIMIT 1`,
+    ) as PositionalStmt;
+    return stmtWeekFrozen;
+  };
+
+  const acceptImportEntry = (
+    entry: ImportEntry,
+    index: number,
+    counts: ImportCounts,
+    onConflict: (index: number) => Error,
+  ): void => {
+    const { row, point } = entry;
+    const known = findImportKeyStmt().get(row.source, point.metric, row.occurred_at) as
+      | { value: number; sensitivity: string }
+      | undefined;
+    if (known) {
+      if (known.value !== point.value || known.sensitivity !== row.sensitivity) {
+        throw onConflict(index);
+      }
+      counts.skipped += 1;
+      return;
+    }
+    insertRecordStmt().run(row);
+    insertMetricPointStmt().run({ record_id: row.id, ...point });
+    claimImportKeyStmt().run(row.source, point.metric, row.occurred_at, row.id);
+    counts.imported += 1;
+    const week = isoWeekUtc(new Date(point.ts));
+    if (weekFrozenStmt().get(point.metric, week)) counts.excluded_frozen += 1;
+  };
+
   const sealed: SealedSqlCipherDb = {
     [sealedBrand]: true,
     applyTrustedMigration(sql: string): void {
@@ -262,12 +344,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       raw.prepare(`DELETE FROM audit_entries WHERE id = ?`).run(id);
     },
     insertRecord(row): void {
-      raw
-        .prepare(
-          `INSERT INTO records (id, kind, sensitivity, source, occurred_at, payload_json, created_at, tombstoned_at)
-           VALUES (@id, @kind, @sensitivity, @source, @occurred_at, @payload_json, @created_at, @tombstoned_at)`,
-        )
-        .run(row);
+      insertRecordStmt().run(row);
     },
     tryInsertOrReplaceRecord(row): void {
       raw
@@ -286,11 +363,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         .run(sensitivity, id);
     },
     insertMetricPoint(row): void {
-      raw
-        .prepare(
-          `INSERT INTO metric_points (record_id, metric, value, ts) VALUES (@record_id, @metric, @value, @ts)`,
-        )
-        .run(row);
+      insertMetricPointStmt().run(row);
     },
     getMetricValue(recordId): number | undefined {
       const row = raw
@@ -358,45 +431,40 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       })();
     },
     importMetricRecords(entries, onConflict, beforeCommit): ImportCounts {
-      const find = raw.prepare(
-        `SELECT m.value AS value, r.sensitivity AS sensitivity FROM import_keys k
-         JOIN metric_points m ON m.record_id = k.record_id
-         JOIN records r ON r.id = k.record_id
-         WHERE k.source = ? AND k.metric = ? AND k.occurred_at = ?`,
-      );
-      const claim = raw.prepare(
-        `INSERT INTO import_keys (source, metric, occurred_at, record_id) VALUES (?, ?, ?, ?)`,
-      );
-      const weekFrozen = raw.prepare(
-        `SELECT 1 AS hit FROM frozen_weeks WHERE metric = ? AND week = ? LIMIT 1`,
-      );
       return raw
         .transaction(() => {
           const counts = { imported: 0, skipped: 0, excluded_frozen: 0 };
-          entries.forEach(({ row, point }, index) => {
-            const key = [row.source, point.metric, row.occurred_at];
-            const known = find.get(...key) as
-              | { value: number; sensitivity: string }
-              | undefined;
-            if (known) {
-              if (known.value !== point.value || known.sensitivity !== row.sensitivity) {
-                throw onConflict(index);
-              }
-              counts.skipped += 1;
-              return;
-            }
-            sealed.insertRecord(row);
-            sealed.insertMetricPoint({ record_id: row.id, ...point });
-            claim.run(...key, row.id);
-            counts.imported += 1;
-            // Aggregate across any policy key: admin-local signal, no MCP leak.
-            const week = isoWeekUtc(new Date(point.ts));
-            if (weekFrozen.get(point.metric, week)) counts.excluded_frozen += 1;
+          entries.forEach((entry, index) => {
+            acceptImportEntry(entry, index, counts, onConflict);
           });
           beforeCommit();
           return counts;
         })
         .immediate();
+    },
+    async importMetricRecordsStreaming(produce, onConflict, beforeCommit): Promise<ImportCounts> {
+      // Explicit BEGIN so the async sax producer can accept() between ticks.
+      raw.exec("BEGIN IMMEDIATE");
+      const counts = { imported: 0, skipped: 0, excluded_frozen: 0 };
+      let index = 0;
+      try {
+        // Bound page cache during large streaming imports (keeps RSS predictable).
+        raw.pragma("cache_size=-65536"); // 64 MiB
+        await produce((entry) => {
+          acceptImportEntry(entry, index, counts, onConflict);
+          index += 1;
+        });
+        beforeCommit();
+        raw.exec("COMMIT");
+        return counts;
+      } catch (err) {
+        try {
+          raw.exec("ROLLBACK");
+        } catch {
+          /* already rolled back */
+        }
+        throw err;
+      }
     },
     listMetricPoints(metric, sensitivities, notBefore) {
       return raw

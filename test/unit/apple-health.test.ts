@@ -1,0 +1,367 @@
+import {
+  createWriteStream,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+  mkdirSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { finished } from "node:stream/promises";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { APPLE_HEALTH_MAP } from "../../src/vault/apple-health-mapping.js";
+import { parseAppleHealthDate } from "../../src/vault/apple-health-dates.js";
+import {
+  AppleHealthImportError,
+  BoundedKeyCounter,
+  isAllowedHealthDataDtd,
+  isAllowedZipExportPath,
+  MAX_APPLE_HEALTH_RECORDS,
+  MAX_COUNTER_KEYS,
+  parseAppleHealthExport,
+  parseStrictDecimal,
+} from "../../src/vault/apple-health-parse.js";
+import { openVault, type Vault } from "../../src/vault/vault.js";
+
+let dir: string;
+let vault: Vault;
+
+beforeEach(() => {
+  dir = mkdtempSync(path.join(tmpdir(), "tonacle-ah-"));
+  vault = openVault(path.join(dir, "vault"), Buffer.from("unit-test-master-apple"));
+});
+afterEach(() => {
+  vault.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const IOS_DTD = `<!DOCTYPE HealthData [
+<!ELEMENT HealthData (ExportDate, Record*)>
+<!ATTLIST HealthData locale CDATA #REQUIRED>
+<!ELEMENT ExportDate EMPTY>
+<!ATTLIST ExportDate value CDATA #REQUIRED>
+<!ELEMENT Record EMPTY>
+<!ATTLIST Record type CDATA #REQUIRED unit CDATA #IMPLIED value CDATA #IMPLIED startDate CDATA #REQUIRED>
+]>`;
+
+function writeXml(body: string, withDtd = false): string {
+  const file = path.join(dir, "export.xml");
+  const dtd = withDtd ? `${IOS_DTD}\n` : "";
+  writeFileSync(file, `<?xml version="1.0"?>\n${dtd}<HealthData locale="en_US">\n${body}\n</HealthData>\n`);
+  return file;
+}
+
+function writeZip(entries: Record<string, string>): string {
+  const root = path.join(dir, "zip-src");
+  rmSync(root, { recursive: true, force: true });
+  for (const [name, content] of Object.entries(entries)) {
+    const full = path.join(root, name);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  }
+  const zipPath = path.join(dir, "export.zip");
+  execFileSync("python3", ["-c", `
+import zipfile, os
+root = ${JSON.stringify(root)}
+out = ${JSON.stringify(zipPath)}
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            full = os.path.join(dirpath, f)
+            z.write(full, os.path.relpath(full, root))
+`], { cwd: dir });
+  return zipPath;
+}
+
+describe("Apple Health dates and units", () => {
+  it("normalizes startDate with offset to UTC", () => {
+    expect(parseAppleHealthDate("2024-11-04 09:00:00 +0100")).toBe("2024-11-04T08:00:00.000Z");
+    expect(parseAppleHealthDate("2024-11-04 09:00:00 -0500")).toBe("2024-11-04T14:00:00.000Z");
+    expect(parseAppleHealthDate("2024-11-04T09:00:00Z")).toBeUndefined();
+    expect(parseAppleHealthDate("not-a-date")).toBeUndefined();
+  });
+
+  it("converts body mass units to kg and rejects unknown units", () => {
+    const convert = APPLE_HEALTH_MAP.HKQuantityTypeIdentifierBodyMass.convert;
+    expect(convert(70, "kg")).toBe(70);
+    expect(convert(70000, "g")).toBe(70);
+    expect(convert(220.462, "lb")).toBeCloseTo(100, 3);
+    expect(convert(70, "stone")).toBeUndefined();
+    expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierHeartRate.convert(72, "bpm")).toBeUndefined();
+    expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierHeartRate.convert(72, "count/min")).toBe(72);
+  });
+
+  it("accepts only strict decimals and rejects hex/exponent/blank", () => {
+    expect(parseStrictDecimal("72")).toBe(72);
+    expect(parseStrictDecimal("72.5")).toBe(72.5);
+    expect(parseStrictDecimal("0")).toBe(0);
+    expect(parseStrictDecimal("")).toBeUndefined();
+    expect(parseStrictDecimal(" ")).toBeUndefined();
+    expect(parseStrictDecimal("0x40")).toBeUndefined();
+    expect(parseStrictDecimal("1e308")).toBeUndefined();
+    expect(parseStrictDecimal("-50")).toBe(-50);
+    expect(parseStrictDecimal("00")).toBeUndefined();
+  });
+});
+
+describe("Apple Health counters and DTD allowlist", () => {
+  it("uses Map counters immune to toString/__proto__ and caps at 256 keys", () => {
+    const c = new BoundedKeyCounter();
+    c.bump("toString");
+    c.bump("__proto__");
+    c.bump("toString");
+    const first = c.toObject();
+    expect(first["toString"]).toBe(2);
+    expect(first["__proto__"]).toBe(1);
+    expect(Object.getPrototypeOf(first)).toBe(null);
+    for (let i = 0; i < MAX_COUNTER_KEYS - 2; i++) c.bump(`k${i}`);
+    c.bump("overflow-a");
+    c.bump("overflow-b");
+    const obj = c.toObject();
+    expect(obj["__other__"]).toBe(2);
+    expect(Object.keys(obj).length).toBe(MAX_COUNTER_KEYS + 1);
+  });
+
+  it("accepts iOS HealthData ELEMENT/ATTLIST DTD and rejects ENTITY/SYSTEM/PUBLIC/%", () => {
+    expect(
+      isAllowedHealthDataDtd(`HealthData [
+<!ELEMENT HealthData (Record*)>
+<!ATTLIST HealthData locale CDATA #REQUIRED>
+]`),
+    ).toBe(true);
+    expect(
+      isAllowedHealthDataDtd(`HealthData [
+<!ENTITY xxe SYSTEM "file:///etc/passwd">
+]`),
+    ).toBe(false);
+    expect(isAllowedHealthDataDtd(`HealthData SYSTEM "http://evil">`)).toBe(false);
+  });
+});
+
+describe("Apple Health streaming parse", () => {
+  it("ignores unknown types and rejects bad values/dates", async () => {
+    const file = writeXml(`
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:00:00 +0100" value="72"/>
+  <Record type="HKQuantityTypeIdentifierFlightsClimbed" unit="count" startDate="2024-11-04 09:00:00 +0100" value="1"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="bogus" value="72"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:01:00 +0100" value="NaN"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="bpm" startDate="2024-11-04 09:02:00 +0100" value="72"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:03:00 +0100" value="-50"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:04:00 +0100" value="0x40"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:05:00 +0100" value=""/>
+`);
+    const report = await parseAppleHealthExport(file);
+    expect(report.read).toBe(8);
+    expect(report.rows).toHaveLength(1);
+    expect(report.rows[0]?.metric).toBe("heart_rate");
+    expect(report.ignored_by_type).toEqual({
+      HKQuantityTypeIdentifierFlightsClimbed: 1,
+      HKQuantityTypeIdentifierHeartRate: 1,
+    });
+    expect(report.rejected_by_reason).toEqual({
+      invalid_date: 1,
+      invalid_value: 3,
+      negative_value: 1,
+    });
+  });
+
+  it("accepts a real iOS internal HealthData DTD without entities", async () => {
+    const file = writeXml(
+      `<Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:00:00 +0100" value="72"/>`,
+      true,
+    );
+    const report = await parseAppleHealthExport(file);
+    expect(report.rows).toHaveLength(1);
+  });
+
+  it("refuses DTD and external entities (XXE / billion laughs)", async () => {
+    const external = path.join(dir, "secret.txt");
+    writeFileSync(external, "LEAKED");
+    const xxe = `<?xml version="1.0"?>
+<!DOCTYPE HealthData [
+  <!ENTITY xxe SYSTEM "file://${external}">
+]>
+<HealthData>
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:00:00 +0100" value="&xxe;"/>
+</HealthData>
+`;
+    const file = path.join(dir, "xxe.xml");
+    writeFileSync(file, xxe);
+    await expect(parseAppleHealthExport(file)).rejects.toThrow(AppleHealthImportError);
+    await expect(parseAppleHealthExport(file)).rejects.toThrow(/DTD and external entities/);
+    expect(readFileSync(external, "utf8")).toBe("LEAKED");
+  });
+
+  it("refuses entity-expansion bombs without loading the payload", async () => {
+    const bomb = `<?xml version="1.0"?>
+<!DOCTYPE bomb [
+  <!ENTITY a "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">
+  <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
+  <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">
+]>
+<HealthData><Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:00:00 +0100" value="&c;"/></HealthData>
+`;
+    const file = path.join(dir, "bomb.xml");
+    writeFileSync(file, bomb);
+    await expect(parseAppleHealthExport(file)).rejects.toThrow(/DTD and external entities/);
+  });
+
+  it("caps retained mapped records, not ignored Record tags", async () => {
+    const lines: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      lines.push(
+        `<Record type="HKQuantityTypeIdentifierFlightsClimbed" unit="count" startDate="2024-11-04 09:00:00 +0100" value="1"/>`,
+      );
+    }
+    lines.push(
+      `<Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:00:00 +0100" value="72"/>`,
+    );
+    const file = writeXml(lines.join("\n"));
+    const report = await parseAppleHealthExport(file);
+    expect(report.read).toBe(4);
+    expect(report.retained).toBe(1);
+    expect(report.ignored_by_type["HKQuantityTypeIdentifierFlightsClimbed"]).toBe(3);
+    expect(MAX_APPLE_HEALTH_RECORDS).toBe(1_000_000);
+  });
+
+  it("uses opaque parse failed for sax errors (no line/column leak)", async () => {
+    const file = path.join(dir, "bad.xml");
+    writeFileSync(file, `<?xml version="1.0"?><HealthData><Record type="`);
+    await expect(parseAppleHealthExport(file)).rejects.toThrow(/^parse failed$/);
+  });
+});
+
+describe("Apple Health zip paths", () => {
+  it("allows only export.xml or apple_health_export/export.xml", () => {
+    expect(isAllowedZipExportPath("export.xml")).toBe(true);
+    expect(isAllowedZipExportPath("apple_health_export/export.xml")).toBe(true);
+    expect(isAllowedZipExportPath("decoy/export.xml")).toBe(false);
+    expect(isAllowedZipExportPath("apple_health_export/nested/export.xml")).toBe(false);
+  });
+
+  it("imports apple_health_export/export.xml and refuses decoy-only or multi-match zips", async () => {
+    const body = `<?xml version="1.0"?>
+<HealthData>
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:00:00 +0100" value="72"/>
+</HealthData>
+`;
+    const ok = writeZip({ "apple_health_export/export.xml": body });
+    const report = await parseAppleHealthExport(ok);
+    expect(report.rows).toHaveLength(1);
+
+    const decoy = writeZip({ "decoy/export.xml": body });
+    await expect(parseAppleHealthExport(decoy)).rejects.toThrow(/zip has no export\.xml/);
+
+    const multi = writeZip({
+      "export.xml": body,
+      "apple_health_export/export.xml": body.replace("72", "80"),
+    });
+    await expect(parseAppleHealthExport(multi)).rejects.toThrow(/multiple export\.xml/);
+  });
+});
+
+describe("Apple Health vault import", () => {
+  it("imports atomically and is idempotent", async () => {
+    const file = writeXml(
+      [60, 70, 80, 90, 100]
+        .map(
+          (v, i) =>
+            `<Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:0${i}:00 +0100" value="${v}"/>`,
+        )
+        .join("\n"),
+      true,
+    );
+    const first = await vault.importAppleHealth({ source: "watch", file });
+    expect(first).toMatchObject({ read: 5, imported: 5, duplicates: 0, excluded_frozen: 0 });
+    const second = await vault.importAppleHealth({ source: "watch", file });
+    expect(second).toMatchObject({ read: 5, imported: 0, duplicates: 5, excluded_frozen: 0 });
+    const stats = vault.store.metricStats(
+      vault.store.handle("health"),
+      "heart_rate",
+      ["secret"],
+      "1970-01-01T00:00:00.000Z",
+    );
+    expect(stats.count).toBe(5);
+    expect(stats.avg).toBe(80);
+  });
+});
+
+function writeChunk(stream: NodeJS.WritableStream, data: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const ok = stream.write(data, (err) => {
+      if (err) reject(err);
+    });
+    if (ok) resolve();
+    else stream.once("drain", () => resolve());
+  });
+}
+
+async function writeSyntheticExport(file: string, n: number): Promise<void> {
+  const out = createWriteStream(file, { highWaterMark: 4 * 1024 * 1024 });
+  await writeChunk(out, `<?xml version="1.0"?>\n${IOS_DTD}\n<HealthData locale="en_US">\n`);
+  const epoch = Date.UTC(2000, 0, 1, 0, 0, 0);
+  let buf = "";
+  for (let i = 0; i < n; i++) {
+    const t = new Date(epoch + i * 1000);
+    const stamp = `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`;
+    const clock = `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}:${String(t.getUTCSeconds()).padStart(2, "0")}`;
+    buf += `<Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="${stamp} ${clock} +0000" value="${60 + (i % 40)}"/>\n`;
+    if (buf.length >= 1024 * 1024) {
+      await writeChunk(out, buf);
+      buf = "";
+    }
+  }
+  if (buf.length > 0) await writeChunk(out, buf);
+  await writeChunk(out, `</HealthData>\n`);
+  out.end();
+  await finished(out);
+}
+
+describe("Apple Health memory budget (1M retained rows)", () => {
+  it(
+    "streams 1M records under a fixed RSS budget (<512 MiB peak delta)",
+    async () => {
+      // Budget: peak RSS − baseline during a single streaming import.
+      // 512 MiB covers sax buffers + 64 MiB SQLCipher cache; pre-fix held three
+      // full arrays and re-prepared INSERT per row (multi-GB RSS).
+      // CLI bench on the same machine: ~63s / ~290 MiB peak absolute RSS.
+      const BUDGET_BYTES = 512 * 1024 * 1024;
+      const N = 1_000_000;
+      const file = path.join(dir, "million.xml");
+      await writeSyntheticExport(file, N);
+
+      if (typeof global.gc === "function") global.gc();
+      const baseline = process.memoryUsage().rss;
+      let peak = baseline;
+      const timer = setInterval(() => {
+        const rss = process.memoryUsage().rss;
+        if (rss > peak) peak = rss;
+      }, 250);
+
+      const t0 = Date.now();
+      try {
+        const report = await vault.importAppleHealth({ source: "bench", file });
+        expect(report.imported).toBe(N);
+        expect(report.read).toBe(N);
+      } finally {
+        clearInterval(timer);
+      }
+      const importMs = Date.now() - t0;
+      const importPeakDelta = peak - baseline;
+      expect(importPeakDelta).toBeLessThan(BUDGET_BYTES);
+      expect(importMs).toBeLessThan(5 * 60_000);
+      // eslint-disable-next-line no-console
+      console.log(
+        JSON.stringify({
+          n: N,
+          importMs,
+          importPeakDeltaMiB: Math.round(importPeakDelta / 1024 / 1024),
+          budgetMiB: 512,
+        }),
+      );
+    },
+    6 * 60_000,
+  );
+});

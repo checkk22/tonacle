@@ -14,6 +14,7 @@ import {
 import {
   AGGREGATE_FIELDS as HarnessAgg,
   AGGREGATE_GRANULARITIES as HarnessGran,
+  APPLE_HEALTH_AUDIT_TOKEN_ID as HarnessAppleId,
   IMPORT_AUDIT_TOKEN_ID as HarnessImportId,
   MAX_ALLOWED_METRICS as HarnessMaxMetrics,
   MAX_WEEK_BUCKETS as HarnessMaxWeeks,
@@ -24,6 +25,7 @@ import {
 } from "../../harness/lib/contract.js";
 
 import { IMPORT_AUDIT_TOKEN_ID as ProductImportId } from "../../src/vault/csv-import.js";
+import { APPLE_HEALTH_AUDIT_TOKEN_ID as ProductAppleId } from "../../src/vault/apple-health-parse.js";
 
 describe("product contracts ≡ harness frozen contract", () => {
   it("Domain / CLOSED_DOMAINS", () => {
@@ -34,11 +36,12 @@ describe("product contracts ≡ harness frozen contract", () => {
     expect([...ProductAgg]).toEqual([...HarnessAgg]);
   });
 
-  it("granularities, week cap, metric allowlist bound and import audit id", () => {
+  it("granularities, week cap, metric allowlist bound and import audit ids", () => {
     expect([...ProductGran]).toEqual([...HarnessGran]);
     expect(ProductMaxWeeks).toBe(HarnessMaxWeeks);
     expect(ProductMaxMetrics).toBe(HarnessMaxMetrics);
     expect(ProductImportId).toBe(HarnessImportId);
+    expect(ProductAppleId).toBe(HarnessAppleId);
   });
 
   it("OPAQUE_PERMISSION_DENIED wire shape", () => {

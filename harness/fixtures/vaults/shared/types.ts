@@ -30,6 +30,8 @@ export type VaultMutations = {
   denialPrefixedMessage?: boolean;
   /** Skip week freeze: recompute every read so late points change published weeks (targets D4). */
   skipWeekFreeze?: boolean;
+  /** Report Apple Health import success without persisting (targets E). */
+  skipPersistAppleHealth?: boolean;
 };
 
 export type StoredEvent = IngestEvent & { id: string };

@@ -7,7 +7,7 @@ import { keyProvider } from "./vault/keys.js";
 import { openVault, type Vault } from "./vault/vault.js";
 
 const USAGE =
-  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit|import-csv>";
+  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit|import-csv|import-apple-health>";
 
 const str = { type: "string" } as const;
 const bool = { type: "boolean" } as const;
@@ -83,7 +83,9 @@ function readPolicy(file: string): unknown {
   }
 }
 
-const admin: Record<string, (vault: Vault, flags: Flags) => unknown | Promise<unknown>> = {
+type AdminFn = (vault: Vault, flags: Flags, positionalFile?: string) => unknown | Promise<unknown>;
+
+const admin: Record<string, AdminFn> = {
   "mint-mcp-token": (v, f) => v.tokens.mintMcp(readPolicy(need(f, "policy-file"))),
   "mint-ingest-token": (v, f) =>
     v.tokens.mintIngest(need(f, "domain"), need(f, "source"), f["expires-at"]),
@@ -103,6 +105,14 @@ const admin: Record<string, (vault: Vault, flags: Flags) => unknown | Promise<un
       sensitivity: need(f, "sensitivity"),
       file: need(f, "file"),
     }),
+  "import-apple-health": (v, f, positionalFile) => {
+    const file = positionalFile ?? (typeof f.file === "string" ? f.file : "");
+    if (file === "") throw new Error("import-apple-health requires an export.xml or export.zip path");
+    return v.importAppleHealth({
+      source: typeof f.source === "string" && f.source !== "" ? f.source : "apple-health",
+      file,
+    });
+  },
 };
 
 async function main(argv: string[]): Promise<void> {
@@ -110,7 +120,12 @@ async function main(argv: string[]): Promise<void> {
   const [command, sub, ...extra] = positionals;
   const run = sub !== undefined && Object.hasOwn(admin, sub) ? admin[sub] : undefined;
   const serving = command === "serve" && sub === undefined;
-  if (!serving && !(command === "admin" && run && extra.length === 0)) throw new Error(USAGE);
+  const applePath = sub === "import-apple-health" && extra.length === 1 ? extra[0] : undefined;
+  const adminOk =
+    command === "admin" &&
+    run &&
+    (extra.length === 0 || (sub === "import-apple-health" && extra.length === 1));
+  if (!serving && !adminOk) throw new Error(USAGE);
 
   const dataDir = need(flags, "data-dir");
   const source = keySource(flags);
@@ -123,7 +138,7 @@ async function main(argv: string[]): Promise<void> {
   });
   if (!serving && run) {
     try {
-      process.stdout.write(`${JSON.stringify(await run(vault, flags))}\n`);
+      process.stdout.write(`${JSON.stringify(await run(vault, flags, applePath))}\n`);
     } finally {
       vault.close();
     }
