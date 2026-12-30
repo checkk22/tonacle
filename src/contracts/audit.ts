@@ -28,7 +28,12 @@ export const AuditEntryViewSchema = z.object({
   ts: z.string(),
 });
 
-export type AuditVerifyOk = { readonly ok: true; readonly entries: AuditEntryView[] };
+export type AuditVerifyOk = {
+  readonly ok: true;
+  readonly entries: AuditEntryView[];
+  /** Non-decreasing declared audit-reset count from control.db. */
+  readonly resets: number;
+};
 export type AuditVerifyFail = {
   readonly ok: false;
   readonly reason: "chain_broken";

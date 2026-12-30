@@ -133,6 +133,7 @@ export async function withTempServer(
     readyFile: string;
     masterKeyMode?: MasterKeyMode;
     mqttConfigFile?: string;
+    env?: NodeJS.ProcessEnv;
   },
   fn: (server: Awaited<ReturnType<typeof startServer>>) => Promise<void>,
 ): Promise<void> {

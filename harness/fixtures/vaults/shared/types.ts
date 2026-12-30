@@ -42,6 +42,11 @@ export type VaultMutations = {
    * (targets scenario F2).
    */
   mqttAcceptRetain?: boolean;
+  /**
+   * Serve stop releases the directory flock before HTTP/MQTT/vault teardown
+   * (targets scenario F5).
+   */
+  serveReleaseFlockFirst?: boolean;
 };
 
 export type StoredEvent = IngestEvent & { id: string };

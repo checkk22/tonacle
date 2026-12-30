@@ -1,15 +1,26 @@
 #!/usr/bin/env node
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import type { MasterKeySource } from "./contracts/keys.js";
 import { MqttConfigSchema, type MqttConfig } from "./contracts/mqtt.js";
 import { assertLoopback, startServer } from "./vault/http.js";
 import { keyProvider } from "./vault/keys.js";
 import { startMqttBridge, type MqttBridge } from "./vault/mqtt-bridge.js";
+import {
+  createServeLifecycle,
+  mqttStopDelayMs,
+} from "./vault/serve-lifecycle.js";
+import {
+  acquireServeLock,
+  tryAcquireExclusiveServeLock,
+  type HeldServeLock,
+} from "./vault/serve-lock.js";
+import { DATA_DIR_NOT_FOUND } from "./storage/schema-check.js";
 import { openVault, type Vault } from "./vault/vault.js";
 
 const USAGE =
-  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit|import-csv|import-apple-health>";
+  "usage: tonacle serve | tonacle admin <mint-mcp-token|mint-ingest-token|revoke-token|verify-audit|import-csv|import-apple-health|reset-audit>";
 
 const str = { type: "string" } as const;
 const bool = { type: "boolean" } as const;
@@ -41,6 +52,7 @@ function parse(argv: string[]) {
         file: str,
         "expires-at": str,
         "token-id": str,
+        "acknowledge-loss": bool,
         json: bool,
       },
     });
@@ -134,6 +146,12 @@ const admin: Record<string, AdminFn> = {
       file,
     });
   },
+  "reset-audit": (v, f) => {
+    if (!f["acknowledge-loss"]) {
+      throw new Error("reset-audit requires --acknowledge-loss");
+    }
+    return v.resetAudit();
+  },
 };
 
 async function main(argv: string[]): Promise<void> {
@@ -154,31 +172,101 @@ async function main(argv: string[]): Promise<void> {
   assertLoopback(host);
   const port = integer(flags["http-port"] ?? "0", "http-port", 65535);
 
-  const vault = openVault(dataDir, await keyProvider.resolveMasterKey(source), {
-    auditChainVerify: sub === "verify-audit",
-  });
+  if (sub === "verify-audit" && !existsSync(dataDir)) {
+    throw new Error(DATA_DIR_NOT_FOUND);
+  }
+
+  if (sub === "reset-audit") {
+    if (!flags["acknowledge-loss"]) {
+      throw new Error("reset-audit requires --acknowledge-loss");
+    }
+  }
+
+  const life = createServeLifecycle();
+  let serveLock: HeldServeLock | undefined;
+
+  if (serving) {
+    // Flock before any vault write (openVault creates DBs) and before MQTT.
+    serveLock = await acquireServeLock(dataDir);
+    life.push({
+      name: "flock",
+      release: () => {
+        serveLock?.release();
+        serveLock = undefined;
+      },
+    });
+  } else if (sub === "reset-audit") {
+    serveLock = await tryAcquireExclusiveServeLock(dataDir);
+    if (serveLock === undefined) {
+      throw new Error("refuse reset-audit while serve is running");
+    }
+  }
+
+  let vault: Vault;
+  try {
+    vault = openVault(dataDir, await keyProvider.resolveMasterKey(source), {
+      auditChainVerify: sub === "verify-audit",
+      allowAuditReset: sub === "reset-audit",
+    });
+  } catch (err) {
+    serveLock?.release();
+    throw err;
+  }
+
+  if (serving) {
+    life.push({
+      name: "vault",
+      release: () => {
+        try {
+          vault.close();
+        } catch {
+          // ignore
+        }
+      },
+    });
+  }
+
   if (!serving && run) {
     try {
       process.stdout.write(`${JSON.stringify(await run(vault, flags, applePath))}\n`);
     } finally {
       vault.close();
+      serveLock?.release();
     }
     return;
   }
 
   let mqttBridge: MqttBridge | undefined;
-  const mqttConfigPath = flags["mqtt-config"];
-  if (mqttConfigPath !== undefined) {
-    const mqttConfig = readMqttConfig(mqttConfigPath);
-    mqttBridge = startMqttBridge(mqttConfig, {
-      ingestPoint: (sub, occurred_at, value) => vault.ingestMqttPoint(sub, occurred_at, value),
-      audit: (decision, token_id) => {
-        vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
-      },
-    });
+  try {
+    const mqttConfigPath = flags["mqtt-config"];
+    if (mqttConfigPath !== undefined) {
+      const mqttConfig = readMqttConfig(mqttConfigPath);
+      mqttBridge = startMqttBridge(mqttConfig, {
+        ingestPoint: (topic, occurred_at, value) => vault.ingestMqttPoint(topic, occurred_at, value),
+        audit: (decision, token_id) => {
+          vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
+        },
+      });
+      life.push({
+        name: "mqtt",
+        release: async () => {
+          const wait = mqttStopDelayMs();
+          if (wait > 0) await delay(wait);
+          if (mqttBridge) await mqttBridge.stop();
+        },
+      });
+    }
+  } catch (err) {
+    await life.stop();
+    throw err;
   }
 
   const server = await startServer(vault, host, port);
+  life.push({
+    name: "http",
+    release: () => server.close(),
+  });
+
   const ready = `${JSON.stringify({ port: server.port, baseUrl: server.baseUrl })}\n`;
   const readyFile = flags["ready-file"];
   if (readyFile) {
@@ -187,12 +275,24 @@ async function main(argv: string[]): Promise<void> {
   } else {
     process.stdout.write(ready);
   }
+
+  let stopping = false;
   const stop = () => {
-    void (async () => {
-      if (mqttBridge) await mqttBridge.stop();
-      await server.close();
-      vault.close();
-    })();
+    if (stopping) return;
+    stopping = true;
+    // LIFO: HTTP → MQTT → vault → flock. On hang, process.exit drops the
+    // flock via stdin-pipe death — never release flock before the others.
+    life.stop().then(
+      () => {
+        process.exit(0);
+      },
+      () => {
+        process.exit(0);
+      },
+    );
+    setTimeout(() => {
+      process.exit(0);
+    }, 5_000);
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);

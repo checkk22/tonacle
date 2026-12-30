@@ -8,6 +8,7 @@ import { HKDF, SQLCIPHER } from "../contracts/keys.js";
 import type { Tombstone } from "../contracts/records.js";
 import {
   domainFloorMigrationSql,
+  domainMigrationSql,
   trustedMigrationSqlSet,
 } from "./migrations/load.js";
 
@@ -119,7 +120,24 @@ export type SealedSqlCipherDb = {
   ): void;
   readAuditSnapshot(): { rows: AuditEntryRow[]; tip: string | undefined };
   initAuditTip(genesis: string): void;
+  /** Count and tip of the audit log. */
+  auditLogState(): { count: number; tip: string | undefined };
   installSensitivityFloor(floors: Readonly<Record<string, string>>): void;
+  /**
+   * Domain schema, sensitivity floor, and `verify` in one IMMEDIATE transaction.
+   * A crash before commit leaves the file empty.
+   */
+  initializeDomain(
+    floors: Readonly<Record<string, string>>,
+    verify: () => void,
+  ): void;
+  readAuditAnchor():
+    | { entry_count: number; tip_hmac: string; reset_count: number }
+    | undefined;
+  seedAuditAnchor(genesis: string): void;
+  writeAuditAnchor(entryCount: number, tipHmac: string): void;
+  /** Declared reset: may lower entry_count while advancing reset_count. */
+  resetAuditAnchor(entryCount: number, tipHmac: string): void;
   insertMetricRecord(
     row: RecordRow,
     point: { metric: string; value: number; ts: string },
@@ -283,6 +301,23 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     if (weekFrozenStmt().get(point.metric, week)) counts.excluded_frozen += 1;
   };
 
+  const seedFloors = (floors: Readonly<Record<string, string>>): void => {
+    const insert = raw.prepare(
+      `INSERT INTO sensitivity_floor (kind, floor) SELECT ?, ?
+       WHERE NOT EXISTS (SELECT 1 FROM sensitivity_floor WHERE kind = ?)`,
+    );
+    const read = raw.prepare(
+      `SELECT floor FROM sensitivity_floor WHERE kind = ?`,
+    );
+    for (const [kind, floor] of Object.entries(floors)) {
+      insert.run(kind, floor, kind);
+      const stored = read.get(kind) as { floor: string } | undefined;
+      if (stored?.floor !== floor) {
+        throw new Error("stored sensitivity floor mismatch");
+      }
+    }
+  };
+
   const sealed: SealedSqlCipherDb = {
     [sealedBrand]: true,
     applyTrustedMigration(sql: string): void {
@@ -403,26 +438,64 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         )
         .run(genesis);
     },
+    auditLogState() {
+      const count = (
+        raw.prepare(`SELECT COUNT(*) AS n FROM audit_entries`).get() as { n: number }
+      ).n;
+      return { count, tip: readTip() };
+    },
     installSensitivityFloor(floors): void {
       raw
         .transaction(() => {
           sealed.applyTrustedMigration(domainFloorMigrationSql());
-          const insert = raw.prepare(
-            `INSERT INTO sensitivity_floor (kind, floor) SELECT ?, ?
-             WHERE NOT EXISTS (SELECT 1 FROM sensitivity_floor WHERE kind = ?)`,
-          );
-          const read = raw.prepare(
-            `SELECT floor FROM sensitivity_floor WHERE kind = ?`,
-          );
-          for (const [kind, floor] of Object.entries(floors)) {
-            insert.run(kind, floor, kind);
-            const stored = read.get(kind) as { floor: string } | undefined;
-            if (stored?.floor !== floor) {
-              throw new Error("stored sensitivity floor mismatch");
-            }
-          }
+          seedFloors(floors);
         })
         .immediate();
+    },
+    initializeDomain(floors, verify): void {
+      raw
+        .transaction(() => {
+          sealed.applyTrustedMigration(domainMigrationSql());
+          sealed.applyTrustedMigration(domainFloorMigrationSql());
+          seedFloors(floors);
+          verify();
+        })
+        .immediate();
+    },
+    readAuditAnchor() {
+      return raw
+        .prepare(
+          `SELECT entry_count, tip_hmac, reset_count FROM audit_anchor WHERE id = 1`,
+        )
+        .get() as
+        | { entry_count: number; tip_hmac: string; reset_count: number }
+        | undefined;
+    },
+    seedAuditAnchor(genesis): void {
+      raw
+        .prepare(
+          `INSERT OR IGNORE INTO audit_anchor (id, entry_count, tip_hmac, reset_count)
+           VALUES (1, 0, ?, 0)`,
+        )
+        .run(genesis);
+    },
+    writeAuditAnchor(entryCount, tipHmac): void {
+      const changed = raw
+        .prepare(
+          `UPDATE audit_anchor SET entry_count = ?, tip_hmac = ? WHERE id = 1`,
+        )
+        .run(entryCount, tipHmac).changes;
+      if (changed !== 1) throw new Error("audit anchor missing");
+    },
+    resetAuditAnchor(entryCount, tipHmac): void {
+      const changed = raw
+        .prepare(
+          `UPDATE audit_anchor
+           SET entry_count = ?, tip_hmac = ?, reset_count = reset_count + 1
+           WHERE id = 1`,
+        )
+        .run(entryCount, tipHmac).changes;
+      if (changed !== 1) throw new Error("audit anchor missing");
     },
     insertMetricRecord(row, point): void {
       raw.transaction(() => {
@@ -642,14 +715,6 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       return raw
         .prepare(
           `SELECT type, name, tbl_name, sql FROM sqlite_schema
-           WHERE name NOT IN (
-             'sqlite_sequence',
-             'sqlite_stat1',
-             'sqlite_stat2',
-             'sqlite_stat3',
-             'sqlite_stat4'
-           )
-             AND name NOT GLOB 'sqlite_autoindex_*'
            ORDER BY type, name`,
         )
         .all() as {

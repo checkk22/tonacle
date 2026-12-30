@@ -2,10 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AUDIT_GENESIS } from "../../src/contracts/audit.js";
+import { CONTROL_DB_FILE } from "../../src/contracts/keys.js";
 import type { MqttSubscription } from "../../src/contracts/mqtt.js";
-import { MqttConflictError } from "../../src/contracts/mqtt.js";
+import { MqttConflictError, mqttRejectAuditId } from "../../src/contracts/mqtt.js";
+import { deriveControlKey, openSqlCipher } from "../../src/storage/sqlcipher.js";
 import { openVault, type Vault } from "../../src/vault/vault.js";
 
+const MASTER = Buffer.from("unit-test-master");
 const NOT_BEFORE = "1969-12-29T00:00:00.000Z";
 const sub: MqttSubscription = {
   id: "hr",
@@ -17,11 +21,13 @@ const sub: MqttSubscription = {
 };
 
 let dir: string;
+let vaultDir: string;
 let vault: Vault;
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "tonacle-mqtt-ingest-"));
-  vault = openVault(path.join(dir, "vault"), Buffer.from("unit-test-master"));
+  vaultDir = path.join(dir, "vault");
+  vault = openVault(vaultDir, MASTER);
 });
 afterEach(() => {
   vault.close();
@@ -35,6 +41,19 @@ const stored = () =>
     ["secret"],
     NOT_BEFORE,
   ).count;
+
+function readAnchor(): { entry_count: number; tip_hmac: string; reset_count: number } {
+  const db = openSqlCipher(path.join(vaultDir, CONTROL_DB_FILE), deriveControlKey(MASTER), {
+    readonly: true,
+  });
+  try {
+    const anchor = db.readAuditAnchor();
+    if (anchor === undefined) throw new Error("audit anchor missing");
+    return anchor;
+  } finally {
+    db.close();
+  }
+}
 
 describe("MQTT ingestMqttPoint", () => {
   it("dedupes identical (source, metric, occurred_at) and rejects conflicts", async () => {
@@ -53,5 +72,33 @@ describe("MQTT ingestMqttPoint", () => {
       vault.ingestMqttPoint(sub, "2026-01-01T00:00:00.000Z", 1),
     ).rejects.toThrow(/audit down/);
     expect(stored()).toBe(0);
+  });
+
+  it("MQTT reject audit advances the control.db anchor like other audited ops", async () => {
+    expect(readAnchor()).toEqual({
+      entry_count: 0,
+      tip_hmac: AUDIT_GENESIS,
+      reset_count: 0,
+    });
+
+    // Same path as `serve --mqtt-config`: bridge reject → vault.audit.appendNow.
+    vault.audit.appendNow({
+      decision: "deny",
+      token_id: mqttRejectAuditId("invalid_json", sub.id),
+      ts: "2026-01-01T00:00:00.000Z",
+    });
+
+    const afterReject = readAnchor();
+    expect(afterReject.entry_count).toBe(1);
+    expect(afterReject.tip_hmac).not.toBe(AUDIT_GENESIS);
+    expect(afterReject.reset_count).toBe(0);
+
+    // Allow ingest also advances the same anchor (MQTT allow-audit in import txn).
+    await expect(
+      vault.ingestMqttPoint(sub, "2026-01-01T00:00:01.000Z", 72),
+    ).resolves.toBe("imported");
+    const afterAllow = readAnchor();
+    expect(afterAllow.entry_count).toBe(2);
+    expect(afterAllow.tip_hmac).not.toBe(afterReject.tip_hmac);
   });
 });

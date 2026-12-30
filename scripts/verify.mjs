@@ -147,6 +147,13 @@ const MUTANTS = [
     target: "F2",
     reason: "Opaque denial expected",
   },
+  {
+    id: "serve-flock-first",
+    bin: "dist/harness/fixtures/vaults/mutants/serve-flock-first/cli.js",
+    target: "F5",
+    reason:
+      "reset-audit must be refused while serve still holds the flock",
+  },
 ];
 function collectFailedAssertions(vitestJson) {
   const failed = [];

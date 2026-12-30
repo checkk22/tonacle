@@ -1,4 +1,4 @@
-/** Two product serve processes on one data dir: same frozen week, no parasitic denial. */
+/** Concurrent MCP clients on one serve: same frozen week, no parasitic denial. */
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -13,31 +13,24 @@ import { createWorkspace, type HarnessWorkspace } from "../../harness/lib/worksp
 
 const ARGS = { metric: "heart_rate" };
 
-describe("freezeWeek two serve processes", () => {
+describe("freezeWeek concurrent clients", () => {
   let ws: HarnessWorkspace;
-  let a: RunningServer;
-  let b: RunningServer;
+  let server: RunningServer;
   const clients: McpSession[] = [];
 
   beforeEach(async () => {
     process.env["TONACLE_BIN"] = "dist/src/cli.js";
     ws = createWorkspace();
-    a = await startServer({
+    server = await startServer({
       dataDir: ws.dataDir,
       masterKeyFile: ws.masterKeyFile,
-      readyFile: path.join(ws.root, "ready-a.json"),
-    });
-    b = await startServer({
-      dataDir: ws.dataDir,
-      masterKeyFile: ws.masterKeyFile,
-      readyFile: path.join(ws.root, "ready-b.json"),
+      readyFile: path.join(ws.root, "ready.json"),
     });
   });
 
   afterEach(async () => {
     for (const c of clients.splice(0)) await c.close();
-    await a.stop();
-    await b.stop();
+    await server.stop();
     ws.cleanup();
   });
 
@@ -70,8 +63,8 @@ describe("freezeWeek two serve processes", () => {
     expect(minted.code).toBe(0);
     const token = (JSON.parse(minted.stdout) as { token: string }).token;
 
-    const mcpA = await connectMcp(a.baseUrl, token);
-    const mcpB = await connectMcp(b.baseUrl, token);
+    const mcpA = await connectMcp(server.baseUrl, token);
+    const mcpB = await connectMcp(server.baseUrl, token);
     clients.push(mcpA, mcpB);
 
     const read = async (mcp: McpSession) => {
