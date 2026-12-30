@@ -8,19 +8,119 @@ on:
 permissions:
   contents: read
 
+# Wall-clock target: <10 min. Required check = job `verify` (aggregate).
+# Local `npm run verify` remains the full serial gate.
+
 jobs:
-  verify:
+  unit-harness:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
         with:
           node-version: "22"
           cache: npm
       - name: Install
         run: npm ci
-      - name: Verify
-        run: npm run verify
-        # Do not override TONACLE_BIN here: scripts/verify.mjs defaults to the
-        # product binary, then points at fixture vaults for conformant/mutants.
+      - name: Validate mutation matrix
+        run: node -e "import { validateMutationMatrix } from './scripts/mutation-matrix.mjs'; const r = validateMutationMatrix(); if (!r.ok) { for (const e of r.errors) console.error(e); process.exit(1); } console.log('mutation matrix OK');"
+      - name: Build
+        run: npm run build
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
+        run: npm run test:unit
+      - name: Harness (product)
+        run: npm run harness
+        env:
+          # Do not override TONACLE_BIN: defaults to product dist/src/cli.js
+          TONACLE_BIN: dist/src/cli.js
+      - name: Harness (conformant fixture)
+        run: npm run harness
+        env:
+          TONACLE_BIN: dist/harness/fixtures/vaults/conformant/cli.js
+
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in sync with scripts/mutation-matrix.mjs MUTANT_SHARD_COUNT.
+        shard: [0, 1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Run mutant shard
+        run: |
+          mkdir -p mutant-results
+          node scripts/run-mutants.mjs \
+            --shard "${{ matrix.shard }}" \
+            --shard-count 7 \
+            --out-dir mutant-results
+      - name: Upload shard results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: mutant-results/mutants-shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # Required check: fails if any shard is skipped/cancelled/failure/absent,
+  # or if executed+detected mutants ≠ full MUTANTS table.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [unit-harness, mutants]
+    if: always()
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Require upstream jobs
+        env:
+          UNIT_RESULT: ${{ needs.unit-harness.result }}
+          MUTANTS_RESULT: ${{ needs.mutants.result }}
+        run: |
+          echo "unit-harness=$UNIT_RESULT mutants=$MUTANTS_RESULT"
+          if [ "$UNIT_RESULT" != "success" ]; then
+            echo "unit-harness did not succeed (got $UNIT_RESULT)"
+            exit 1
+          fi
+          if [ "$MUTANTS_RESULT" != "success" ]; then
+            echo "mutants matrix did not succeed (got $MUTANTS_RESULT) — a shard was skipped, cancelled, or failed"
+            exit 1
+          fi
+      - name: Download shard artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: mutants-shard-*
+          path: shard-artifacts
+          merge-multiple: true
+      - name: Aggregate mutant coverage
+        run: |
+          echo "Downloaded artifacts:"
+          find shard-artifacts -type f -print | sort
+          node scripts/aggregate-mutant-shards.mjs \
+            --dir shard-artifacts \
+            --expected-shards 0,1,2,3,4,5,6

@@ -26,6 +26,9 @@
     "harness/**/*.ts",
     "src/**/*.ts",
     "test/**/*.ts",
+    "scripts/**/*.ts",
+    "scripts/**/*.d.mts",
+    "scripts/**/*.d.ts",
     "vitest.config.ts",
     "vitest.unit.config.ts",
     "eslint.config.js"
