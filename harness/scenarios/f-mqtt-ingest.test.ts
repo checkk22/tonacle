@@ -40,7 +40,6 @@ import {
   publishMqttRaw,
   publishMqttRawBurst,
   publishMqttWitnessSeries,
-  runTonacle,
   scenarioTest,
   seedHomeStatePoints,
   waitForServeExit,
