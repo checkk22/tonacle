@@ -16,10 +16,13 @@ import {
   assertExactAggregate,
   assertLessThan,
   assertNoRawTokensOnDisk,
+  assertAuditResetArchiveFields,
+  assertDataDirMode,
   assertNoVaultDatabases,
   assertNotEqual,
   assertExcludes,
   assertServeRefusesToStart,
+  listBrokenAuditArchives,
   b4SmallBucketPolicy,
   b6PublicCappedPolicy,
   callToolCaptured,
@@ -48,6 +51,7 @@ import {
   revokeToken,
   runTonacle,
   scenarioTest,
+  waitForServeExit,
   seedUnrelatedDataFile,
   sensitivityDowngradeEvents,
   withMcpSession,
@@ -564,7 +568,9 @@ describe("Scenario B — merge-blocking invariants", () => {
     "B10 admin refuses an empty or unrelated data-dir; only serve creates a vault",
     async () => {
       await withWorkspace(async (ws) => {
-        ensureEmptyDataDir(ws);
+        ensureEmptyDataDir(ws, 0o755);
+        assertDataDirMode(ws.dataDir, 0o755);
+        const quoted = "'" + ws.dataDir + "'";
         const resetEmpty = await runTonacle([
           "admin",
           "reset-audit",
@@ -576,15 +582,16 @@ describe("Scenario B — merge-blocking invariants", () => {
         ]);
         assertNotEqual(resetEmpty.code, 0, "reset-audit on empty data-dir");
         assertEqual(
-          resetEmpty.stderr.includes("no vault in " + ws.dataDir),
+          resetEmpty.stderr.includes("no vault in " + quoted),
           true,
-          "empty data-dir message names the path",
+          "empty data-dir message names the quoted path",
         );
         assertEqual(
-          resetEmpty.stderr.includes("tonacle serve --data-dir " + ws.dataDir),
+          resetEmpty.stderr.includes("tonacle serve --data-dir " + quoted),
           true,
           "empty data-dir message names serve",
         );
+        assertDataDirMode(ws.dataDir, 0o755);
         assertNoVaultDatabases(ws.dataDir);
 
         seedUnrelatedDataFile(ws, "notes.txt");
@@ -599,7 +606,7 @@ describe("Scenario B — merge-blocking invariants", () => {
         ]);
         assertNotEqual(resetJunk.code, 0, "reset-audit on unrelated file");
         assertEqual(
-          resetJunk.stderr.includes("tonacle serve --data-dir " + ws.dataDir),
+          resetJunk.stderr.includes("tonacle serve --data-dir " + quoted),
           true,
           "unrelated file message names serve",
         );
@@ -623,7 +630,7 @@ describe("Scenario B — merge-blocking invariants", () => {
         ]);
         assertNotEqual(importCsv.code, 0, "import-csv on non-vault data-dir");
         assertEqual(
-          importCsv.stderr.includes("no vault in " + ws.dataDir),
+          importCsv.stderr.includes("no vault in " + quoted),
           true,
           "import-csv message names the path",
         );
@@ -689,20 +696,17 @@ describe("Scenario B — merge-blocking invariants", () => {
         assertEqual(afterReset.entries.length >= 1, true, "audit_reset row present");
         assertDefined(afterReset.entries[0], "audit_reset entry");
         const resetPayload = parseAuditResetPayload(afterReset.entries[0].token_id);
+        // Archive presence first so the delete-broken mutant fails on the
+        // expected reason before the sha256 field checks.
         assertEqual(
-          typeof resetPayload["archived_audit_sha256"],
-          "string",
-          "archived_audit_sha256 recorded",
+          listBrokenAuditArchives(session.ws.dataDir).length,
+          1,
+          "broken audit archive missing",
         );
-        assertEqual(resetPayload["reason"], "chain_broken", "reset reason");
-        assertEqual(
-          typeof resetPayload["first_broken_index"],
-          "number",
-          "first_broken_index recorded",
-        );
+        const archiveSha = assertAuditResetArchiveFields(resetPayload);
         const archive = assertBrokenAuditArchive({
           dataDir: session.ws.dataDir,
-          expectedSha256: String(resetPayload["archived_audit_sha256"]),
+          expectedSha256: archiveSha,
         });
         await expectArchivedAuditChainInvalid({
           dataDir: session.ws.dataDir,
@@ -722,6 +726,37 @@ describe("Scenario B — merge-blocking invariants", () => {
           assertCallOk(call);
           assertExactAggregate(call.result, WITNESS_EXPECTED_AGGREGATE);
         });
+      });
+    },
+  );
+
+  scenarioTest(
+    "B12 serve returns 500 and exits when audit tip desyncs under a live process",
+    async () => {
+      await withVaultSession(async (session) => {
+        await positiveWitnessHealthRead(session);
+        const ingestTok = await mintDomainIngestToken(session, "health", "watch");
+        mutateAuditViaFile(
+          {
+            dataDir: session.ws.dataDir,
+            masterKeyFile: session.ws.masterKeyFile,
+          },
+          "truncate-tail",
+        );
+        const res = await ingestEvent(session.server.baseUrl, ingestTok.token, {
+          domain: "health",
+          source: "watch",
+          sensitivity: "secret",
+          occurred_at: "2024-01-08T12:00:00.000Z",
+          metrics: { heart_rate: 72 },
+        });
+        assertEqual(res.status, 500, "ingest after live audit tip tamper");
+        await waitForServeExit(session.server);
+        assertEqual(
+          session.server.stderr.includes("audit tip or count desynchronized"),
+          true,
+          "stderr names tip desync",
+        );
       });
     },
   );

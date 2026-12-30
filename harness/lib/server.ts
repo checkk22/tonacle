@@ -148,6 +148,24 @@ export class ServeStartRefusedError extends Error {
   }
 }
 
+/** Wait until a serve child has exited (e.g. after audit tip desync shutdown). */
+export async function waitForServeExit(
+  server: RunningServer,
+  timeoutMs = 10_000,
+): Promise<number | null> {
+  const child = server.process;
+  if (child.exitCode !== null) return child.exitCode;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`serve did not exit within ${timeoutMs}ms`));
+    }, timeoutMs);
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
+}
+
 async function waitForReadyFile(
   readyFile: string,
   child: ChildProcess,

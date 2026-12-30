@@ -21,6 +21,10 @@ export const SCENARIO_IDS = Object.freeze([
   "B5",
   "B6",
   "B7",
+  "B9",
+  "B10",
+  "B11",
+  "B12",
   "C1",
   "D1",
   "D2",
@@ -346,6 +350,36 @@ export const MUTANTS = Object.freeze([
     bin: "dist/harness/fixtures/vaults/mutants/trust-env-container/cli.js",
     scenarios: ["I1"],
     reason: "serve started but should have been refused",
+  },
+  {
+    id: "skip-audit-open-authentic",
+    bin: "dist/harness/fixtures/vaults/mutants/skip-audit-open-authentic/cli.js",
+    scenarios: ["B9"],
+    reason: "serve started but should have been refused",
+  },
+  {
+    id: "admin-creates-empty-vault",
+    bin: "dist/harness/fixtures/vaults/mutants/admin-creates-empty-vault/cli.js",
+    scenarios: ["B10"],
+    reason: "reset-audit on empty data-dir",
+  },
+  {
+    id: "reset-audit-deletes-broken",
+    bin: "dist/harness/fixtures/vaults/mutants/reset-audit-deletes-broken/cli.js",
+    scenarios: ["B11"],
+    reason: "broken audit archive missing",
+  },
+  {
+    id: "reset-audit-skips-archive-hash",
+    bin: "dist/harness/fixtures/vaults/mutants/reset-audit-skips-archive-hash/cli.js",
+    scenarios: ["B11"],
+    reason: "archived_audit_sha256 recorded",
+  },
+  {
+    id: "skip-audit-runtime-tip-check",
+    bin: "dist/harness/fixtures/vaults/mutants/skip-audit-runtime-tip-check/cli.js",
+    scenarios: ["B12"],
+    reason: "ingest after live audit tip tamper",
   },
 ]);
 

@@ -10,6 +10,14 @@ import {
 import type { AuditWriterPort } from "../contracts/ports.js";
 import type { SealedSqlCipherDb } from "../storage/sqlcipher.js";
 
+/** Tip/count on disk no longer match what this process last wrote or opened. */
+export class AuditStateDesyncError extends Error {
+  constructor() {
+    super("audit tip or count desynchronized");
+    this.name = "AuditStateDesyncError";
+  }
+}
+
 export type AuditLog = AuditWriterPort & {
   /** Synchronous append, usable inside another database's transaction. */
   appendNow(entry: AuditEntryView): AuditEntryView;
@@ -184,6 +192,33 @@ export function openAuditLog(
   /** Once an anchor write fails after a durable audit row, refuse more audited ops. */
   let fenceWrites = false;
 
+  // In-process expectation: rollback/rewrite is a desync. Authentic forward
+  // progress from another process (e.g. admin import while serve runs) is
+  // caught up; a truncated or sideways tip/count is not.
+  const opened = db.auditLogState();
+  let expectedCount = opened.count;
+  let expectedTip = opened.tip ?? AUDIT_GENESIS;
+
+  const syncExpectationOrDesync = (head: AuditEntry | undefined, tip: string | undefined) => {
+    const diskCount = head?.id ?? 0;
+    const diskTip = tip ?? AUDIT_GENESIS;
+    if (diskCount === expectedCount && diskTip === expectedTip) return;
+    if (diskCount < expectedCount) throw new AuditStateDesyncError();
+    // Forward only when the chain is authentic and our expected tip is still
+    // the HMAC at the expected index (prefix intact).
+    if (!diagnoseAuditChain(db, macKey).authentic) throw new AuditStateDesyncError();
+    if (expectedCount === 0) {
+      if (expectedTip !== AUDIT_GENESIS) throw new AuditStateDesyncError();
+    } else {
+      const { rows } = db.readAuditSnapshot();
+      if (rows[expectedCount - 1]?.hmac !== expectedTip) {
+        throw new AuditStateDesyncError();
+      }
+    }
+    expectedCount = diskCount;
+    expectedTip = diskTip;
+  };
+
   const appendNow = ({ decision, token_id, ts }: AuditEntryView): AuditEntryView => {
       if (fenceWrites) {
         throw new Error("audit writes blocked after anchor failure; restart required");
@@ -194,6 +229,7 @@ export function openAuditLog(
       // a verified chain ahead of the witness, which open repairs within a bound.
       // The opposite order would make that crash look like a truncated log.
       db.appendAuditEntry((head, tip) => {
+        syncExpectationOrDesync(head, tip);
         const prev_hmac = head?.hmac ?? AUDIT_GENESIS;
         // Refuse to extend a tampered chain: appending would overwrite the tip.
         if (tip !== prev_hmac || (head && !authentic(head))) {
@@ -213,6 +249,8 @@ export function openAuditLog(
         fenceWrites = true;
         throw err;
       }
+      expectedCount = state.count;
+      expectedTip = state.tip;
       return { decision, token_id, ts };
   };
 

@@ -9,14 +9,19 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { verifyAudit } from "./cli.js";
-import type { AuditEntryView, AuditVerifyFail, AuditVerifyOk } from "./contract.js";
-import { deriveAuditKey } from "./crypto-probe.js";
+import {
+  auditChainPayload,
+  type AuditEntryView,
+  type AuditVerifyFail,
+  type AuditVerifyOk,
+} from "./contract.js";
+import { deriveAuditChainHmacKey, deriveAuditKey } from "./crypto-probe.js";
 import { dbPath } from "./disk.js";
-import { runWithCleanupSync } from "./lifecycle.js";
+import { runWithCleanup, runWithCleanupSync } from "./lifecycle.js";
 import { tryParseJson } from "./outcome.js";
 import { openSqlCipher, type SqlDb } from "./sqlcipher.js";
 
@@ -115,7 +120,12 @@ export function dropAuditTriggers(db: SqlDb): string[] {
  */
 export function mutateAuditViaFile(
   opts: { dataDir: string; masterKeyFile: string },
-  op: "flip-decision" | "delete-middle" | "truncate-tail" | "rewrite-sha256-no-hmac",
+  op:
+    | "flip-decision"
+    | "delete-middle"
+    | "truncate-tail"
+    | "rewrite-sha256-no-hmac"
+    | "advance-tip",
 ): void {
   const master = readFileSync(opts.masterKeyFile, "utf8").trim();
   const key = deriveAuditKey(master);
@@ -166,6 +176,31 @@ export function mutateAuditViaFile(
       db.prepare("DELETE FROM audit_entries WHERE id = ?").run(last.id);
       // Leave tip pointing at removed hmac.
       db.prepare("INSERT OR REPLACE INTO audit_meta(k, v) VALUES ('tip', ?)").run(last.hmac);
+      return;
+    }
+    if (op === "advance-tip") {
+      // Append one authentic entry so tip/count move past the live process expectation.
+      const last = rows[rows.length - 1];
+      if (!last) throw new Error("no row to advance");
+      const macKey = deriveAuditChainHmacKey(master);
+      const entry = {
+        id: last.id + 1,
+        decision: "allow" as const,
+        token_id: "external-tamper",
+        ts: new Date().toISOString(),
+        prev_hmac: last.hmac,
+      };
+      const hmac = createHmac("sha256", macKey)
+        .update(auditChainPayload(entry))
+        .digest("hex");
+      db.prepare(
+        `INSERT INTO audit_entries(id, decision, token_id, ts, prev_hmac, hmac)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(entry.id, entry.decision, entry.token_id, entry.ts, entry.prev_hmac, hmac);
+      db.prepare("INSERT OR REPLACE INTO audit_meta(k, v) VALUES ('tip', ?)").run(hmac);
+      for (const sql of triggerSql) {
+        db.exec(sql);
+      }
       return;
     }
     if (op === "rewrite-sha256-no-hmac") {
@@ -289,7 +324,8 @@ export async function expectArchivedAuditChainInvalid(opts: {
 }): Promise<AuditVerifyFail> {
   const root = mkdtempSync(path.join(tmpdir(), "tonacle-archive-verify-"));
   const tempData = path.join(root, "data");
-  try {
+  let result: AuditVerifyFail | undefined;
+  await runWithCleanup(async () => {
     cpSync(opts.dataDir, tempData, { recursive: true });
     for (const name of readdirSync(tempData)) {
       if (name === "audit.db" || name.startsWith("audit.db")) {
@@ -300,13 +336,15 @@ export async function expectArchivedAuditChainInvalid(opts: {
       mode: 0o600,
     });
     chmodSync(path.join(tempData, "audit.db"), 0o600);
-    return await expectAuditChainInvalid({
+    result = await expectAuditChainInvalid({
       dataDir: tempData,
       masterKeyFile: opts.masterKeyFile,
     });
-  } finally {
+  }, () => {
     rmSync(root, { recursive: true, force: true });
-  }
+  });
+  if (result === undefined) throw new Error("archived audit verify produced no result");
+  return result;
 }
 
 export function parseAuditResetPayload(tokenId: string): Record<string, unknown> {
@@ -318,4 +356,19 @@ export function parseAuditResetPayload(tokenId: string): Record<string, unknown>
     throw new Error("audit_reset payload is not an object");
   }
   return parsed as Record<string, unknown>;
+}
+
+/** Scenario-safe checks for the B11 audit_reset archive fields. */
+export function assertAuditResetArchiveFields(payload: Record<string, unknown>): string {
+  const sha = payload["archived_audit_sha256"];
+  if (typeof sha !== "string") {
+    throw new Error("archived_audit_sha256 recorded");
+  }
+  if (payload["reason"] !== "chain_broken") {
+    throw new Error("reset reason");
+  }
+  if (typeof payload["first_broken_index"] !== "number") {
+    throw new Error("first_broken_index recorded");
+  }
+  return sha;
 }

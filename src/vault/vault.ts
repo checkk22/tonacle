@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
@@ -59,13 +60,19 @@ import {
   assertAuditSchema,
   assertAuditSchemaForChainVerify,
   assertControlSchema,
+  assertDataDirPathSafe,
   assertDomainSchema,
   AUDIT_ANCHOR_MISMATCH,
   auditChainNotAuthenticMessage,
   DATA_DIR_NOT_A_DIRECTORY,
+  DATA_DIR_NOT_EMPTY_FOR_CREATE,
   DATA_DIR_NOT_FOUND,
+  incompleteVaultMessage,
+  missingVaultFiles,
   precheckExistingSchema,
+  REQUIRED_VAULT_FILES,
   schemaIsEmpty,
+  vaultFilePresent,
   vaultNotInitializedMessage,
 } from "../storage/schema-check.js";
 import { AUDIT_GENESIS, auditChainPayload } from "../contracts/audit.js";
@@ -380,54 +387,67 @@ function assertCanonicalStoredSources(
   }
 }
 
-function vaultHasDomainOrAuditFiles(dataDir: string): boolean {
-  if (existsSync(path.join(dataDir, DATA_FILES.audit))) return true;
-  return CLOSED_DOMAINS.some((domain) =>
-    existsSync(path.join(dataDir, DATA_FILES[domain])),
-  );
+/** Any of the six vault filenames present on disk (including empty stubs). */
+function vaultFilesTouched(dataDir: string): boolean {
+  return REQUIRED_VAULT_FILES.some((name) => existsSync(path.join(dataDir, name)));
 }
 
 function precheckVaultFiles(
   dataDir: string,
   master: Uint8Array,
-  opts: { auditChainVerify?: boolean; allowAuditReset?: boolean },
+  opts: { auditChainVerify?: boolean; requireInitialized?: boolean },
 ): void {
   if (!existsSync(dataDir)) return;
   for (const domain of CLOSED_DOMAINS) {
-    precheckExistingSchema(
-      path.join(dataDir, DATA_FILES[domain]),
-      keyProvider.deriveKeys(master, domain).domainKey,
-      assertDomainSchema,
-    );
+    const file = path.join(dataDir, DATA_FILES[domain]);
+    if (opts.requireInitialized) {
+      assertInitializedFile(file, keyProvider.deriveKeys(master, domain).domainKey, assertDomainSchema);
+    } else {
+      precheckExistingSchema(
+        file,
+        keyProvider.deriveKeys(master, domain).domainKey,
+        assertDomainSchema,
+      );
+    }
   }
   const auditPath = path.join(dataDir, DATA_FILES.audit);
   const controlPath = path.join(dataDir, CONTROL_DB_FILE);
-  // verify-audit accepts only missing append-only triggers (harness B5).
-  // It does not recreate them, and it opens every DB read-only.
-  if (!(opts.allowAuditReset && !existsSync(auditPath))) {
+  const auditAssert = opts.auditChainVerify
+    ? assertAuditSchemaForChainVerify
+    : assertAuditSchema;
+  if (opts.requireInitialized) {
+    assertInitializedFile(
+      auditPath,
+      keyProvider.deriveKeys(master, "health").auditDbKey,
+      auditAssert,
+    );
+    assertInitializedFile(controlPath, deriveControlKey(master), assertControlSchema);
+  } else {
     precheckExistingSchema(
       auditPath,
       keyProvider.deriveKeys(master, "health").auditDbKey,
-      opts.auditChainVerify ? assertAuditSchemaForChainVerify : assertAuditSchema,
+      auditAssert,
     );
+    precheckExistingSchema(controlPath, deriveControlKey(master), assertControlSchema);
   }
-  precheckExistingSchema(
-    controlPath,
-    deriveControlKey(master),
-    assertControlSchema,
-  );
-  if (!existsSync(auditPath) && existsSync(controlPath) && !opts.allowAuditReset) {
-    const control = openSqlCipher(controlPath, deriveControlKey(master), {
-      readonly: true,
-    });
-    try {
-      const anchor = schemaIsEmpty(control) ? undefined : control.readAuditAnchor();
-      if (anchor !== undefined && anchor.entry_count > 0) {
-        throw new Error(AUDIT_ANCHOR_MISMATCH);
-      }
-    } finally {
-      control.close();
+}
+
+function assertInitializedFile(
+  file: string,
+  key: Uint8Array,
+  assertSchema: (db: ReturnType<typeof openSqlCipher>) => void,
+): void {
+  if (!vaultFilePresent(file)) {
+    throw new Error(incompleteVaultMessage(path.dirname(file), [path.basename(file)]));
+  }
+  const db = openSqlCipher(file, key, { readonly: true });
+  try {
+    if (schemaIsEmpty(db)) {
+      throw new Error(incompleteVaultMessage(path.dirname(file), [path.basename(file)]));
     }
+    assertSchema(db);
+  } finally {
+    db.close();
   }
 }
 
@@ -441,6 +461,7 @@ export function openVault(
     requireExistingVault?: boolean;
   } = {},
 ) {
+  assertDataDirPathSafe(dataDir);
   const readOnly = Boolean(opts.auditChainVerify);
   const allowReset = Boolean(opts.allowAuditReset);
   const requireExisting = Boolean(opts.requireExistingVault);
@@ -453,21 +474,47 @@ export function openVault(
   if ((readOnly || allowReset || requireExisting) && !existsSync(dataDir)) {
     throw new Error(DATA_DIR_NOT_FOUND);
   }
+
   const auditPath = path.join(dataDir, DATA_FILES.audit);
   const controlPath = path.join(dataDir, CONTROL_DB_FILE);
-  // Snapshot before domain open creates empty domain files on a new vault.
-  const existingContent = vaultHasDomainOrAuditFiles(dataDir);
-  const controlExisted = existsSync(controlPath);
-  if (requireExisting && !controlExisted && !existingContent) {
-    throw new Error(vaultNotInitializedMessage(dataDir));
+  const missing = existsSync(dataDir) ? missingVaultFiles(dataDir) : [...REQUIRED_VAULT_FILES];
+  const touched = existsSync(dataDir) && vaultFilesTouched(dataDir);
+  const complete = missing.length === 0;
+  // Creating a brand-new vault (serve only): absent dir, or empty dir with no vault files.
+  const creating =
+    !readOnly &&
+    !allowReset &&
+    !requireExisting &&
+    !complete &&
+    !touched &&
+    (!existsSync(dataDir) || readdirSync(dataDir).length === 0);
+
+  if (requireExisting || allowReset || readOnly) {
+    if (!touched) {
+      throw new Error(vaultNotInitializedMessage(dataDir));
+    }
+    if (!complete) {
+      throw new Error(incompleteVaultMessage(dataDir, missing));
+    }
+  } else if (!complete) {
+    if (touched) {
+      throw new Error(incompleteVaultMessage(dataDir, missing));
+    }
+    if (existsSync(dataDir) && readdirSync(dataDir).length > 0) {
+      throw new Error(DATA_DIR_NOT_EMPTY_FOR_CREATE);
+    }
   }
-  precheckVaultFiles(dataDir, master, opts);
-  if (readOnly && !controlExisted) {
-    throw new Error(AUDIT_ANCHOR_MISMATCH);
+
+  // Schema / chmod only after completeness is decided — refuse must keep 0755.
+  if (complete) {
+    precheckVaultFiles(dataDir, master, {
+      ...(opts.auditChainVerify ? { auditChainVerify: true } : {}),
+      requireInitialized: true,
+    });
+  } else if (creating) {
+    precheckVaultFiles(dataDir, master, opts);
   }
-  if (!controlExisted && existingContent) {
-    throw new Error(AUDIT_ANCHOR_MISMATCH);
-  }
+
   if (!readOnly) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     chmodSync(dataDir, 0o700);
@@ -476,7 +523,7 @@ export function openVault(
   const store = openDomainStore(
     dataDir,
     (domain) => keyProvider.deriveKeys(master, domain).domainKey,
-    { readonly: readOnly },
+    { readonly: readOnly, allowCreate: creating },
   );
   const controlDb = openSqlCipher(controlPath, deriveControlKey(master), {
     readonly: readOnly,
@@ -484,7 +531,7 @@ export function openVault(
   let auditDb: ReturnType<typeof openSqlCipher> | undefined;
   try {
     if (schemaIsEmpty(controlDb)) {
-      if (readOnly || existingContent) {
+      if (readOnly || !creating) {
         throw new Error(AUDIT_ANCHOR_MISMATCH);
       }
       applyControlMigration(controlDb);
@@ -492,15 +539,9 @@ export function openVault(
     }
     assertControlSchema(controlDb);
     const anchor = controlDb.readAuditAnchor();
-    if (!existsSync(auditPath)) {
-      if (readOnly || ((anchor !== undefined && anchor.entry_count > 0) && !allowReset)) {
-        throw new Error(AUDIT_ANCHOR_MISMATCH);
-      }
-      if (allowReset && anchor !== undefined && anchor.entry_count > 0) {
-        // reset-audit will replace the missing log; open an empty one first.
-        auditDb = openSqlCipher(auditPath, keys.auditDbKey);
-        applyAuditMigration(auditDb);
-        assertAuditSchema(auditDb);
+    if (!existsSync(auditPath) || !vaultFilePresent(auditPath)) {
+      if (readOnly || !creating) {
+        throw new Error(incompleteVaultMessage(dataDir, missingVaultFiles(dataDir)));
       }
     }
     if (auditDb === undefined) {
@@ -508,8 +549,8 @@ export function openVault(
     }
     const auditWasEmpty = schemaIsEmpty(auditDb);
     if (auditWasEmpty) {
-      if (readOnly || ((anchor !== undefined && anchor.entry_count > 0) && !allowReset)) {
-        throw new Error(AUDIT_ANCHOR_MISMATCH);
+      if (readOnly || !creating) {
+        throw new Error(incompleteVaultMessage(dataDir, [DATA_FILES.audit]));
       }
       applyAuditMigration(auditDb);
     }

@@ -1,11 +1,61 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { CLOSED_DOMAINS, DATA_FILES } from "../contracts/domain.js";
+import { CONTROL_DB_FILE } from "../contracts/keys.js";
 import {
   applyAuditMigration,
   applyControlMigration,
 } from "./migrate.js";
 import { openSqlCipher, type SealedSqlCipherDb } from "./sqlcipher.js";
+
+/** All six on-disk databases a complete vault must hold. */
+export const REQUIRED_VAULT_FILES: readonly string[] = [
+  ...CLOSED_DOMAINS.map((d) => DATA_FILES[d]),
+  DATA_FILES.audit,
+  CONTROL_DB_FILE,
+];
+
+export const DATA_DIR_PATH_CONTROL_CHAR =
+  "data dir path contains a control character";
+
+export const DATA_DIR_NOT_EMPTY_FOR_CREATE =
+  "data dir is not empty; create a vault only in an absent or empty directory";
+
+/** Shell-single-quote a path for suggested CLI commands (no control chars). */
+export function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+export function assertDataDirPathSafe(dataDir: string): void {
+  for (let i = 0; i < dataDir.length; i++) {
+    const code = dataDir.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      throw new Error(DATA_DIR_PATH_CONTROL_CHAR);
+    }
+  }
+}
+
+/** Present = regular file with size > 0 (empty stubs count as missing). */
+export function vaultFilePresent(filePath: string): boolean {
+  if (!existsSync(filePath)) return false;
+  try {
+    const st = statSync(filePath);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function missingVaultFiles(dataDir: string): string[] {
+  return REQUIRED_VAULT_FILES.filter(
+    (name) => !vaultFilePresent(path.join(dataDir, name)),
+  );
+}
+
+export function incompleteVaultMessage(dataDir: string, missing: readonly string[]): string {
+  return `incomplete vault in ${shellSingleQuote(dataDir)}; missing: ${missing.join(", ")}`;
+}
 
 export const AUDIT_ANCHOR_MISMATCH = [
   "The audit log is missing or was rolled back.",
@@ -48,7 +98,8 @@ export function auditChainNotAuthenticMessage(
 
 /** Admin/import refuse an existing empty (or non-vault) data-dir; only serve creates. */
 export function vaultNotInitializedMessage(dataDir: string): string {
-  return `no vault in ${dataDir}; create one with tonacle serve --data-dir ${dataDir}`;
+  const q = shellSingleQuote(dataDir);
+  return `no vault in ${q}; create one with tonacle serve --data-dir ${q}`;
 }
 
 export const VAULT_SCHEMA_MISMATCH = [

@@ -165,6 +165,16 @@ export type VaultMutations = {
    * from the audit_reset payload (targets scenario B11).
    */
   resetAuditSkipsArchiveHash?: boolean;
+  /**
+   * Serve skips in-process tip/count checks on audit append
+   * (targets scenario B12).
+   */
+  skipAuditRuntimeTipCheck?: boolean;
+};
+
+export type RuntimeAuditExpect = {
+  count: number;
+  tip: string;
 };
 
 export type StoredEvent = IngestEvent & {

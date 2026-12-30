@@ -6,6 +6,8 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +18,8 @@ import { CONTROL_DB_FILE } from "../../src/contracts/keys.js";
 import {
   DATA_DIR_NOT_A_DIRECTORY,
   DATA_DIR_NOT_FOUND,
+  DATA_DIR_PATH_CONTROL_CHAR,
+  incompleteVaultMessage,
   vaultNotInitializedMessage,
 } from "../../src/storage/schema-check.js";
 import { SERVE_LOCK_UNAVAILABLE } from "../../src/vault/serve-lock.js";
@@ -347,5 +351,112 @@ describe("admin CLI hardening", () => {
     expect(reset.code).not.toBe(0);
     expect(reset.stderr).toContain(SERVE_LOCK_UNAVAILABLE);
     expect(reset.stderr).not.toContain("refuse reset-audit while serve is running");
+  });
+
+  it("fake flock exiting nonzero (not 1) is serve lock unavailable", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    const vault = openVault(dataDir, MASTER);
+    vault.close();
+    const binDir = mkdtempSync(path.join(tmpdir(), "tonacle-fake-flock-"));
+    dirs.push(binDir);
+    writeFileSync(path.join(binDir, "flock"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+    chmodSync(path.join(binDir, "flock"), 0o755);
+    const reset = await runTonacle(
+      [
+        "admin",
+        "reset-audit",
+        "--acknowledge-loss",
+        "--data-dir",
+        dataDir,
+        "--master-key-file",
+        masterKeyFile,
+      ],
+      { env: { PATH: binDir } },
+    );
+    expect(reset.code).not.toBe(0);
+    expect(reset.stderr).toContain(SERVE_LOCK_UNAVAILABLE);
+    expect(reset.stderr).not.toContain("refuse reset-audit while serve is running");
+  });
+
+  it("empty control.db alone: import-csv refuses and keeps 0755", async () => {
+    const { root, dataDir, masterKeyFile } = workspace();
+    mkdirSync(dataDir, { recursive: true, mode: 0o755 });
+    chmodSync(dataDir, 0o755);
+    writeFileSync(path.join(dataDir, CONTROL_DB_FILE), "", { mode: 0o600 });
+    const csv = path.join(root, "points.csv");
+    writeFileSync(csv, "occurred_at,metric,value\n2024-01-01T00:00:00Z,heart_rate,60\n");
+    const imported = await runTonacle([
+      "admin",
+      "import-csv",
+      "--data-dir",
+      dataDir,
+      "--master-key-file",
+      masterKeyFile,
+      "--domain",
+      "health",
+      "--source",
+      "x",
+      "--sensitivity",
+      "secret",
+      "--file",
+      csv,
+    ]);
+    expect(imported.code).not.toBe(0);
+    expect(imported.stderr).toContain("incomplete vault");
+    expect(imported.stderr).toContain("missing:");
+    expect(statSync(dataDir).mode & 0o777).toBe(0o755);
+    expect(readdirSync(dataDir)).toEqual([CONTROL_DB_FILE]);
+  });
+
+  it("vault without home.db is refused", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    const vault = openVault(dataDir, MASTER);
+    vault.close();
+    unlinkSync(path.join(dataDir, "home.db"));
+    const reset = await runTonacle([
+      "admin",
+      "reset-audit",
+      "--acknowledge-loss",
+      "--data-dir",
+      dataDir,
+      "--master-key-file",
+      masterKeyFile,
+    ]);
+    expect(reset.code).not.toBe(0);
+    expect(reset.stderr).toContain(incompleteVaultMessage(dataDir, ["home.db"]));
+  });
+
+  it("control.db alone: reset-audit refuses", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    mkdirSync(dataDir, { recursive: true, mode: 0o755 });
+    writeFileSync(path.join(dataDir, CONTROL_DB_FILE), "x", { mode: 0o600 });
+    const reset = await runTonacle([
+      "admin",
+      "reset-audit",
+      "--acknowledge-loss",
+      "--data-dir",
+      dataDir,
+      "--master-key-file",
+      masterKeyFile,
+    ]);
+    expect(reset.code).not.toBe(0);
+    expect(reset.stderr).toContain("incomplete vault");
+    expect(reset.stderr).toContain("home.db");
+  });
+
+  it("data-dir path with a control character is refused", async () => {
+    const { masterKeyFile } = workspace();
+    const bad = `/tmp/tonacle-\u0001-ctrl`;
+    const reset = await runTonacle([
+      "admin",
+      "reset-audit",
+      "--acknowledge-loss",
+      "--data-dir",
+      bad,
+      "--master-key-file",
+      masterKeyFile,
+    ]);
+    expect(reset.code).not.toBe(0);
+    expect(reset.stderr).toContain(DATA_DIR_PATH_CONTROL_CHAR);
   });
 });

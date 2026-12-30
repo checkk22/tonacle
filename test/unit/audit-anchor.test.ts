@@ -79,10 +79,10 @@ describe("audit chain anchor in control.db", () => {
     const vaultDir = opened();
     const audit = path.join(vaultDir, "audit.db");
     unlinkSync(audit);
-    expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+    expect(() => openVault(vaultDir, MASTER)).toThrow(/incomplete vault/);
     expect(existsSync(audit)).toBe(false);
     expect(() => openVault(vaultDir, MASTER, { auditChainVerify: true })).toThrow(
-      AUDIT_ANCHOR_MISMATCH,
+      /incomplete vault/,
     );
     expect(existsSync(audit)).toBe(false);
   });
@@ -405,9 +405,10 @@ describe("audit chain anchor in control.db", () => {
   it("refuses to reseed an anchor after control.db is deleted", () => {
     const vaultDir = opened();
     unlinkSync(path.join(vaultDir, CONTROL_DB_FILE));
-    expect(() => openVault(vaultDir, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+    expect(() => openVault(vaultDir, MASTER)).toThrow(/incomplete vault/);
+    expect(() => openVault(vaultDir, MASTER)).toThrow(/missing:.*control\.db/);
     expect(() => openVault(vaultDir, MASTER, { auditChainVerify: true })).toThrow(
-      AUDIT_ANCHOR_MISMATCH,
+      /incomplete vault/,
     );
     expect(existsSync(path.join(vaultDir, CONTROL_DB_FILE))).toBe(false);
   });
@@ -415,7 +416,7 @@ describe("audit chain anchor in control.db", () => {
   it("verify-audit never creates control or audit files", () => {
     dir = mkdtempSync(path.join(tmpdir(), "tonacle-verify-empty-"));
     expect(() => openVault(dir, MASTER, { auditChainVerify: true })).toThrow(
-      AUDIT_ANCHOR_MISMATCH,
+      /no vault in/,
     );
     expect(existsSync(path.join(dir, CONTROL_DB_FILE))).toBe(false);
     expect(existsSync(path.join(dir, "audit.db"))).toBe(false);
@@ -594,7 +595,18 @@ describe("audit chain anchor in control.db", () => {
 
   it("mismatch message names reset-audit without paths or secrets", () => {
     const vaultDir = opened();
-    unlinkSync(path.join(vaultDir, "audit.db"));
+    const audit = path.join(vaultDir, "audit.db");
+    withRaw(audit, deriveAuditKey(MASTER), (db) => {
+      const trigger = db
+        .prepare(`SELECT sql FROM sqlite_schema WHERE name = 'audit_entries_no_delete'`)
+        .get() as { sql: string };
+      db.exec("DROP TRIGGER audit_entries_no_delete");
+      db.prepare("DELETE FROM audit_entries WHERE id = 2").run();
+      db.prepare(
+        "UPDATE audit_meta SET v = (SELECT hmac FROM audit_entries WHERE id = 1) WHERE k = 'tip'",
+      ).run();
+      db.exec(trigger.sql);
+    });
     try {
       openVault(vaultDir, MASTER);
       expect.unreachable("should throw");
@@ -611,12 +623,13 @@ describe("audit chain anchor in control.db", () => {
 
   it("reset-audit starts a new chain with a permanent audit_reset entry", () => {
     const vaultDir = opened();
-    unlinkSync(path.join(vaultDir, "audit.db"));
     const vault = openVault(vaultDir, MASTER, { allowAuditReset: true });
     const result = vault.resetAudit();
     expect(result.ok).toBe(true);
     expect(result.previous_entry_count).toBe(2);
     expect(result.resets).toBe(1);
+    expect(typeof result.archived_as).toBe("string");
+    expect(typeof result.archived_audit_sha256).toBe("string");
     const verified = vault.audit.verify();
     expect(verified).toMatchObject({ ok: true, resets: 1 });
     if (!verified.ok) throw new Error("expected ok");
@@ -629,17 +642,19 @@ describe("audit chain anchor in control.db", () => {
       previous_tip_hmac: string;
       previous_audit_reset_hmac: string | null;
       reset_at: string;
+      archived_audit_sha256: string | null;
     };
     expect(payload.previous_entry_count).toBe(2);
     expect(payload.previous_tip_hmac).toBe(result.previous_tip_hmac);
     expect(payload.previous_audit_reset_hmac).toBeNull();
+    expect(payload.archived_audit_sha256).toBe(result.archived_audit_sha256);
     expect(JSON.stringify(payload)).not.toContain("previous_audit_reset_id");
     expect(payload.reset_at).toMatch(/^\d{4}-/);
     vault.close();
 
     const undeclared = opened();
     unlinkSync(path.join(undeclared, "audit.db"));
-    expect(() => openVault(undeclared, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+    expect(() => openVault(undeclared, MASTER)).toThrow(/incomplete vault/);
   });
 
   it("chains successive audit_reset entries by previous reset HMAC", () => {
@@ -761,11 +776,10 @@ describe("interrupted domain initialization", () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("rolls back a stop between schema and floor, then reopens cleanly", () => {
+  it("refuses an empty-schema domain file on an otherwise complete vault (no silent recreate)", () => {
     dir = mkdtempSync(path.join(tmpdir(), "tonacle-init-"));
-    // Brand-new vault first, then interrupt a domain re-init is not the case —
-    // an interrupted init leaves an empty encrypted file. Seed a vault, wipe
-    // one domain file content via an interrupted BEGIN, and reopen.
+    // An interrupted domain init can leave an encrypted file with an empty
+    // user schema. On an existing vault that must not be silently rebuilt.
     const vault = openVault(dir, MASTER);
     vault.close();
     const file = path.join(dir, "health.db");
@@ -782,9 +796,7 @@ describe("interrupted domain initialization", () => {
     expect(probe.schemaObjects().filter((o) => !o.name.startsWith("sqlite_"))).toEqual([]);
     probe.close();
 
-    const again = openVault(dir, MASTER);
-    again.close();
-    const third = openVault(dir, MASTER);
-    third.close();
+    expect(() => openVault(dir, MASTER)).toThrow(/incomplete vault/);
+    expect(() => openVault(dir, MASTER)).toThrow(/health\.db/);
   });
 });

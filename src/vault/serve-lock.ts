@@ -4,6 +4,8 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  readdirSync,
+  rmdirSync,
   statSync,
   unlinkSync,
 } from "node:fs";
@@ -99,11 +101,25 @@ async function hold(
     throw new Error(DATA_DIR_NOT_A_DIRECTORY);
   }
 
+  // flock(1) can only lock an existing directory. Track whether we created it
+  // so a failed acquire can leave no orphan data-dir behind.
+  const createdDir = opts.mkdir && !existsSync(dataDir);
   if (opts.mkdir) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   } else if (!existsSync(dataDir)) {
     return { ok: false, reason: "busy" };
   }
+
+  const cleanupCreatedDir = () => {
+    if (!createdDir) return;
+    try {
+      if (existsSync(dataDir) && readdirSync(dataDir).length === 0) {
+        rmdirSync(dataDir);
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const readyFile = readyPath();
   const ready = readyFile.replace(/"/g, "");
@@ -134,12 +150,18 @@ async function hold(
     } catch {
       // ignore
     }
+    await waitChildExit(child, 500);
+    cleanupCreatedDir();
     // Spawn failure or a hung flock child → unavailable (not "serve is running").
     if (spawnFailed || stillRunning) {
       return { ok: false, reason: "unavailable" };
     }
-    // Nonblock flock exited without ready → another holder has the lock.
-    return { ok: false, reason: "busy" };
+    // util-linux flock --nonblock exits 1 when another holder has the lock.
+    // Any other exit (fake flock, crash, exit 0 without ready) is unavailable.
+    if (child.exitCode === 1) {
+      return { ok: false, reason: "busy" };
+    }
+    return { ok: false, reason: "unavailable" };
   }
   return {
     ok: true,

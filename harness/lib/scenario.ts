@@ -98,8 +98,9 @@ export {
 } from "./mqtt-harness.js";
 export type { HarnessMqttConfig } from "./mqtt-harness.js";
 export { seedHomeStatePoints } from "./state-seed.js";
-export { startServer } from "./server.js";
+export { startServer, waitForServeExit } from "./server.js";
 export {
+  assertDataDirMode,
   assertNoVaultDatabases,
   createWorkspace,
   ensureEmptyDataDir,

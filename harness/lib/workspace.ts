@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,9 +41,20 @@ export function createWorkspace(): HarnessWorkspace {
 }
 
 /** Create an empty data-dir (admin must refuse; only serve initializes). */
-export function ensureEmptyDataDir(ws: HarnessWorkspace): void {
-  mkdirSync(ws.dataDir, { recursive: true, mode: 0o700 });
-  chmodSync(ws.dataDir, 0o700);
+export function ensureEmptyDataDir(ws: HarnessWorkspace, mode = 0o755): void {
+  mkdirSync(ws.dataDir, { recursive: true, mode });
+  chmodSync(ws.dataDir, mode);
+}
+
+/** Assert data-dir mode bits (ignoring sticky/setuid). */
+export function assertDataDirMode(dataDir: string, mode: number): void {
+  if (!existsSync(dataDir)) {
+    throw new Error(`data-dir missing: ${dataDir}`);
+  }
+  const actual = statSync(dataDir).mode & 0o777;
+  if (actual !== mode) {
+    throw new Error(`data-dir mode ${actual.toString(8)} !== ${mode.toString(8)}`);
+  }
 }
 
 /** Place a non-vault file in the data-dir without creating vault DBs. */

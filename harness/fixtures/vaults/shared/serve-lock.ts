@@ -9,6 +9,8 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  readdirSync,
+  rmdirSync,
   statSync,
   unlinkSync,
 } from "node:fs";
@@ -85,11 +87,23 @@ async function hold(
     throw new Error("data dir is not a directory");
   }
 
+  const createdDir = opts.mkdir && !existsSync(dataDir);
   if (opts.mkdir) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   } else if (!existsSync(dataDir)) {
     return { ok: false, reason: "busy" };
   }
+
+  const cleanupCreatedDir = () => {
+    if (!createdDir) return;
+    try {
+      if (existsSync(dataDir) && readdirSync(dataDir).length === 0) {
+        rmdirSync(dataDir);
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const readyFile = readyPath();
   const ready = readyFile.replace(/"/g, "");
@@ -113,10 +127,15 @@ async function hold(
     const stillRunning = child.exitCode === null && !spawnFailed;
     stdin?.destroy();
     child.kill("SIGKILL");
+    await waitChildExit(child, 500);
+    cleanupCreatedDir();
     if (spawnFailed || stillRunning) {
       return { ok: false, reason: "unavailable" };
     }
-    return { ok: false, reason: "busy" };
+    if (child.exitCode === 1) {
+      return { ok: false, reason: "busy" };
+    }
+    return { ok: false, reason: "unavailable" };
   }
   return {
     ok: true,

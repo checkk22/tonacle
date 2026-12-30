@@ -26,6 +26,8 @@ export type VaultPaths = {
   dataDir: string;
   master: string;
   mutations: VaultMutations;
+  /** In-process audit tip/count expectation for runtime desync detection. */
+  runtimeAuditExpect?: { count: number; tip: string };
 };
 
 /** Product migration SQL — single source under src/storage/migrations/. */

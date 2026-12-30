@@ -26,19 +26,60 @@ function verifyLinkMac(master: string, payload: string, mac: string): boolean {
   return hmacHex(deriveAuditKey(master), payload) === mac;
 }
 
+export class FixtureAuditStateDesyncError extends Error {
+  constructor() {
+    super("audit tip or count desynchronized");
+    this.name = "AuditStateDesyncError";
+  }
+}
+
+export function seedRuntimeAuditExpect(vp: VaultPaths): void {
+  const store = readAudit(vp);
+  vp.runtimeAuditExpect = {
+    count: store.entries.length,
+    tip: store.tip ?? "GENESIS",
+  };
+}
+
 export function appendAudit(
   vp: VaultPaths,
   decision: "allow" | "deny",
   token_id: string,
 ): void {
   const store = readAudit(vp);
+  const tip = store.tip ?? "GENESIS";
   const prev = store.entries[store.entries.length - 1];
+  const prevHmac = prev?.hmac ?? "GENESIS";
+  if (!vp.mutations.skipAuditRuntimeTipCheck && vp.runtimeAuditExpect !== undefined) {
+    const expected = vp.runtimeAuditExpect;
+    if (store.entries.length !== expected.count || tip !== expected.tip) {
+      if (store.entries.length < expected.count) {
+        throw new FixtureAuditStateDesyncError();
+      }
+      const diagnosis = diagnoseFixtureAuditChain(vp);
+      if (!diagnosis.ok) throw new FixtureAuditStateDesyncError();
+      if (expected.count === 0) {
+        if (expected.tip !== "GENESIS") throw new FixtureAuditStateDesyncError();
+      } else if (store.entries[expected.count - 1]?.hmac !== expected.tip) {
+        throw new FixtureAuditStateDesyncError();
+      }
+      // Authentic forward progress from another writer — catch up.
+      vp.runtimeAuditExpect = { count: store.entries.length, tip };
+    }
+  } else if (
+    vp.mutations.skipAuditRuntimeTipCheck &&
+    tip !== prevHmac
+  ) {
+    // Mutant: ignore tip/count mismatch and still extend from the head row.
+  } else if (tip !== prevHmac) {
+    throw new Error("audit chain broken");
+  }
   const rowBase = {
     id: (prev?.id ?? 0) + 1,
     decision,
     token_id,
     ts: new Date().toISOString(),
-    prev_hmac: prev?.hmac ?? "GENESIS",
+    prev_hmac: prevHmac,
   };
   const hmac = writeLinkMac(vp, linkPayload(rowBase));
   const row = { ...rowBase, hmac };
@@ -46,6 +87,7 @@ export function appendAudit(
   store.tip = hmac;
   // Append-only INSERT — product triggers stay intact (no DELETE rewrite).
   appendAuditRow(vp, row, hmac);
+  vp.runtimeAuditExpect = { count: store.entries.length, tip: hmac };
 }
 
 export type FixtureAuditDiagnosis =
