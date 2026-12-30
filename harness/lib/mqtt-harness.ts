@@ -2,7 +2,7 @@
  * Black-box MQTT helpers for harness scenarios (aedes broker + mqtt.js client).
  * Product modules are never imported.
  */
-import { createServer, type Server, type Socket } from "node:net";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Aedes } from "aedes";
@@ -303,6 +303,32 @@ export function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+/**
+ * Hold an incomplete POST /ingest so product `server.close()` waits (no
+ * closeAllConnections). Used by F5 to keep the serve flock held during stop
+ * without any product env delay hook.
+ */
+export async function withHeldIngestConnection(
+  port: number,
+  fn: () => Promise<void>,
+): Promise<void> {
+  const socket = createConnection({ host: "127.0.0.1", port });
+  await new Promise<void>((resolve, reject) => {
+    socket.once("connect", () => resolve());
+    socket.once("error", reject);
+  });
+  socket.write(
+    `POST /ingest HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n` +
+      "Content-Length: 64\r\nContent-Type: application/json\r\n\r\n{",
+  );
+  await runWithCleanup(
+    () => fn(),
+    () => {
+      socket.destroy();
+    },
+  );
 }
 
 export function mqttRejectAuditId(reason: string, subId: string): string {

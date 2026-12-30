@@ -43,6 +43,7 @@ import {
   scenarioTest,
   seedHomeStatePoints,
   waitForServeExit,
+  withHeldIngestConnection,
   withMcpSession,
   withMqttBroker,
   withTempServer,
@@ -594,29 +595,34 @@ describe("Scenario F — MQTT ingest bridge", () => {
               masterKeyFile: ws.masterKeyFile,
               readyFile: ws.readyFile,
               mqttConfigFile: mqttFile,
-              env: { TONACLE_TEST_DELAY_MQTT_STOP_MS: "1500" },
             },
             async (server) => {
               await broker.waitForSubscriber();
               assertDefined(server.process.pid, "serve pid");
-              server.process.kill("SIGTERM");
-              await delay(200);
-              assertEqual(server.process.exitCode, null, "serve still stopping");
-              const reset = await runTonacle([
-                "admin",
-                "reset-audit",
-                "--data-dir",
-                ws.dataDir,
-                "--master-key-file",
-                ws.masterKeyFile,
-                "--acknowledge-loss",
-              ]);
-              assertEqual(
-                reset.stderr.includes("refuse reset-audit while serve is running"),
-                true,
-                "reset-audit must be refused while serve still holds the flock",
-              );
-              assertNotEqual(reset.code, 0, "reset-audit exit must be non-zero");
+              // Hold an incomplete /ingest so server.close() waits (external
+              // stop window — no product env delay hook).
+              await withHeldIngestConnection(server.port, async () => {
+                // Let the request reach readBody before SIGTERM.
+                await delay(50);
+                server.process.kill("SIGTERM");
+                await delay(200);
+                assertEqual(server.process.exitCode, null, "serve still stopping");
+                const reset = await runTonacle([
+                  "admin",
+                  "reset-audit",
+                  "--data-dir",
+                  ws.dataDir,
+                  "--master-key-file",
+                  ws.masterKeyFile,
+                  "--acknowledge-loss",
+                ]);
+                assertEqual(
+                  reset.stderr.includes("refuse reset-audit while serve is running"),
+                  true,
+                  "reset-audit must be refused while serve still holds the flock",
+                );
+                assertNotEqual(reset.code, 0, "reset-audit exit must be non-zero");
+              });
             },
           );
         });

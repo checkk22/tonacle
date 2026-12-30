@@ -438,6 +438,83 @@ export const MUTANTS = Object.freeze([
   },
 ]);
 
+/**
+ * Source-level env-escape mutants. Killed by test/unit/no-env-escape.test.ts
+ * (TypeScript AST scan) — not by harness scenarios. Each fixture must fail
+ * the scan for the declared reason / needle.
+ *
+ * @typedef {{
+ *   id: string,
+ *   fixture: string,
+ *   reason: string,
+ *   needle: string,
+ * }} EnvAccessMutant
+ */
+
+/** @type {readonly EnvAccessMutant[]} */
+export const ENV_ACCESS_MUTANTS = Object.freeze([
+  {
+    id: "env-indirect-default",
+    fixture: "test/fixtures/env-access-mutants/indirect-default.ts",
+    reason: "default-parameter binding of process.env is forbidden",
+    needle: "default-parameter binding of process.env",
+  },
+  {
+    id: "env-bracket-tonacle-x",
+    fixture: "test/fixtures/env-access-mutants/bracket-tonacle-x.ts",
+    reason: "process.env access is not whitelisted for this file",
+    needle: "process.env access is not whitelisted",
+  },
+  {
+    id: "env-process-bracket-env",
+    fixture: "test/fixtures/env-access-mutants/process-bracket-env.ts",
+    reason: "returning process.env is forbidden",
+    needle: "returning process.env",
+  },
+  {
+    id: "env-destructure",
+    fixture: "test/fixtures/env-access-mutants/destructure-env.ts",
+    reason: "destructuring env from process is forbidden",
+    needle: "destructuring env from process",
+  },
+]);
+
+/**
+ * Fail closed if an env-access mutant fixture is missing or the table drifts.
+ * @param {string} [repoRoot]
+ * @returns {{ ok: true } | { ok: false, errors: string[] }}
+ */
+export function validateEnvAccessMutants(repoRoot = root) {
+  const errors = [];
+  const seen = new Set();
+  if (ENV_ACCESS_MUTANTS.length === 0) {
+    errors.push("ENV_ACCESS_MUTANTS table is empty");
+  }
+  for (const mutant of ENV_ACCESS_MUTANTS) {
+    if (!mutant.id) errors.push("env-access mutant missing id");
+    if (seen.has(mutant.id)) errors.push(`duplicate env-access mutant id: ${mutant.id}`);
+    seen.add(mutant.id);
+    if (!mutant.fixture || !mutant.reason || !mutant.needle) {
+      errors.push(`env-access mutant ${mutant.id} missing fixture/reason/needle`);
+    }
+    const fixturePath = path.join(repoRoot, mutant.fixture ?? "");
+    if (!existsSync(fixturePath)) {
+      errors.push(`env-access mutant ${mutant.id}: missing fixture ${mutant.fixture}`);
+    }
+  }
+  const fixturesDir = path.join(repoRoot, "test/fixtures/env-access-mutants");
+  if (existsSync(fixturesDir)) {
+    for (const name of readdirSync(fixturesDir).sort()) {
+      if (!name.endsWith(".ts")) continue;
+      const rel = `test/fixtures/env-access-mutants/${name}`;
+      if (!ENV_ACCESS_MUTANTS.some((m) => m.fixture === rel)) {
+        errors.push(`on-disk env-access fixture "${rel}" is not in ENV_ACCESS_MUTANTS`);
+      }
+    }
+  }
+  return errors.length === 0 ? { ok: true } : { ok: false, errors };
+}
+
 /** CI shard count — keep in sync with .github/workflows/verify.yml matrix.shard. */
 export const MUTANT_SHARD_COUNT = 7;
 
@@ -523,6 +600,8 @@ export function titleToScenarioId(title) {
 export function validateMutationMatrix(repoRoot = root) {
   const errors = [];
   errors.push(...workflowShardMatrixErrors(repoRoot));
+  const envAccess = validateEnvAccessMutants(repoRoot);
+  if (!envAccess.ok) errors.push(...envAccess.errors);
   const scenariosDir = path.join(repoRoot, "harness/scenarios");
   if (!existsSync(scenariosDir)) {
     errors.push(`missing harness scenarios dir ${scenariosDir}`);

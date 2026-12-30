@@ -1,4 +1,4 @@
-/** CLI refusals: missing data-dir before lock, and missing util-linux flock. */
+/** CLI refusals: missing data-dir before lock; flock must not depend on PATH. */
 import {
   chmodSync,
   existsSync,
@@ -22,7 +22,11 @@ import {
   incompleteVaultMessage,
   vaultNotInitializedMessage,
 } from "../../src/storage/schema-check.js";
-import { SERVE_LOCK_UNAVAILABLE } from "../../src/vault/serve-lock.js";
+import {
+  FLOCK_BINARIES,
+  resolveFlockBinary,
+  SERVE_LOCK_UNAVAILABLE,
+} from "../../src/vault/serve-lock.js";
 import { openVault } from "../../src/vault/vault.js";
 
 const MASTER = Buffer.from("unit-test-master");
@@ -42,12 +46,6 @@ describe("admin CLI hardening", () => {
     writeFileSync(masterKeyFile, "unit-test-master\n", { mode: 0o600 });
     chmodSync(masterKeyFile, 0o600);
     return { root, dataDir: path.join(root, "data"), masterKeyFile };
-  }
-
-  function pathWithoutFlock(): string {
-    const empty = mkdtempSync(path.join(tmpdir(), "tonacle-no-flock-bin-"));
-    dirs.push(empty);
-    return empty;
   }
 
   it("reset-audit on a missing data-dir is refused before any lock or mkdir", async () => {
@@ -110,8 +108,15 @@ describe("admin CLI hardening", () => {
     expect(refused.stderr).toContain("import-apple-health does not accept --source");
   });
 
-  it("serve with PATH without flock refuses and creates nothing", async () => {
-    const { dataDir, masterKeyFile } = workspace();
+  it("flock resolves from fixed absolute paths, never PATH", () => {
+    expect(FLOCK_BINARIES).toEqual(["/usr/bin/flock", "/bin/flock"]);
+    expect(resolveFlockBinary()).toBeDefined();
+    expect(resolveFlockBinary([])).toBeUndefined();
+  });
+
+  it("serve acquires the flock with an empty PATH (no env dependency)", async () => {
+    const { dataDir, masterKeyFile, root } = workspace();
+    const readyFile = path.join(root, "ready.json");
     const serve = await runTonacle(
       [
         "serve",
@@ -121,12 +126,15 @@ describe("admin CLI hardening", () => {
         masterKeyFile,
         "--http-port",
         "0",
+        "--ready-file",
+        readyFile,
       ],
-      { env: { PATH: pathWithoutFlock() }, timeoutMs: 8_000 },
-    );
-    expect(serve.code).not.toBe(0);
-    expect(serve.stderr).toContain(SERVE_LOCK_UNAVAILABLE);
-    expect(existsSync(dataDir)).toBe(false);
+      { envReplace: { PATH: "" }, timeoutMs: 3_000 },
+    ).catch((err: unknown) => err);
+    // serve stays up after ready — timeout is expected; ready file proves flock worked.
+    expect(existsSync(readyFile)).toBe(true);
+    expect(existsSync(dataDir)).toBe(true);
+    expect(serve).toBeInstanceOf(Error);
   });
 
   it("serve refuses --http-bind 0.0.0.0 without --container-bind-any", async () => {
@@ -224,11 +232,10 @@ describe("admin CLI hardening", () => {
     expect(existsSync(dataDir)).toBe(false);
   });
 
-  it("reset-audit with PATH without flock refuses and leaves the vault unchanged", async () => {
+  it("reset-audit succeeds with an empty PATH (no env dependency)", async () => {
     const { dataDir, masterKeyFile } = workspace();
     const vault = openVault(dataDir, MASTER);
     vault.close();
-    const before = readdirSync(dataDir).sort();
     const reset = await runTonacle(
       [
         "admin",
@@ -239,16 +246,9 @@ describe("admin CLI hardening", () => {
         "--master-key-file",
         masterKeyFile,
       ],
-      { env: { PATH: pathWithoutFlock() } },
+      { envReplace: { PATH: "" } },
     );
-    expect(reset.code).not.toBe(0);
-    expect(reset.stderr).toContain(SERVE_LOCK_UNAVAILABLE);
-    expect(reset.stderr).not.toContain("refuse reset-audit while serve is running");
-    expect(readdirSync(dataDir).sort()).toEqual(before);
-    expect(existsSync(path.join(dataDir, CONTROL_DB_FILE))).toBe(true);
-    const reopened = openVault(dataDir, MASTER, { auditChainVerify: true });
-    expect(reopened.audit.verify()).toMatchObject({ ok: true, resets: 0 });
-    reopened.close();
+    expect(reset.code).toBe(0);
   });
 
   it("reset-audit on an existing empty data-dir does not initialize a vault", async () => {

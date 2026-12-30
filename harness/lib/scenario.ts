@@ -92,6 +92,7 @@ export {
   publishMqttRawBurst,
   publishMqttWitnessSeries,
   waitUntil,
+  withHeldIngestConnection,
   withMqttBroker,
   writeMqttConfigFile,
   writeMqttConfigSymlink,

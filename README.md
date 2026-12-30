@@ -311,3 +311,5 @@ Les coffres créés avant le merge de #21 (chaîne `audit_reset` avec `previous_
 Une restauration complète et cohérente du dossier, faite à froid, rouvre le coffre normalement.
 
 Le binaire sous test est désigné par `TONACLE_BIN` (défaut : `dist/src/cli.js`). Voir `.cursor/skills/verify/SKILL.md` et `ARCHITECTURE.md`.
+
+Aucune variable d'environnement ne peut désactiver une barrière du produit : voir `test/unit/no-env-escape.test.ts`.

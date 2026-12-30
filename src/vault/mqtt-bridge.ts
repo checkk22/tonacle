@@ -344,9 +344,11 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
       const c = client;
       client = undefined;
       if (!c) return;
+      // Graceful end so a stalled broker (harness F5) can hold the stop
+      // window without any product env hook; force-close after 2s.
       await new Promise<void>((resolve) => {
         detach(c);
-        c.end(true, {}, () => resolve());
+        c.end(false, {}, () => resolve());
         setTimeout(resolve, 2_000);
       });
     },

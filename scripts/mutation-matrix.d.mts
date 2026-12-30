@@ -64,10 +64,23 @@ export type Mutant = {
   readonly reason: string;
 };
 
+/** Source-level env-escape mutant killed by test/unit/no-env-escape.test.ts. */
+export type EnvAccessMutant = {
+  readonly id: string;
+  readonly fixture: string;
+  readonly reason: string;
+  readonly needle: string;
+};
+
 export declare const SCENARIO_IDS: readonly ScenarioId[];
 export declare const MUTANTS: readonly Mutant[];
+export declare const ENV_ACCESS_MUTANTS: readonly EnvAccessMutant[];
 export declare const MUTANT_SHARD_COUNT: number;
 export declare const REPO_ROOT: string;
+
+export declare function validateEnvAccessMutants(
+  repoRoot?: string,
+): { ok: true } | { ok: false; errors: string[] };
 
 export declare function scenarioTestNamePattern(
   scenarios: readonly ScenarioId[],

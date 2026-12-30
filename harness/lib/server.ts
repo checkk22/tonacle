@@ -31,7 +31,7 @@ export async function startServer(opts: {
   containerBindAny?: boolean;
   masterKeyMode?: MasterKeyMode;
   mqttConfigFile?: string;
-  /** Extra env for the serve child (e.g. TONACLE_TEST_DELAY_MQTT_STOP_MS). */
+  /** Extra env for the serve child (e.g. forbidden master-key refusal tests). */
   env?: NodeJS.ProcessEnv;
 }): Promise<RunningServer> {
   const bind = opts.bind ?? "127.0.0.1";

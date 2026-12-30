@@ -13,7 +13,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import type { VaultMutations } from "./types.js";
 import {
   diagnoseFixtureAuditChain,
@@ -174,12 +173,6 @@ function createLife() {
       }
     },
   };
-}
-
-function mqttStopDelayMs(): number {
-  const raw = process.env["TONACLE_TEST_DELAY_MQTT_STOP_MS"];
-  if (raw === undefined || raw === "" || !/^\d+$/.test(raw)) return 0;
-  return Number(raw);
 }
 
 function flag(argv: string[], name: string): string | undefined {
@@ -426,8 +419,6 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
     life.push({
       name: "mqtt",
       release: async () => {
-        const wait = mqttStopDelayMs();
-        if (wait > 0) await delay(wait);
         if (mqttStop) await mqttStop();
       },
     });
