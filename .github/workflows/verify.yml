@@ -8,8 +8,8 @@ on:
 permissions:
   contents: read
 
-# Wall-clock target: <10 min. Required check = job `verify` (aggregate).
-# Local `npm run verify` remains the full serial gate.
+# TEMPORARY DEMO (will revert): shard 6 omitted from the matrix.
+# Aggregate still requires shards 0-6, so `verify` must fail.
 
 jobs:
   unit-harness:
@@ -52,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         # Keep in sync with scripts/mutation-matrix.mjs MUTANT_SHARD_COUNT.
-        shard: [0, 1, 2, 3, 4, 5, 6]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
