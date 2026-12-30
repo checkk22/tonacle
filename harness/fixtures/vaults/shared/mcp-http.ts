@@ -12,6 +12,7 @@ import {
   CANARY_SECRET,
   OPAQUE_PERMISSION_DENIED,
 } from "../../../lib/contract.js";
+import { FixtureAuditStateDesyncError } from "./audit-log.js";
 import {
   aggregateHealth,
   denyMcp,
@@ -85,32 +86,50 @@ function wireHandlers(vp: VaultPaths, server: Server, getToken: () => string | u
     const name = request.params.name;
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
     const token = getToken();
-    if (!token) {
-      denyMcp(vp, undefined);
-      throw opaqueError(vp, "missing token");
-    }
-    if (
-      name === "health_aggregate" ||
-      name === "home_aggregate" ||
-      name === "finance_aggregate" ||
-      name === "docs_aggregate"
-    ) {
-      const domain = name.slice(0, name.indexOf("_")) as
-        | "health"
-        | "finance"
-        | "home"
-        | "docs";
-      const result = aggregateHealth(vp, token, args, domain);
-      if (!result.allow) {
-        throw opaqueError(vp, "health aggregate denied");
+    const run = () => {
+      if (!token) {
+        denyMcp(vp, undefined);
+        throw opaqueError(vp, "missing token");
       }
-      return {
-        content: [{ type: "text", text: JSON.stringify(result.payload) }],
-        structuredContent: Array.isArray(result.payload) ? { buckets: result.payload } : result.payload,
-      };
+      if (
+        name === "health_aggregate" ||
+        name === "home_aggregate" ||
+        name === "finance_aggregate" ||
+        name === "docs_aggregate"
+      ) {
+        const domain = name.slice(0, name.indexOf("_")) as
+          | "health"
+          | "finance"
+          | "home"
+          | "docs";
+        const result = aggregateHealth(vp, token, args, domain);
+        if (!result.allow) {
+          throw opaqueError(vp, "health aggregate denied");
+        }
+        return {
+          content: [{ type: "text", text: JSON.stringify(result.payload) }],
+          structuredContent: Array.isArray(result.payload)
+            ? { buckets: result.payload }
+            : result.payload,
+        };
+      }
+      denyMcp(vp, token);
+      throw opaqueError(vp, `tool ${name} denied`);
+    };
+    try {
+      return run();
+    } catch (err) {
+      if (err instanceof FixtureAuditStateDesyncError) {
+        // Product marks desync even when the SDK turns the throw into a reply.
+        vp.pendingAuditDesync = true;
+        if (vp.mutations.mcpAuditedBeforeAppend) {
+          // Mutant B1: pretend audited succeeded and return opaque denial.
+          throw opaqueError(vp, "health aggregate denied");
+        }
+        throw err;
+      }
+      throw err;
     }
-    denyMcp(vp, token);
-    throw opaqueError(vp, `tool ${name} denied`);
   });
 }
 
@@ -152,11 +171,19 @@ export async function handleMcpHttp(
   const sessionHeader = req.headers["mcp-session-id"];
   const sessionId = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader;
   const token = bearer(req);
+  vp.pendingAuditDesync = false;
+
+  const afterHandle = () => {
+    if (vp.pendingAuditDesync && !vp.mutations.mcpAuditedBeforeAppend) {
+      throw new FixtureAuditStateDesyncError();
+    }
+  };
 
   if (sessionId && sessions.has(sessionId)) {
     const session = sessions.get(sessionId)!;
     session.token = token ?? session.token;
     await session.transport.handleRequest(req, res, body);
+    afterHandle();
     return;
   }
 
@@ -202,4 +229,5 @@ export async function handleMcpHttp(
   if (transport.sessionId) {
     sessions.set(transport.sessionId, session);
   }
+  afterHandle();
 }

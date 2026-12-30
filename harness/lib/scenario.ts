@@ -128,7 +128,11 @@ export {
   listBrokenAuditArchives,
   mutateAuditViaFile,
   assertAuditResetArchiveFields,
+  assertAuditResetMissingFields,
+  breakAuditJournalFile,
   parseAuditResetPayload,
+  replaceVaultDbWithSymlink,
+  tamperBrokenAuditArchive,
 } from "./audit.js";
 export {
   mintIngestToken,

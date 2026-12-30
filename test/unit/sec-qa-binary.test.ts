@@ -11,7 +11,7 @@ import { assertCallOk, expectOpaqueDenial } from "../../harness/lib/expect-opaqu
 import { healthAggregatePolicy, writePolicyFile } from "../../harness/lib/fixtures.js";
 import { ingestEvent } from "../../harness/lib/ingest.js";
 import { callToolCaptured, connectMcp, type McpSession } from "../../harness/lib/mcp.js";
-import { startServer } from "../../harness/lib/server.js";
+import { startServer, waitForServeExit } from "../../harness/lib/server.js";
 import {
   bootVaultSession,
   mintDomainIngestToken,
@@ -120,9 +120,14 @@ describe("security guarantees on the product binary", () => {
     await expectCount(mcp, 5);
     execOnDisk("audit.db", deriveAuditKey,
       "CREATE TRIGGER fail_write BEFORE INSERT ON audit_entries BEGIN SELECT RAISE(ABORT, 'write failed'); END");
-    await expectDenied(mcp);
+    // SQLite journal I/O failure during serve is a desync: opaque reply then LIFO stop.
+    const call = await callToolCaptured(mcp, HEALTH_TOOL, ARGS);
+    expect(call.ok).toBe(false);
+    await waitForServeExit(session.server);
+    expect(session.server.stderr).toContain("audit tip or count desynchronized");
     execOnDisk("audit.db", deriveAuditKey, "DROP TRIGGER fail_write");
-    await expectCount(mcp, 5);
+    await restart();
+    await expectCount(await connect((await mintHealthAggregateToken(session)).token), 5);
   });
 
   it("accepts only the metric argument", async () => {

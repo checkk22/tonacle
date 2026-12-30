@@ -25,6 +25,11 @@ export const SCENARIO_IDS = Object.freeze([
   "B10",
   "B11",
   "B12",
+  "B13",
+  "B14",
+  "B15",
+  "B16",
+  "B17",
   "C1",
   "D1",
   "D2",
@@ -246,7 +251,7 @@ export const MUTANTS = Object.freeze([
     id: "mqtt-crash-on-audit-fail",
     bin: "dist/harness/fixtures/vaults/mutants/mqtt-crash-on-audit-fail/cli.js",
     scenarios: ["F6"],
-    reason: "serve must survive reject audit abort",
+    reason: "serve must exit on reject audit abort",
   },
   {
     id: "ingest-audit-after-commit",
@@ -373,13 +378,56 @@ export const MUTANTS = Object.freeze([
     id: "reset-audit-skips-archive-hash",
     bin: "dist/harness/fixtures/vaults/mutants/reset-audit-skips-archive-hash/cli.js",
     scenarios: ["B11"],
-    reason: "archived_audit_sha256 recorded",
+    // Omitting the hash makes verify-audit/open refuse the cited archive (R3).
+    reason: "verify-audit failed",
   },
   {
     id: "skip-audit-runtime-tip-check",
     bin: "dist/harness/fixtures/vaults/mutants/skip-audit-runtime-tip-check/cli.js",
     scenarios: ["B12"],
     reason: "ingest after live audit tip tamper",
+  },
+  {
+    id: "mcp-audited-before-append",
+    bin: "dist/harness/fixtures/vaults/mutants/mcp-audited-before-append/cli.js",
+    scenarios: ["B12"],
+    reason: "mcp tip desync stops serve",
+  },
+  {
+    id: "skip-audit-journal-io-desync",
+    bin: "dist/harness/fixtures/vaults/mutants/skip-audit-journal-io-desync/cli.js",
+    scenarios: ["B13"],
+    reason: "ingest after journal rename-over",
+  },
+  {
+    id: "skip-reset-archive-hash-verify",
+    bin: "dist/harness/fixtures/vaults/mutants/skip-reset-archive-hash-verify/cli.js",
+    scenarios: ["B14"],
+    reason: "verify-audit after archive tamper",
+  },
+  {
+    id: "follow-vault-symlinks",
+    bin: "dist/harness/fixtures/vaults/mutants/follow-vault-symlinks/cli.js",
+    scenarios: ["B15"],
+    reason: "serve started but should have been refused",
+  },
+  {
+    id: "refuse-missing-audit-reset",
+    bin: "dist/harness/fixtures/vaults/mutants/refuse-missing-audit-reset/cli.js",
+    scenarios: ["B16"],
+    reason: "reset-audit with missing audit.db",
+  },
+  {
+    id: "reset-intact-audit-chain",
+    bin: "dist/harness/fixtures/vaults/mutants/reset-intact-audit-chain/cli.js",
+    scenarios: ["B17"],
+    reason: "reset-audit on intact chain",
+  },
+  {
+    id: "unquoted-audit-chain-datadir",
+    bin: "dist/harness/fixtures/vaults/mutants/unquoted-audit-chain-datadir/cli.js",
+    scenarios: ["B9"],
+    reason: "tonacle admin reset-audit --acknowledge-loss --data-dir '",
   },
 ]);
 

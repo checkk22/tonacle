@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CLOSED_DOMAINS, DATA_FILES } from "../contracts/domain.js";
@@ -36,11 +36,14 @@ export function assertDataDirPathSafe(dataDir: string): void {
   }
 }
 
-/** Present = regular file with size > 0 (empty stubs count as missing). */
+/**
+ * Present = regular file with size > 0 (empty stubs count as missing).
+ * Uses lstat: symlinks are refused even when the target is a valid DB.
+ */
 export function vaultFilePresent(filePath: string): boolean {
   if (!existsSync(filePath)) return false;
   try {
-    const st = statSync(filePath);
+    const st = lstatSync(filePath);
     return st.isFile() && st.size > 0;
   } catch {
     return false;
@@ -91,7 +94,7 @@ export function auditChainNotAuthenticMessage(
     "Copy the data directory before any recovery action.",
     "Restore a cold backup of the data directory.",
     "If none is available, run:",
-    `tonacle admin reset-audit --acknowledge-loss --data-dir ${dataDir} --master-key-file <key>.`,
+    `tonacle admin reset-audit --acknowledge-loss --data-dir ${shellSingleQuote(dataDir)} --master-key-file <key>.`,
     "That command archives the broken audit journal as audit.db.broken-<timestamp> and starts a new chain; domain data is preserved.",
   ].join(" ");
 }

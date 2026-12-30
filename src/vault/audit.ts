@@ -1,4 +1,6 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import path from "node:path";
 import {
   AUDIT_GENESIS,
   auditChainPayload,
@@ -15,6 +17,79 @@ export class AuditStateDesyncError extends Error {
   constructor() {
     super("audit tip or count desynchronized");
     this.name = "AuditStateDesyncError";
+  }
+}
+
+export const AUDIT_RESET_ARCHIVE_ALTERED =
+  "audit reset archive missing or altered";
+
+export const AUDIT_JOURNAL_INTACT = "journal intègre, rien à réinitialiser";
+
+type JournalIdentity = { dev: number; ino: number };
+
+/** Refuse rename-over / unlink / truncate-0 of the live audit journal path. */
+export function assertAuditJournalUsable(
+  auditPath: string,
+  expected?: JournalIdentity,
+): JournalIdentity {
+  let st;
+  try {
+    st = lstatSync(auditPath);
+  } catch {
+    throw new AuditStateDesyncError();
+  }
+  if (!st.isFile() || st.size === 0) throw new AuditStateDesyncError();
+  if (expected !== undefined && (st.dev !== expected.dev || st.ino !== expected.ino)) {
+    throw new AuditStateDesyncError();
+  }
+  return { dev: st.dev, ino: st.ino };
+}
+
+/**
+ * Re-hash every `archived_as` cited by an `audit_reset` row. Missing file,
+ * non-regular (symlink), or content mismatch → refuse.
+ */
+export function assertResetArchivesIntact(
+  dataDir: string,
+  rows: readonly { token_id: string }[],
+): void {
+  for (const row of rows) {
+    if (!String(row.token_id).startsWith("audit_reset:")) continue;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(String(row.token_id).slice("audit_reset:".length));
+    } catch {
+      throw new Error(AUDIT_RESET_ARCHIVE_ALTERED);
+    }
+    if (payload === null || typeof payload !== "object") {
+      throw new Error(AUDIT_RESET_ARCHIVE_ALTERED);
+    }
+    const archived_as = (payload as { archived_as?: unknown }).archived_as;
+    const sha = (payload as { archived_audit_sha256?: unknown }).archived_audit_sha256;
+    if (archived_as === null || archived_as === undefined) continue;
+    if (typeof archived_as !== "string" || typeof sha !== "string") {
+      throw new Error(AUDIT_RESET_ARCHIVE_ALTERED);
+    }
+    if (
+      archived_as.length === 0 ||
+      archived_as.includes("/") ||
+      archived_as.includes("\\") ||
+      archived_as.includes("\0") ||
+      archived_as === "." ||
+      archived_as === ".."
+    ) {
+      throw new Error(AUDIT_RESET_ARCHIVE_ALTERED);
+    }
+    const file = path.join(dataDir, archived_as);
+    let st;
+    try {
+      st = lstatSync(file);
+    } catch {
+      throw new Error(AUDIT_RESET_ARCHIVE_ALTERED);
+    }
+    if (!st.isFile()) throw new Error(AUDIT_RESET_ARCHIVE_ALTERED);
+    const dig = createHash("sha256").update(readFileSync(file)).digest("hex");
+    if (dig !== sha) throw new Error(AUDIT_RESET_ARCHIVE_ALTERED);
   }
 }
 
@@ -178,7 +253,14 @@ export function openAuditLog(
   db: SealedSqlCipherDb,
   macKey: Uint8Array,
   control: SealedSqlCipherDb,
-  opts: { seedTip?: boolean; repairAnchor?: boolean } = {},
+  opts: {
+    seedTip?: boolean;
+    repairAnchor?: boolean;
+    /** Live journal path — identity checked before each serve-time write. */
+    auditPath?: string;
+    /** When set, verify() re-hashes every archived_as cited by audit_reset. */
+    dataDir?: string;
+  } = {},
 ): AuditLog {
   const mac = (entry: Omit<AuditEntry, "hmac">) =>
     createHmac("sha256", macKey).update(auditChainPayload(entry)).digest("hex");
@@ -191,6 +273,9 @@ export function openAuditLog(
 
   /** Once an anchor write fails after a durable audit row, refuse more audited ops. */
   let fenceWrites = false;
+
+  let journalId: JournalIdentity | undefined =
+    opts.auditPath !== undefined ? assertAuditJournalUsable(opts.auditPath) : undefined;
 
   // In-process expectation: rollback/rewrite is a desync. Authentic forward
   // progress from another process (e.g. admin import while serve runs) is
@@ -223,35 +308,51 @@ export function openAuditLog(
       if (fenceWrites) {
         throw new Error("audit writes blocked after anchor failure; restart required");
       }
-      // Log first: the append is the durable record, written before any data return.
-      // The anchor follows in control.db. The two files cannot share a transaction
-      // (ATTACH stays unavailable on the sealed handle). A crash between them leaves
-      // a verified chain ahead of the witness, which open repairs within a bound.
-      // The opposite order would make that crash look like a truncated log.
-      db.appendAuditEntry((head, tip) => {
-        syncExpectationOrDesync(head, tip);
-        const prev_hmac = head?.hmac ?? AUDIT_GENESIS;
-        // Refuse to extend a tampered chain: appending would overwrite the tip.
-        if (tip !== prev_hmac || (head && !authentic(head))) {
-          throw new Error("audit chain broken");
+      if (opts.auditPath !== undefined) {
+        try {
+          journalId = assertAuditJournalUsable(opts.auditPath, journalId);
+        } catch (err) {
+          if (err instanceof AuditStateDesyncError) throw err;
+          throw new AuditStateDesyncError();
         }
-        const entry = { id: (head?.id ?? 0) + 1, decision, token_id, ts, prev_hmac };
-        return { ...entry, hmac: mac(entry) };
-      });
-      const state = db.auditLogState();
-      if (state.tip === undefined) {
-        fenceWrites = true;
-        throw new Error("audit tip missing");
       }
       try {
-        control.writeAuditAnchor(state.count, state.tip);
+        // Log first: the append is the durable record, written before any data return.
+        // The anchor follows in control.db. The two files cannot share a transaction
+        // (ATTACH stays unavailable on the sealed handle). A crash between them leaves
+        // a verified chain ahead of the witness, which open repairs within a bound.
+        // The opposite order would make that crash look like a truncated log.
+        db.appendAuditEntry((head, tip) => {
+          syncExpectationOrDesync(head, tip);
+          const prev_hmac = head?.hmac ?? AUDIT_GENESIS;
+          // Refuse to extend a tampered chain: appending would overwrite the tip.
+          if (tip !== prev_hmac || (head && !authentic(head))) {
+            throw new Error("audit chain broken");
+          }
+          const entry = { id: (head?.id ?? 0) + 1, decision, token_id, ts, prev_hmac };
+          return { ...entry, hmac: mac(entry) };
+        });
+        const state = db.auditLogState();
+        if (state.tip === undefined) {
+          fenceWrites = true;
+          throw new Error("audit tip missing");
+        }
+        try {
+          control.writeAuditAnchor(state.count, state.tip);
+        } catch (err) {
+          fenceWrites = true;
+          throw err;
+        }
+        expectedCount = state.count;
+        expectedTip = state.tip;
+        return { decision, token_id, ts };
       } catch (err) {
-        fenceWrites = true;
+        if (err instanceof AuditStateDesyncError) throw err;
+        // During serve (auditPath set): rename-over / unlink / truncate / SQLite
+        // I/O on the journal is a desync and must stop the process.
+        if (opts.auditPath !== undefined) throw new AuditStateDesyncError();
         throw err;
       }
-      expectedCount = state.count;
-      expectedTip = state.tip;
-      return { decision, token_id, ts };
   };
 
   return {
@@ -284,6 +385,13 @@ export function openAuditLog(
       const resets = anchor?.reset_count ?? 0;
       if (!resetChainLooksIntact(rows, resets)) {
         return { ok: false, reason: "chain_broken" };
+      }
+      if (opts.dataDir !== undefined) {
+        try {
+          assertResetArchivesIntact(opts.dataDir, rows);
+        } catch {
+          return { ok: false, reason: "chain_broken" };
+        }
       }
       return {
         ok: true,

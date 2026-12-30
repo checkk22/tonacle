@@ -42,6 +42,7 @@ import {
   runTonacle,
   scenarioTest,
   seedHomeStatePoints,
+  waitForServeExit,
   withMcpSession,
   withMqttBroker,
   withTempServer,
@@ -347,7 +348,7 @@ describe("Scenario F — MQTT ingest bridge", () => {
   });
 
   scenarioTest(
-    "F6: audit abort on reject leaves serve alive and stores nothing",
+    "F6: audit abort on reject stops serve and stores nothing",
     async () => {
       await withMqttBroker(async (broker) => {
         await withWorkspace(async (ws) => {
@@ -372,15 +373,30 @@ describe("Scenario F — MQTT ingest bridge", () => {
               });
               await publishMqttRaw(broker.url, HARNESS_MQTT_TOPIC, "not-json", auth);
               await delay(1_000);
-              assertEqual(
+              assertNotEqual(
                 server.process.exitCode,
                 null,
-                "serve must survive reject audit abort",
+                "serve must exit on reject audit abort",
+              );
+              assertEqual(
+                server.stderr.includes("audit tip or count desynchronized"),
+                true,
+                "stderr names tip desync after reject audit abort",
               );
               dropAuditInsertAbort({
                 dataDir: ws.dataDir,
                 masterKeyFile: ws.masterKeyFile,
               });
+            },
+          );
+          await withTempServer(
+            {
+              dataDir: ws.dataDir,
+              masterKeyFile: ws.masterKeyFile,
+              readyFile: ws.readyFile + ".f6-reopen",
+              mqttConfigFile: mqttFile,
+            },
+            async (server) => {
               const policy = healthAggregatePolicy();
               const policyFile = writePolicyFile(ws.root, policy);
               const minted = await mintMcpToken({
@@ -609,9 +625,12 @@ describe("Scenario F — MQTT ingest bridge", () => {
   );
 
   scenarioTest(
-    "F9: /ingest audit abort returns 500 and stores nothing",
+    "F9: /ingest audit abort returns 500, stops serve, and stores nothing",
     async () => {
       await withWorkspace(async (ws) => {
+        let ingestTok = {
+          token: "",
+        };
         await withTempServer(
           {
             dataDir: ws.dataDir,
@@ -619,7 +638,7 @@ describe("Scenario F — MQTT ingest bridge", () => {
             readyFile: ws.readyFile,
           },
           async (server) => {
-            const ingestTok = await mintIngestToken({
+            ingestTok = await mintIngestToken({
               dataDir: ws.dataDir,
               masterKeyFile: ws.masterKeyFile,
               domain: "health",
@@ -637,10 +656,25 @@ describe("Scenario F — MQTT ingest bridge", () => {
               metrics: { heart_rate: 72 },
             });
             assertEqual(res.status, 500, "audit abort must yield HTTP 500");
+            await waitForServeExit(server);
+            assertEqual(
+              server.stderr.includes("audit tip or count desynchronized"),
+              true,
+              "serve must exit on ingest audit abort",
+            );
             dropAuditInsertAbort({
               dataDir: ws.dataDir,
               masterKeyFile: ws.masterKeyFile,
             });
+          },
+        );
+        await withTempServer(
+          {
+            dataDir: ws.dataDir,
+            masterKeyFile: ws.masterKeyFile,
+            readyFile: ws.readyFile + ".f9-reopen",
+          },
+          async (server) => {
             // Fill to just under the publish grid when the aborted row was rolled
             // back (4 points). A mutant that stored before audit would reach 5 and
             // publish — expectOpaqueDenial below catches that fail-open.

@@ -5,8 +5,12 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
+  truncateSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createHash, createHmac } from "node:crypto";
@@ -371,4 +375,64 @@ export function assertAuditResetArchiveFields(payload: Record<string, unknown>):
     throw new Error("first_broken_index recorded");
   }
   return sha;
+}
+
+/** Live-serve journal file attacks (R2): unlink / rename-over / truncate-0. */
+export function breakAuditJournalFile(
+  dataDir: string,
+  op: "unlink" | "rename-over" | "truncate-zero",
+): void {
+  const file = dbPath(dataDir, "audit");
+  if (op === "unlink") {
+    unlinkSync(file);
+    return;
+  }
+  if (op === "truncate-zero") {
+    truncateSync(file, 0);
+    return;
+  }
+  renameSync(file, `${file}.bak`);
+  writeFileSync(file, Buffer.alloc(64, 0x41), { mode: 0o600 });
+}
+
+/** Replace a vault DB with a symlink to a copy (R4). */
+export function replaceVaultDbWithSymlink(
+  dataDir: string,
+  name: "health" | "audit",
+): void {
+  const file = dbPath(dataDir, name);
+  const target = `${file}.real`;
+  renameSync(file, target);
+  symlinkSync(target, file);
+}
+
+/** Corrupt the bytes of a broken-audit archive cited by audit_reset (R3). */
+export function tamperBrokenAuditArchive(dataDir: string): void {
+  const names = readdirSync(dataDir).filter((n) => n.startsWith("audit.db.broken-"));
+  if (names.length === 0) throw new Error("no broken audit archive to tamper");
+  const name = names[0];
+  if (name === undefined) throw new Error("no broken audit archive to tamper");
+  const file = path.join(dataDir, name);
+  const bytes = Buffer.from(readFileSync(file));
+  bytes[0] = bytes[0]! ^ 0xff;
+  writeFileSync(file, bytes);
+}
+
+/** Scenario-safe checks for reset-audit reason: missing (R5). */
+export function assertAuditResetMissingFields(payload: Record<string, unknown>): void {
+  if (payload["reason"] !== "missing") {
+    throw new Error("reason missing");
+  }
+  if (payload["archived_as"] !== null) {
+    throw new Error("archived_as null");
+  }
+  if (payload["archived_audit_sha256"] !== null) {
+    throw new Error("sha null");
+  }
+  if (typeof payload["expected_anchor_entry_count"] !== "number") {
+    throw new Error("expected_anchor_entry_count recorded");
+  }
+  if (typeof payload["expected_anchor_tip_hmac"] !== "string") {
+    throw new Error("expected_anchor_tip_hmac recorded");
+  }
 }

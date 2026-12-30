@@ -28,6 +28,10 @@ export type VaultPaths = {
   mutations: VaultMutations;
   /** In-process audit tip/count expectation for runtime desync detection. */
   runtimeAuditExpect?: { count: number; tip: string };
+  /** Inode identity of audit.db at serve open (rename-over / unlink detection). */
+  runtimeAuditJournal?: { dev: number; ino: number };
+  /** Set when MCP hit AuditStateDesyncError (may be swallowed by the SDK). */
+  pendingAuditDesync?: boolean;
 };
 
 /** Product migration SQL — single source under src/storage/migrations/. */

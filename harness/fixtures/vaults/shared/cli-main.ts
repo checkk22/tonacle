@@ -21,6 +21,7 @@ import {
   resetAuditWithArchive,
   seedRuntimeAuditExpect,
   verifyAuditChain,
+  verifyFixtureResetArchives,
 } from "./audit-log.js";
 import {
   ingest,
@@ -57,19 +58,27 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function vaultFilePresent(filePath: string): boolean {
+function vaultFilePresent(
+  filePath: string,
+  mutations: VaultMutations = {},
+): boolean {
   if (!existsSync(filePath)) return false;
   try {
-    const st = statSync(filePath);
+    const st = mutations.followVaultSymlinks
+      ? statSync(filePath)
+      : lstatSync(filePath);
     return st.isFile() && st.size > 0;
   } catch {
     return false;
   }
 }
 
-function missingFixtureVaultFiles(dataDir: string): string[] {
+function missingFixtureVaultFiles(
+  dataDir: string,
+  mutations: VaultMutations = {},
+): string[] {
   return REQUIRED_FIXTURE_FILES.filter(
-    (name) => !vaultFilePresent(path.join(dataDir, name)),
+    (name) => !vaultFilePresent(path.join(dataDir, name), mutations),
   );
 }
 
@@ -77,8 +86,20 @@ function fixtureVaultTouched(dataDir: string): boolean {
   return REQUIRED_FIXTURE_FILES.some((name) => existsSync(path.join(dataDir, name)));
 }
 
-function fixtureVaultComplete(dataDir: string): boolean {
-  return missingFixtureVaultFiles(dataDir).length === 0;
+function fixtureVaultComplete(
+  dataDir: string,
+  mutations: VaultMutations = {},
+): boolean {
+  return missingFixtureVaultFiles(dataDir, mutations).length === 0;
+}
+
+function auditMissingOnlyForReset(
+  dataDir: string,
+  mutations: VaultMutations,
+): boolean {
+  if (mutations.refuseMissingAuditReset) return false;
+  const missing = missingFixtureVaultFiles(dataDir, mutations);
+  return missing.length === 1 && missing[0] === DATA_FILES.audit;
 }
 
 type LifeResource = { name: string; release: () => void | Promise<void> };
@@ -311,9 +332,9 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   });
 
   const master = readMasterKey(argv);
-  if (fixtureVaultTouched(dataDir) && !fixtureVaultComplete(dataDir)) {
+  if (fixtureVaultTouched(dataDir) && !fixtureVaultComplete(dataDir, mutations)) {
     throw new Error(
-      `incomplete vault in ${shellSingleQuote(dataDir)}; missing: ${missingFixtureVaultFiles(dataDir).join(", ")}`,
+      `incomplete vault in ${shellSingleQuote(dataDir)}; missing: ${missingFixtureVaultFiles(dataDir, mutations).join(", ")}`,
     );
   }
   const vp = loadVault(dataDir, master, mutations);
@@ -325,17 +346,23 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
         diagnosis.reason === "chain_broken"
           ? ` (first broken index: ${diagnosis.first_broken_index})`
           : "";
+      const dirArg = mutations.unquotedAuditChainDataDir
+        ? dataDir
+        : shellSingleQuote(dataDir);
       throw new Error(
         [
           `audit chain is not authentic${indexPart}.`,
           "Copy the data directory before any recovery action.",
           "Restore a cold backup of the data directory.",
           "If none is available, run:",
-          `tonacle admin reset-audit --acknowledge-loss --data-dir ${dataDir} --master-key-file <key>.`,
+          `tonacle admin reset-audit --acknowledge-loss --data-dir ${dirArg} --master-key-file <key>.`,
           "That command archives the broken audit journal as audit.db.broken-<timestamp> and starts a new chain; domain data is preserved.",
         ].join(" "),
       );
     }
+  }
+  if (!mutations.skipResetArchiveHashVerify) {
+    verifyFixtureResetArchives(vp);
   }
   life.push({
     name: "vault",
@@ -392,7 +419,9 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
 
   if (mqttConfigPath) {
     const cfg = parseFixtureMqttConfig(readFixtureMqttConfigFile(mqttConfigPath), mutations);
-    const bridge = startFixtureMqttBridge(vp, cfg, mutations);
+    const bridge = startFixtureMqttBridge(vp, cfg, mutations, {
+      onAuditDesync: () => shutdown(1),
+    });
     mqttStop = () => bridge.stop();
     life.push({
       name: "mqtt",
@@ -514,9 +543,12 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
         `no vault in ${shellSingleQuote(dataDir)}; create one with tonacle serve --data-dir ${shellSingleQuote(dataDir)}`,
       );
     }
-    if (!fixtureVaultComplete(dataDir)) {
+    if (
+      !fixtureVaultComplete(dataDir, mutations) &&
+      !(sub === "reset-audit" && auditMissingOnlyForReset(dataDir, mutations))
+    ) {
       throw new Error(
-        `incomplete vault in ${shellSingleQuote(dataDir)}; missing: ${missingFixtureVaultFiles(dataDir).join(", ")}`,
+        `incomplete vault in ${shellSingleQuote(dataDir)}; missing: ${missingFixtureVaultFiles(dataDir, mutations).join(", ")}`,
       );
     }
   }
@@ -580,6 +612,12 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
     return;
   }
   if (sub === "verify-audit") {
+    try {
+      verifyFixtureResetArchives(vp);
+    } catch {
+      process.stdout.write(`${JSON.stringify({ ok: false, reason: "chain_broken" })}\n`);
+      process.exit(1);
+    }
     const result = verifyAuditChain(vp);
     if (result.ok) {
       process.stdout.write(`${JSON.stringify({ ok: true, entries: result.entries })}\n`);

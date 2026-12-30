@@ -170,6 +170,40 @@ export type VaultMutations = {
    * (targets scenario B12).
    */
   skipAuditRuntimeTipCheck?: boolean;
+  /**
+   * MCP marks audited=true before append and swallows AuditStateDesyncError
+   * (targets scenario B12 / finding B1).
+   */
+  mcpAuditedBeforeAppend?: boolean;
+  /**
+   * Serve ignores journal unlink/rename/truncate and SQLite I/O as desync
+   * (targets scenario B13).
+   */
+  skipAuditJournalIoDesync?: boolean;
+  /**
+   * Open/verify-audit skip re-hashing archived_as cited by audit_reset
+   * (targets scenario B14).
+   */
+  skipResetArchiveHashVerify?: boolean;
+  /**
+   * vaultFilePresent follows symlinks via statSync (targets scenario B15).
+   */
+  followVaultSymlinks?: boolean;
+  /**
+   * reset-audit still refuses when only audit.db is missing
+   * (targets scenario B16).
+   */
+  refuseMissingAuditReset?: boolean;
+  /**
+   * reset-audit still accepts an intact authentic chain
+   * (targets scenario B17).
+   */
+  resetIntactAuditChain?: boolean;
+  /**
+   * Inauthentic-chain refuse message injects the raw dataDir without shell quotes
+   * (targets scenario B9 / finding D1).
+   */
+  unquotedAuditChainDataDir?: boolean;
 };
 
 export type RuntimeAuditExpect = {
