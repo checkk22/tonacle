@@ -10,6 +10,7 @@ import {
   revoke,
   verifyAuditChain,
 } from "./ops.js";
+import { importAppleHealth } from "./apple-health.js";
 import { importCsv } from "./csv-week.js";
 import { handleMcpHttp } from "./mcp-http.js";
 import type { Domain, McpTokenPolicy } from "../../../lib/contract.js";
@@ -208,6 +209,26 @@ function cmdAdmin(argv: string[], mutations: VaultMutations): void {
   if (sub === "import-csv") {
     const arg = (name: string) => flag(rest, name) ?? "";
     const result = importCsv(vp, arg("--domain") as Domain, arg("--source"), arg("--sensitivity"), arg("--file"));
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return;
+  }
+  if (sub === "import-apple-health") {
+    const source = flag(rest, "--source") ?? "apple-health";
+    const fileFlag = flag(rest, "--file");
+    const taken = new Set<string>();
+    for (const name of ["--data-dir", "--master-key-file", "--master-key-fd", "--source", "--file"]) {
+      const v = flag(rest, name);
+      if (v !== undefined) taken.add(v);
+    }
+    const positional = [...rest].reverse().find((a) => !a.startsWith("--") && !taken.has(a));
+    const file = positional ?? fileFlag;
+    if (!file) throw new Error("import-apple-health requires an export path");
+    const result = importAppleHealth(
+      vp,
+      source,
+      file,
+      vp.mutations.skipPersistAppleHealth ? { skipPersistAppleHealth: true } : {},
+    );
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }

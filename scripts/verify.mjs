@@ -129,6 +129,12 @@ const MUTANTS = [
     reason:
       'week series mismatch: got [{"count":8,"avg":159.875,"bucket":"2024-W45"}] expected [{"count":7,"avg":40,"bucket":"2024-W45"}]',
   },
+  {
+    id: "apple-health-no-store",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-no-store/cli.js",
+    target: "E1",
+    reason: "MCP call expected success; got denial",
+  },
 ];
 
 function collectFailedAssertions(vitestJson) {

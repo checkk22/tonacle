@@ -4,8 +4,8 @@
 
 Coffre de données personnelles souverain et local-first (AGPL-3.0-only).
 
-- **Tranche 1** : binaire `tonacle` (`serve` / `admin`), ingestion HTTP et import CSV de métriques, passerelle MCP Streamable HTTP en lecture agrégée (globale ou hebdomadaire), jetons hachés dans `control.db`, audit chaîné HMAC, révocation.
-- Harnais boîte noire (13 scénarios) + matrice de mutants.
+- **Tranche 1** : binaire `tonacle` (`serve` / `admin`), ingestion HTTP, import CSV et import Apple Health, passerelle MCP Streamable HTTP en lecture agrégée (globale ou hebdomadaire), jetons hachés dans `control.db`, audit chaîné HMAC, révocation.
+- Harnais boîte noire (scénarios A–E) + matrice de mutants.
 
 ```bash
 npm ci
@@ -90,6 +90,39 @@ Le fichier commence par l'en-tête exact `occurred_at,metric,value`, sans guille
 Une seule ligne invalide annule tout l'import. Un point déjà importé avec la même clé `(source, metric, occurred_at)`, la même valeur et la même sensibilité effective est ignoré ; tout autre écart (valeur ou sensibilité) fait échouer l'import, sans modifier le point en place. Cette unicité ne concerne que les points importés : `/ingest` reste en ajout seul, donc une mesure reçue par les deux voies compte deux fois. Chaque tentative est inscrite dans l'audit sous l'identifiant `admin:import-csv`.
 
 `/ingest` applique la même validation d'horodatage que l'import, refuse les noms de métrique hors grammaire, et stocke la forme UTC. L'import indique aussi `excluded_frozen` : points nouvellement stockés exclus pour au moins une politique (la semaine ISO est déjà figée sous une clé). Un jeton qui n'a pas encore gelé cette semaine peut encore les publier.
+
+## Importer un export Apple Health (démo montre → agrégat → Claude)
+
+Même coffre que ci-dessus (`D`, `V`, `tonacle`, `serve` sur le port 8787). Placez un `export.xml` (ou `export.zip` contenant `export.xml`) — jamais de vraies données dans les exemples du dépôt.
+
+```bash
+node dist/src/cli.js serve "${V[@]}" --http-port 8787 &
+PID=$!; sleep 1
+
+# Streaming XML (pas de chargement entier) ; types HealthKit hors table fermée ignorés.
+tonacle admin import-apple-health "${V[@]}" --source montre-demo "$D/export.xml"
+# {"read":N,"imported":N,"duplicates":0,"ignored_by_type":{...},"rejected_by_reason":{...},"excluded_frozen":0}
+tonacle admin import-apple-health "${V[@]}" --source montre-demo "$D/export.xml"  # idempotent
+
+# Jeton MCP : une seule métrique, semaines figées — idéal pour un agent en lecture seule.
+# not_before doit être un lundi 00:00:00.000 UTC (ici le lundi de 2024-W45).
+jq -n '{domains:["health"],kinds:["metric"],allowed_fields:["value"],mode:"aggregate_only",
+        min_bucket_size:5,max_sensitivity:"secret",granularity:"week",
+        allowed_metrics:["heart_rate"],not_before:"2024-11-04T00:00:00.000Z",
+        expires_at:(now+3600|todate)}' > "$D/watch.json"
+MCP=$(tonacle admin mint-mcp-token "${V[@]}" --policy-file "$D/watch.json")
+mcp() {
+  curl -s "$URL/mcp" -H "Authorization: Bearer $(jq -r .token <<<"$MCP")" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":{\"metric\":\"$2\"}}}"
+}
+mcp health_aggregate heart_rate | jq -c '.result.structuredContent.buckets[]'
+mcp health_aggregate steps      # refus opaque (hors allowlist)
+tonacle admin verify-audit "${V[@]}"
+kill "$PID"
+```
+
+Correspondance fermée (extrait) : `HeartRate` → `heart_rate` (count/min), `RestingHeartRate` → `resting_heart_rate`, `StepCount` → `steps`, `BodyMass` → `body_mass` (kg ; lb/g convertis), `HeartRateVariabilitySDNN` → `hrv_sdnn` (ms), sommeil endormi → `sleep_minutes`. Types et unités inconnus : ignorés et comptés par type. Dates : `startDate` Apple (`yyyy-MM-dd HH:mm:ss ±HHmm`) → UTC. Bornes : fichier ≤ 2 GiB, ≤ 1 000 000 enregistrements mappés (exports montre réels). DTD / entités externes refusées. Même unicité `(source, metric, occurred_at)` que le CSV. Audit : `admin:import-apple-health`.
 
 ## Limites des agrégats
 

@@ -38,6 +38,8 @@ export const MAX_WEEK_BUCKETS = 52;
 export const MAX_ALLOWED_METRICS = 32;
 /** Audit `token_id` recorded for `admin import-csv`. */
 export const IMPORT_AUDIT_TOKEN_ID = "admin:import-csv";
+/** Audit `token_id` recorded for `admin import-apple-health`. */
+export const APPLE_HEALTH_AUDIT_TOKEN_ID = "admin:import-apple-health";
 
 /**
  * Strict ISO-8601 instant with timezone → canonical UTC (`…sssZ`), or undefined.
@@ -138,7 +140,7 @@ export const CRYPTO = {
  *     --http-host 127.0.0.1 --http-port 0 --ready-file <path>
  *   Forbidden: --master-key <value>, TONACLE_MASTER_KEY / MASTER_KEY env.
  *
- *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit|import-csv
+ *   tonacle admin mint-mcp-token|revoke-token|mint-ingest-token|verify-audit|import-csv|import-apple-health
  *
  *   Audit tamper for B5 is performed by the harness via direct SQLCipher file access
  *   with the HKDF-derived audit key (test-only). No product admin mutate subcommand.

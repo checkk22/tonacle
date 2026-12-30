@@ -35,6 +35,14 @@ export {
   mintWeekToken,
 } from "./csv-week.js";
 
+// Apple Health import
+export {
+  assertAppleHealthReport,
+  importAppleHealthExport,
+  writeSyntheticAppleHealth,
+} from "./apple-health.js";
+export { APPLE_HEALTH_AUDIT_TOKEN_ID } from "./contract.js";
+
 // Lifecycle
 export {
   positiveWitnessHealthRead,

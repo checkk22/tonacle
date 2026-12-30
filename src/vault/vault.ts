@@ -35,6 +35,11 @@ import { applyAuditMigration, applyControlMigration } from "../storage/migrate.j
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { openAuditLog } from "./audit.js";
 import {
+  APPLE_HEALTH_AUDIT_TOKEN_ID,
+  AppleHealthImportError,
+  parseAppleHealthExport,
+} from "./apple-health-parse.js";
+import {
   CsvImportError,
   IMPORT_AUDIT_TOKEN_ID,
   parseMetricCsv,
@@ -329,6 +334,56 @@ export function openVault(dataDir: string, master: Uint8Array) {
     }
   }
 
+  /**
+   * Local Apple Health export import (streaming XML). Domain is always `health`.
+   * Sensitivity comes from the closed type map (then the domain floor).
+   * `excluded_frozen` is the same storage counter as CSV import.
+   */
+  async function importAppleHealth(opts: { source: string; file: string }) {
+    const log = (decision: AuditDecision) => {
+      audit.appendNow({
+        decision,
+        token_id: APPLE_HEALTH_AUDIT_TOKEN_ID,
+        ts: new Date().toISOString(),
+      });
+    };
+    try {
+      if (opts.source.length === 0 || opts.source.length > 128) {
+        throw new AppleHealthImportError("invalid --source");
+      }
+      const parsed = await parseAppleHealthExport(opts.file);
+      const domain = "health" as const;
+      const records = parsed.rows.map((row) => {
+        const sensitivity = applySensitivityFloor(domain, "metric", row.sensitivity).value;
+        return {
+          kind: "metric" as const,
+          id: randomUUID(),
+          sensitivity,
+          source: opts.source,
+          occurred_at: row.occurred_at,
+          fields: { metric: row.metric, value: row.value, ts: row.occurred_at },
+        };
+      });
+      const counts = store.importRecords(
+        store.handle(domain),
+        records,
+        () => new AppleHealthImportError("conflicting value for an existing point"),
+        () => log("allow"),
+      );
+      return {
+        read: parsed.read,
+        imported: counts.imported,
+        duplicates: counts.skipped,
+        ignored_by_type: parsed.ignored_by_type,
+        rejected_by_reason: parsed.rejected_by_reason,
+        excluded_frozen: counts.excluded_frozen,
+      };
+    } catch (err) {
+      log("deny");
+      throw err instanceof AppleHealthImportError ? err : new AppleHealthImportError("import failed");
+    }
+  }
+
   return {
     store,
     audit,
@@ -337,6 +392,7 @@ export function openVault(dataDir: string, master: Uint8Array) {
     aggregate,
     ingestEvent,
     importCsv,
+    importAppleHealth,
     close() {
       store.close();
       auditDb.close();
