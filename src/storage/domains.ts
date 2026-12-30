@@ -33,6 +33,7 @@ export type AnyDomainDb = { [D in Domain]: DomainDb<D> }[Domain];
 
 export type DomainStore = DomainStoragePort<Domain> & {
   handle(domain: Domain): AnyDomainDb;
+  listDistinctSources(domain: Domain): string[];
   metricStats(
     db: AnyDomainDb,
     metric: string,
@@ -178,6 +179,9 @@ export function openDomainStore(
 
   return {
     handle,
+    listDistinctSources(domain) {
+      return connection(handle(domain)).listDistinctSources();
+    },
     async open(domain) {
       return handle(domain);
     },

@@ -34,6 +34,19 @@ export function deriveAuditKey(master: string): Buffer {
   );
 }
 
+/** SQLCipher key for product control.db — info `tonacle-control`. */
+export function deriveControlKey(master: string): Buffer {
+  return Buffer.from(
+    hkdfSync(
+      "sha256",
+      Buffer.from(master, "utf8"),
+      Buffer.from(CRYPTO.hkdfSalt, "utf8"),
+      Buffer.from("tonacle-control", "utf8"),
+      32,
+    ),
+  );
+}
+
 /** Prove SQLCipher key isolation across domain DB files. */
 export function assertDistinctDomainKeys(
   dataDir: string,

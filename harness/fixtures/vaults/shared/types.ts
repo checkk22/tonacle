@@ -46,6 +46,24 @@ export type VaultMutations = {
    * origin-tagged as Apple Health derived (targets E3).
    */
   replaceWithoutDerivedOrigin?: boolean;
+  /** Accept reserved source `apple-health` on CSV import (targets E3). */
+  acceptReservedAppleHealthSource?: boolean;
+  /** Open a vault whose stored sources are not canonical (targets E5). */
+  skipCanonicalSourceCheck?: boolean;
+  /**
+   * Write the `replaced=N` Apple Health audit entry after the domain commit
+   * instead of before (targets E4).
+   */
+  appleHealthReplaceAuditAfterCommit?: boolean;
+  /** Accept any casing of the ExportDate tag (targets E4). */
+  ignoreExportDateTagCase?: boolean;
+  /** Future ExportDate deny without export/server clocks (targets E4). */
+  plainFutureExportDateMessage?: boolean;
+  /**
+   * Build `/ingest` import keys and the conflict budget from the raw wire
+   * source instead of the canonical form (targets F10).
+   */
+  ingestRawSourceKey?: boolean;
   /**
    * MQTT: store invalid payloads as zeroed points and skip reject audits
    * (targets scenario F1).

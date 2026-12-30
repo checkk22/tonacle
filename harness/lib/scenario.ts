@@ -28,6 +28,7 @@ export {
   assertExactWeekSeries,
   assertImportCounts,
   assertImportRejected,
+  assertImportSourceRejected,
   assertNoCsvLeak,
   csvLines,
   currentWeekCsvLines,
@@ -37,14 +38,27 @@ export {
 
 // Apple Health import
 export {
+  appleHealthXmlHeader,
+  assertLastAppleHealthAuditDecision,
+  assertAppleHealthDuplicates,
   assertAppleHealthImportConflict,
+  assertAppleHealthImportFailed,
+  assertAppleHealthImportRejected,
+  assertPreNormalizationVaultRefused,
   assertAppleHealthImported,
+  assertAppleHealthReplaced,
   assertAppleHealthReport,
+  assertAppleHealthStaleSkipped,
+  emptyExcludedDays,
   importAppleHealthExport,
+  writeAppleHealthDailySteps,
   writeAppleHealthHeartRateConflict,
+  writeAppleHealthRawXml,
   writeSyntheticAppleHealth,
   writeSyntheticAppleHealthDedupe,
 } from "./apple-health.js";
+export { plantNonCanonicalIngestToken, plantRawAppleHealthMetric } from "./health-disk.js";
+export { verifyAudit } from "./cli.js";
 export { APPLE_HEALTH_AUDIT_TOKEN_ID } from "./contract.js";
 
 // Lifecycle
@@ -55,6 +69,7 @@ export {
   withOpenMcp,
   assertServeRefusesToStart,
   withTempServer,
+  withAuditWritesBlocked,
   withVaultSession,
   withWorkspace,
 } from "./lifecycle.js";

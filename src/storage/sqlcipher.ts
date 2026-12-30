@@ -96,6 +96,16 @@ export type ImportCounts = {
    * older than or equal to the ExportDate that produced the stored total.
    */
   stale_export_skipped: number;
+  /**
+   * Derived-daily keys whose existing row is a raw (non-origin-tagged) point.
+   * The raw value is kept; `--allow-older-export` never overrides this.
+   */
+  manual_point_kept: number;
+  /**
+   * Derived-daily keys rewritten because `--allow-older-export` accepted an
+   * older or equal ExportDate. Always 0 unless that flag is set.
+   */
+  forced_older: number;
 };
 
 /** Provenance for an Apple Health derived daily total (origin-tagged in SQL). */
@@ -103,6 +113,8 @@ export type DerivedDailyOrigin = {
   readonly localDay: string;
   /** Canonical UTC ExportDate instant that produced this total. */
   readonly exportAt: string;
+  /** When true, an older/equal ExportDate may replace this derived day. */
+  readonly allowOlder?: boolean;
 };
 
 export type ImportMetricPoint = {
@@ -265,6 +277,8 @@ export type SealedSqlCipherDb = {
   insertToken(row: TokenRow): void;
   findTokenByHash(tokenHash: string): TokenRow | undefined;
   findTokenById(tokenId: string): TokenRow | undefined;
+  listTokenGrants(): { kind: string; grant_json: string }[];
+  listDistinctSources(): string[];
   revokeToken(tokenId: string): boolean;
   /** Run `fn` inside a single SQLite transaction on this sealed handle. */
   transaction<T>(fn: () => T): T;
@@ -406,6 +420,8 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     excluded_frozen: 0,
     replaced: 0,
     stale_export_skipped: 0,
+    manual_point_kept: 0,
+    forced_older: 0,
   });
 
   const acceptImportEntry = (
@@ -433,11 +449,9 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         point.series === "state" &&
         known.kind === "state" &&
         known.state_value === point.value;
-      if ((sameMetric || sameState) && known.sensitivity === row.sensitivity) {
-        counts.skipped += 1;
-        return;
-      }
-      // Replace only origin-tagged derived daily rows — never a raw CSV/MQTT/ingest point.
+      const sameValue =
+        (sameMetric || sameState) && known.sensitivity === row.sensitivity;
+      // Derived daily path: origin tag required; raw points are never replaced.
       if (
         point.series === "metric" &&
         derivedDaily !== undefined &&
@@ -446,23 +460,40 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         const origin = findDerivedStmt().get(known.record_id) as
           | { export_at: string }
           | undefined;
-        if (origin) {
-          if (derivedDaily.exportAt <= origin.export_at) {
-            counts.stale_export_skipped += 1;
-            return;
-          }
-          const week = isoWeekUtc(new Date(point.ts));
-          if (
-            known.sensitivity === row.sensitivity &&
-            !weekFrozenStmt().get(point.metric, week)
-          ) {
-            updatePointStmt().run(point.value, known.record_id);
-            updatePayloadStmt().run(row.payload_json, known.record_id);
-            updateDerivedExportStmt().run(derivedDaily.exportAt, known.record_id);
-            counts.replaced += 1;
-            return;
-          }
+        if (!origin) {
+          counts.manual_point_kept += 1;
+          return;
         }
+        if (sameValue) {
+          // Advance provenance so an intermediate older export cannot overwrite.
+          if (derivedDaily.exportAt > origin.export_at) {
+            updateDerivedExportStmt().run(derivedDaily.exportAt, known.record_id);
+          }
+          counts.skipped += 1;
+          return;
+        }
+        const stale = derivedDaily.exportAt <= origin.export_at;
+        if (stale && derivedDaily.allowOlder !== true) {
+          counts.stale_export_skipped += 1;
+          return;
+        }
+        const week = isoWeekUtc(new Date(point.ts));
+        if (
+          known.sensitivity === row.sensitivity &&
+          !weekFrozenStmt().get(point.metric, week)
+        ) {
+          updatePointStmt().run(point.value, known.record_id);
+          updatePayloadStmt().run(row.payload_json, known.record_id);
+          updateDerivedExportStmt().run(derivedDaily.exportAt, known.record_id);
+          if (stale) counts.forced_older += 1;
+          else counts.replaced += 1;
+          return;
+        }
+        throw onConflict(index);
+      }
+      if (sameValue) {
+        counts.skipped += 1;
+        return;
       }
       throw onConflict(index);
     }
@@ -1060,6 +1091,21 @@ function seal(raw: RawDb): SealedSqlCipherDb {
            FROM tokens WHERE token_id = ?`,
         )
         .get(tokenId) as TokenRow | undefined;
+    },
+    listTokenGrants(): { kind: string; grant_json: string }[] {
+      return raw
+        .prepare(`SELECT kind, grant_json FROM tokens`)
+        .all() as { kind: string; grant_json: string }[];
+    },
+    listDistinctSources(): string[] {
+      const rows = raw
+        .prepare(
+          `SELECT source FROM records
+           UNION SELECT source FROM import_keys
+           UNION SELECT source FROM derived_daily_points`,
+        )
+        .all() as { source: string }[];
+      return rows.map((row) => row.source);
     },
     revokeToken(tokenId): boolean {
       return (

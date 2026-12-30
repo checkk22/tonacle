@@ -4,6 +4,7 @@ import path from "node:path";
 import { normalizeInstant, type Domain, type IngestEvent } from "../../../lib/contract.js";
 import { appendAudit } from "./audit-log.js";
 import { readDomain, writeDomain, type VaultPaths } from "./persist.js";
+import { RESERVED_APPLE_HEALTH_SOURCE } from "./source.js";
 import type { VaultMutations } from "./types.js";
 
 export const APPLE_HEALTH_AUDIT_TOKEN_ID = "admin:import-apple-health";
@@ -90,6 +91,8 @@ const APPLE_DATE = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-])(\d{2})(\d{2}
 const STRICT_DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 const MAX_ABS = 1e12;
 const MAX_KEYS = 256;
+const MAX_EXPORT_DATE_OFFSET_MINUTES = 14 * 60;
+const EXPORT_DATE_FUTURE_SLACK_MS = 5 * 60 * 1000;
 
 function parseApple(
   value: string,
@@ -107,6 +110,27 @@ function parseApple(
   const utcOffsetMinutes =
     (sign === "-" ? -1 : 1) * (Number(hh) * 60 + Number(mm));
   return { utc, localDay: day, utcOffsetMinutes };
+}
+
+function formatFixtureClock(instant: Date, offsetMinutes: number): string {
+  const shifted = new Date(instant.getTime() + offsetMinutes * 60_000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const sign = offsetMinutes < 0 ? "-" : "+";
+  const abs = Math.abs(offsetMinutes);
+  return (
+    `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}` +
+    ` ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}` +
+    ` ${sign}${pad(Math.floor(abs / 60))}${pad(abs % 60)}`
+  );
+}
+
+function parseExportDate(
+  value: string,
+): { utc: string; localDay: string; utcOffsetMinutes: number } | undefined {
+  const parsed = parseApple(value);
+  if (!parsed) return undefined;
+  if (Math.abs(parsed.utcOffsetMinutes) > MAX_EXPORT_DATE_OFFSET_MINUTES) return undefined;
+  return parsed;
 }
 
 function dayBeforeUtc(day: string): string {
@@ -228,7 +252,6 @@ function pickWinner(group: Sample[], demoteWearables: boolean): string {
 
 export function importAppleHealth(
   vp: VaultPaths,
-  source: string,
   file: string,
   mutations: Pick<
     VaultMutations,
@@ -237,7 +260,11 @@ export function importAppleHealth(
     | "rankWearablesBelowPhone"
     | "replaceAnyAppleHealthMetric"
     | "replaceWithoutDerivedOrigin"
+    | "appleHealthReplaceAuditAfterCommit"
+    | "ignoreExportDateTagCase"
+    | "plainFutureExportDateMessage"
   > = {},
+  opts: { allowOlderExport?: boolean } = {},
 ): {
   read: number;
   imported: number;
@@ -248,8 +275,19 @@ export function importAppleHealth(
   deduped: number;
   replaced: number;
   stale_export_skipped: number;
+  manual_point_kept: number;
+  forced_older: number;
   partial_day_excluded: number;
+  excluded_days: {
+    stale_export_skipped: number;
+    manual_point_kept: number;
+    partial_day_excluded: number;
+    excluded_frozen: number;
+    forced_older: number;
+  };
 } {
+  const source = RESERVED_APPLE_HEALTH_SOURCE;
+  const allowOlder = opts.allowOlderExport === true;
   const deny = (msg: string): never => {
     appendAudit(vp, "deny", APPLE_HEALTH_AUDIT_TOKEN_ID);
     throw new Error(msg);
@@ -271,9 +309,38 @@ export function importAppleHealth(
   const rejected = new Map<string, number>();
   const ignoredOther = { n: 0 };
   const rejectedOther = { n: 0 };
-  const exportMatch = /<ExportDate\b[^>]*value="([^"]+)"/.exec(text);
-  const exportParsed = exportMatch?.[1] ? parseApple(exportMatch[1]) : undefined;
-  if (exportParsed === undefined) return deny("ExportDate is required");
+  const exportTags = [...text.matchAll(/<\/?([A-Za-z][A-Za-z0-9]*)\b/g)];
+  for (const tag of exportTags) {
+    const name = tag[1];
+    if (
+      name !== undefined &&
+      name.toLowerCase() === "exportdate" &&
+      name !== "ExportDate" &&
+      vp.mutations.ignoreExportDateTagCase !== true
+    ) {
+      return deny("ExportDate tag case is invalid");
+    }
+  }
+  const exportMatches =
+    vp.mutations.ignoreExportDateTagCase === true
+      ? [...text.matchAll(/<[Ee][Xx][Pp][Oo][Rr][Tt][Dd][Aa][Tt][Ee]\b[^>]*value="([^"]+)"/g)]
+      : [...text.matchAll(/<ExportDate\b[^>]*value="([^"]+)"/g)];
+  if (exportMatches.length > 1) return deny("multiple ExportDate");
+  const exportRaw = exportMatches[0]?.[1];
+  if (exportRaw === undefined) return deny("ExportDate is required");
+  const instant = parseApple(exportRaw);
+  if (instant === undefined) return deny("ExportDate is required");
+  const exportParsed = parseExportDate(exportRaw);
+  if (exportParsed === undefined) return deny("ExportDate offset out of range");
+  const now = new Date();
+  if (Date.parse(exportParsed.utc) > now.getTime() + EXPORT_DATE_FUTURE_SLACK_MS) {
+    if (vp.mutations.plainFutureExportDateMessage === true) {
+      return deny("ExportDate is in the future");
+    }
+    return deny(
+      `ExportDate is in the future: export ${formatFixtureClock(new Date(exportParsed.utc), exportParsed.utcOffsetMinutes)}, server ${formatFixtureClock(now, -now.getTimezoneOffset())}`,
+    );
+  }
   const exportAt = exportParsed.utc;
   const exportLocalDay = exportParsed.localDay;
 
@@ -458,7 +525,16 @@ export function importAppleHealth(
       deduped,
       replaced: 0,
       stale_export_skipped: 0,
+      manual_point_kept: 0,
+      forced_older: 0,
       partial_day_excluded,
+      excluded_days: {
+        stale_export_skipped: 0,
+        manual_point_kept: 0,
+        partial_day_excluded,
+        excluded_frozen: 0,
+        forced_older: 0,
+      },
     };
   }
 
@@ -470,6 +546,8 @@ export function importAppleHealth(
   let excluded_frozen = 0;
   let replaced = 0;
   let stale_export_skipped = 0;
+  let manual_point_kept = 0;
+  let forced_older = 0;
 
   for (const point of points) {
     const id = `csv:${JSON.stringify([source, point.metric, point.occurred_at])}`;
@@ -477,14 +555,31 @@ export function importAppleHealth(
     if (known) {
       const same =
         known.metrics?.[point.metric] === point.value && known.sensitivity === sensitivity;
+      const isDerivedMetric = DERIVED_DAILY.has(point.metric);
+      const hasOrigin = typeof known.derived_export_at === "string";
+      if (
+        point.derived &&
+        isDerivedMetric &&
+        !hasOrigin &&
+        mutations.replaceWithoutDerivedOrigin !== true
+      ) {
+        manual_point_kept += 1;
+        continue;
+      }
       if (same) {
+        if (
+          point.derived &&
+          hasOrigin &&
+          known.derived_export_at !== undefined &&
+          exportAt > known.derived_export_at
+        ) {
+          known.derived_export_at = exportAt;
+        }
         duplicates += 1;
         continue;
       }
       const week = isoWeek(Date.parse(point.occurred_at));
       const frozen = store.frozenWeeks.some((f) => f.metric === point.metric && f.week === week);
-      const isDerivedMetric = DERIVED_DAILY.has(point.metric);
-      const hasOrigin = typeof known.derived_export_at === "string";
       const mayReplacePoint = mutations.replaceAnyAppleHealthMetric === true && !isDerivedMetric;
       const mayReplaceDerived =
         point.derived &&
@@ -495,19 +590,20 @@ export function importAppleHealth(
         known.sensitivity === sensitivity &&
         (mayReplacePoint || mayReplaceDerived)
       ) {
-        if (
+        const stale =
           hasOrigin &&
           point.derived &&
           known.derived_export_at !== undefined &&
-          exportAt <= known.derived_export_at
-        ) {
+          exportAt <= known.derived_export_at;
+        if (stale && !allowOlder) {
           stale_export_skipped += 1;
           continue;
         }
         known.metrics = { [point.metric]: point.value };
         known.occurred_at = point.occurred_at;
         if (point.derived) known.derived_export_at = exportAt;
-        replaced += 1;
+        if (stale) forced_older += 1;
+        else replaced += 1;
         continue;
       }
       deny("conflicting value for an existing point");
@@ -528,11 +624,27 @@ export function importAppleHealth(
     }
   }
 
-  appendAudit(vp, "allow", APPLE_HEALTH_AUDIT_TOKEN_ID);
-  if (replaced > 0) {
-    appendAudit(vp, "allow", `${APPLE_HEALTH_AUDIT_TOKEN_ID}:replaced=${replaced}`);
+  const writeReplaceAudits = (): void => {
+    if (replaced > 0) {
+      appendAudit(vp, "allow", `${APPLE_HEALTH_AUDIT_TOKEN_ID}:replaced=${replaced}`);
+    }
+    if (forced_older > 0) {
+      appendAudit(
+        vp,
+        "allow",
+        `${APPLE_HEALTH_AUDIT_TOKEN_ID}:allow-older-export:forced=${forced_older}`,
+      );
+    }
+  };
+  if (mutations.appleHealthReplaceAuditAfterCommit === true) {
+    writeDomain(vp, domain, store);
+    appendAudit(vp, "allow", APPLE_HEALTH_AUDIT_TOKEN_ID);
+    writeReplaceAudits();
+  } else {
+    appendAudit(vp, "allow", APPLE_HEALTH_AUDIT_TOKEN_ID);
+    writeReplaceAudits();
+    writeDomain(vp, domain, store);
   }
-  writeDomain(vp, domain, store);
   return {
     read,
     imported,
@@ -543,6 +655,15 @@ export function importAppleHealth(
     deduped,
     replaced,
     stale_export_skipped,
+    manual_point_kept,
+    forced_older,
     partial_day_excluded,
+    excluded_days: {
+      stale_export_skipped,
+      manual_point_kept,
+      partial_day_excluded,
+      excluded_frozen,
+      forced_older,
+    },
   };
 }

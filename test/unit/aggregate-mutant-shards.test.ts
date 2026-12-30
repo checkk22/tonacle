@@ -279,6 +279,62 @@ describe("aggregate mutant shards (fail-closed)", () => {
     expect(combined(result)).toMatch(/duplicate key "sha"/);
   });
 
+  it("fails when GITHUB_ACTIONS=true and GITHUB_SHA is missing", () => {
+    const dir = freshDir();
+    writeValidTree(dir);
+    const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_ACTIONS: "true" };
+    delete env["GITHUB_SHA"];
+    const result = spawnSync(
+      process.execPath,
+      [aggregator, "--dir", dir, "--sha", SHA],
+      {
+        cwd: root,
+        encoding: "utf8",
+        env,
+      },
+    );
+    expect(result.status).not.toBe(0);
+    expect(combined(result)).toMatch(/GITHUB_SHA.*GITHUB_ACTIONS|GITHUB_ACTIONS.*GITHUB_SHA/);
+  });
+
+  it("fails when a mutant row repeats a key", () => {
+    const dir = freshDir();
+    writeValidTree(dir);
+    const payload = shardPayload(0);
+    const encoded = JSON.stringify(payload);
+    const first = payload.mutants[0];
+    if (!first) throw new Error("shard 0 has no mutant rows");
+    const needle = `"id":"${first.id}"`;
+    const duplicated = encoded.replace(
+      needle,
+      `"id":"row-duplicate-bait","id":"${first.id}"`,
+    );
+    if (duplicated === encoded) throw new Error("failed to inject duplicate row id key");
+    writeFileSync(path.join(dir, "mutants-shard-0.json"), `${duplicated}\n`);
+    const result = runAggregate(dir);
+    expect(result.status).not.toBe(0);
+    expect(combined(result)).toMatch(/duplicate key "id"/);
+  });
+
+  it("fails when a nested object repeats a key", () => {
+    const dir = freshDir();
+    writeValidTree(dir);
+    const payload = shardPayload(0);
+    const encoded = JSON.stringify(payload);
+    const first = payload.mutants[0];
+    if (!first) throw new Error("shard 0 has no mutant rows");
+    const needle = `"status":"${first.status}"`;
+    const duplicated = encoded.replace(
+      needle,
+      `"status":"nested-duplicate-bait","status":"${first.status}"`,
+    );
+    if (duplicated === encoded) throw new Error("failed to inject duplicate nested status key");
+    writeFileSync(path.join(dir, "mutants-shard-0.json"), `${duplicated}\n`);
+    const result = runAggregate(dir);
+    expect(result.status).not.toBe(0);
+    expect(combined(result)).toMatch(/duplicate key "status"/);
+  });
+
   it("fails when artifact sha does not match GITHUB_SHA", () => {
     const dir = freshDir();
     writeValidTree(dir);

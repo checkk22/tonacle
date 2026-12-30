@@ -9,6 +9,10 @@ import {
   noteFixtureMqttConflict,
 } from "./ops.js";
 import { readDomain, writeDomain, type VaultPaths } from "./persist.js";
+import {
+  isReservedAppleHealthSource,
+  normalizeSourceName,
+} from "./source.js";
 import type { StoredEvent, VaultMutations } from "./types.js";
 
 const MAX_BYTES = 4 * 1024;
@@ -505,6 +509,12 @@ export function parseFixtureMqttConfig(
     if (sub.window_ms !== undefined && sub.window_ms < 1_000) {
       throw new Error("window_ms must be at least 1000");
     }
+    const canonical = typeof sub.source === "string" ? normalizeSourceName(sub.source) : undefined;
+    if (canonical === undefined) throw new Error("invalid source");
+    if (isReservedAppleHealthSource(canonical)) {
+      throw new Error('source "apple-health" is reserved');
+    }
+    sub.source = canonical;
     if (sub.field !== undefined) {
       if (!FIELD_RE.test(sub.field)) {
         throw new Error("field must be a simple dotted JSON path");

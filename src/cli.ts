@@ -53,6 +53,7 @@ function parse(argv: string[]) {
         "expires-at": str,
         "token-id": str,
         "acknowledge-loss": bool,
+        "allow-older-export": bool,
         json: bool,
       },
     });
@@ -123,11 +124,14 @@ const admin: Record<string, AdminFn> = {
       file: need(f, "file"),
     }),
   "import-apple-health": (v, f, positionalFile) => {
+    if (f.source !== undefined) {
+      throw new Error("import-apple-health does not accept --source");
+    }
     const file = positionalFile ?? (typeof f.file === "string" ? f.file : "");
     if (file === "") throw new Error("import-apple-health requires an export.xml or export.zip path");
     return v.importAppleHealth({
-      source: typeof f.source === "string" && f.source !== "" ? f.source : "apple-health",
       file,
+      allowOlderExport: f["allow-older-export"] === true,
     });
   },
   "reset-audit": (v, f) => {

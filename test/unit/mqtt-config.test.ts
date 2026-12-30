@@ -78,6 +78,18 @@ describe("MqttConfigSchema", () => {
       subscriptions: [{ ...baseSub, source: "apple-health" }],
     });
     expect(parsed.success).toBe(false);
+    for (const source of ["apple_health", "apple.health", "applehealth", "Apple_Health"]) {
+      expect(
+        MqttConfigSchema.safeParse({
+          broker: {
+            url: "mqtt://127.0.0.1:1883",
+            username: "u",
+            password: "p",
+          },
+          subscriptions: [{ ...baseSub, source }],
+        }).success,
+      ).toBe(false);
+    }
   });
 
   it("accepts optional ca path for mqtts", () => {

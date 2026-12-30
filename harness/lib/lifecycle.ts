@@ -2,9 +2,12 @@
  * Cleanup helpers for harness scenarios.
  * Scenarios must not use try/catch; lifecycle lives here.
  */
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import { assertExactAggregate } from "./aggregate.js";
 import { WITNESS_EXPECTED_AGGREGATE } from "./contract.js";
+import { deriveAuditKey } from "./crypto-probe.js";
+import { dbPath } from "./disk.js";
+import { openSqlCipher, type SqlDb } from "./sqlcipher.js";
 import { connectMcp, type McpSession } from "./mcp.js";
 import { startServer, type MasterKeyMode } from "./server.js";
 import {
@@ -155,4 +158,57 @@ export async function assertServeRefusesToStart(opts: {
     return;
   }
   throw new Error("serve started but mqtt-config should have been refused");
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function assertAuditLockHeld(auditFile: string, key: Buffer): void {
+  const probe = openSqlCipher(auditFile, key);
+  const begun = settleSync(() => {
+    probe.pragma("busy_timeout=0");
+    probe.exec("BEGIN IMMEDIATE");
+  });
+  const closed = settleSync(() => {
+    probe.close();
+  });
+  if (!begun.failed) {
+    throw new Error("audit lock was not held");
+  }
+  const message = errorMessage(begun.error).toLowerCase();
+  if (!message.includes("locked") && !message.includes("busy")) {
+    throw begun.error;
+  }
+  if (closed.failed) throw closed.error;
+}
+
+/**
+ * Hold a SQLCipher RESERVED lock on audit.db so the next audit INSERT fails
+ * after busy_timeout. Used to prove domain rollback when audit cannot commit.
+ * The lock lives in this process so a helper child cannot drop it after READY.
+ */
+export async function withAuditWritesBlocked(
+  session: VaultSession,
+  fn: () => Promise<void>,
+): Promise<void> {
+  const master = readFileSync(session.ws.masterKeyFile, "utf8").trim();
+  const key = deriveAuditKey(master);
+  const auditFile = dbPath(session.ws.dataDir, "audit");
+  const db: SqlDb = openSqlCipher(auditFile, key);
+  db.pragma("busy_timeout=15000");
+  db.exec("BEGIN IMMEDIATE");
+  const held = settleSync(() => {
+    assertAuditLockHeld(auditFile, key);
+  });
+  if (held.failed) {
+    settleSync(() => {
+      db.close();
+    });
+    throw held.error;
+  }
+  await runWithCleanup(fn, () => {
+    db.exec("ROLLBACK");
+    db.close();
+  });
 }

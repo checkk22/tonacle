@@ -721,6 +721,19 @@ describe("Scenario F — MQTT ingest bridge", () => {
             });
             assertEqual(seed.status, 200, "seed source-a");
 
+            const conflictCased = await ingestEvent(server.baseUrl, sourceA1.token, {
+              domain: "health",
+              source: "SOURCE-A",
+              sensitivity: "secret",
+              occurred_at: "2026-03-01T00:00:00.000Z",
+              metrics: { heart_rate: 71 },
+            });
+            assertEqual(
+              conflictCased.status,
+              409,
+              "canonical source conflict (wire casing) is 409",
+            );
+
             const conflict = await ingestEvent(server.baseUrl, sourceA1.token, {
               domain: "health",
               source: "source-a",
@@ -763,8 +776,8 @@ describe("Scenario F — MQTT ingest bridge", () => {
               "source-b cannot distinguish foreign occupied key from absent via status",
             );
 
-            // 1 hit already from the first conflict. Drive to 9 with single conflicts.
-            let n = 1;
+            // 2 hits already (cased + plain conflict). Drive to 9 with single conflicts.
+            let n = 2;
             while (n < INGEST_CONFLICT_LIMIT - 1) {
               const again = await ingestEvent(server.baseUrl, sourceA1.token, {
                 domain: "health",
