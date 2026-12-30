@@ -25,8 +25,10 @@ export async function startServer(opts: {
   bind?: string;
   /** Product `--http-port` (default 0 = ephemeral). */
   listenPort?: number;
-  /** Product `--public-port` (required when bind is 0.0.0.0 / ::). */
+  /** Product `--public-port` (required when bind is 0.0.0.0). */
   publicPort?: number;
+  /** Product `--container-bind-any` (0.0.0.0 only, with container detection). */
+  containerBindAny?: boolean;
   masterKeyMode?: MasterKeyMode;
   mqttConfigFile?: string;
   /** Extra env for the serve child (e.g. TONACLE_TEST_DELAY_MQTT_STOP_MS). */
@@ -49,6 +51,9 @@ export async function startServer(opts: {
   ];
   if (opts.publicPort !== undefined) {
     serveArgs.push("--public-port", String(opts.publicPort));
+  }
+  if (opts.containerBindAny) {
+    serveArgs.push("--container-bind-any");
   }
   if (opts.mqttConfigFile !== undefined) {
     serveArgs.push("--mqtt-config", opts.mqttConfigFile);

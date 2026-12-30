@@ -6,12 +6,14 @@ import {
   deriveDomainKey,
 } from "../storage/sqlcipher.js";
 
-function readKeyFile(file: string, mode: number): string {
+/** Owner-only modes: 0400 (compose secret) or 0600 (native serve). */
+function readKeyFile(file: string): string {
   const fd = openSync(file, "r");
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || (stat.mode & 0o777) !== mode) {
-      throw new Error("master key file must be a regular file with mode 0600");
+    const perms = stat.mode & 0o777;
+    if (!stat.isFile() || (perms !== 0o400 && perms !== 0o600)) {
+      throw new Error("master key file must be a regular file with mode 0400 or 0600");
     }
     return readFileSync(fd, "utf8");
   } finally {
@@ -23,7 +25,7 @@ export const keyProvider: KeyProvider = {
   async resolveMasterKey(source) {
     const text =
       source.via === "file"
-        ? readKeyFile(source.path, source.mode)
+        ? readKeyFile(source.path)
         : readFileSync(source.via === "fd" ? source.fd : 0, "utf8");
     const key = text.trim();
     if (key.length === 0) throw new Error("master key is empty");

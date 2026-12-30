@@ -156,7 +156,7 @@ function main() {
 
   const keyFile = path.join(ROOT, "secrets", "master.key");
   if (!existsSync(keyFile)) throw new Error(`missing ${keyFile} — run docker-smoke first`);
-  chmodSync(keyFile, 0o600);
+  // Host key is 10001:10001 mode 0400 (smoke). Do not chmod as the runner UID.
 
   // 1) Cannot read master key (DAC — independent of docker.sock)
   expectFail("read master.key as client", asClient(["cat", keyFile]), [
@@ -208,8 +208,6 @@ function main() {
         COMPOSE_FILE,
         "exec",
         "-T",
-        "-u",
-        UID,
         SERVICE,
         "node",
         "dist/src/cli.js",
@@ -218,7 +216,7 @@ function main() {
         "--data-dir",
         "/data",
         "--master-key-file",
-        "/tmp/tonacle-master-key",
+        "/run/secrets/master_key",
       ]),
       [DENY_RE],
     );
@@ -249,8 +247,6 @@ function main() {
   const ingestMint = compose([
     "exec",
     "-T",
-    "-u",
-    UID,
     SERVICE,
     "node",
     "dist/src/cli.js",
@@ -263,16 +259,29 @@ function main() {
     "--data-dir",
     "/data",
     "--master-key-file",
-    "/tmp/tonacle-master-key",
+    "/run/secrets/master_key",
   ]);
   if (ingestMint.status !== 0) throw new Error(`mint-ingest-token failed: ${ingestMint.stderr}`);
   const ingestToken = JSON.parse(ingestMint.stdout).token;
+
+  // Recent Monday 00:00 UTC (absolute floor) and a short expires_at (~48h).
+  const now = new Date();
+  const day = now.getUTCDay();
+  const daysSinceMonday = (day + 6) % 7;
+  const monday = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysSinceMonday),
+  );
+  const notBefore = monday.toISOString().replace(/\.\d{3}Z$/, "Z");
+  const expiresAt = new Date(now.getTime() + 48 * 3600_000).toISOString();
+  const seedDay = new Date(monday.getTime() + 24 * 3600_000);
+
   for (let i = 0; i < 5; i++) {
+    const occurred = new Date(seedDay.getTime() + i * 60_000).toISOString();
     const body = JSON.stringify({
       domain: "health",
       source: "iso-seed",
       sensitivity: "secret",
-      occurred_at: `2026-02-01T00:0${i}:00Z`,
+      occurred_at: occurred,
       metrics: { heart_rate: 60 + i },
     });
     const ing = sh([
@@ -296,8 +305,9 @@ function main() {
       throw new Error(`seed ingest ${i} failed: ${ing.stdout} ${ing.stderr}`);
     }
   }
-  log("seeded 5 points for isolation MCP probe");
+  log(`seeded 5 points for isolation MCP probe (not_before=${notBefore})`);
 
+  // Minimal AI-client policy: low sensitivity, recent Monday not_before, short expires_at.
   const policyB64 = Buffer.from(
     JSON.stringify({
       domains: ["health"],
@@ -305,13 +315,15 @@ function main() {
       allowed_fields: ["value"],
       mode: "aggregate_only",
       min_bucket_size: 5,
+      // Health floor is secret — lowest usable max_sensitivity for the domain.
       max_sensitivity: "secret",
       granularity: "all",
       allowed_metrics: ["heart_rate"],
-      not_before: "1969-12-29T00:00:00Z",
-      expires_at: "2099-01-01T00:00:00Z",
+      not_before: notBefore,
+      expires_at: expiresAt,
     }),
   ).toString("base64");
+  // D1 pattern: write policy via exec -T -u 10001 … sh -c (no docker cp).
   compose([
     "exec",
     "-T",
@@ -320,7 +332,7 @@ function main() {
     SERVICE,
     "sh",
     "-c",
-    `echo ${policyB64} | base64 -d > /tmp/policy-iso.json && chmod 600 /tmp/policy-iso.json`,
+    `printf '%s' '${policyB64}' | base64 -d > /tmp/policy.json && chmod 600 /tmp/policy.json`,
   ]);
   const mint = compose([
     "exec",
@@ -333,11 +345,11 @@ function main() {
     "admin",
     "mint-mcp-token",
     "--policy-file",
-    "/tmp/policy-iso.json",
+    "/tmp/policy.json",
     "--data-dir",
     "/data",
     "--master-key-file",
-    "/tmp/tonacle-master-key",
+    "/run/secrets/master_key",
   ]);
   if (mint.status !== 0) throw new Error(`mint-mcp-token failed: ${mint.stderr}`);
   const { token } = JSON.parse(mint.stdout);

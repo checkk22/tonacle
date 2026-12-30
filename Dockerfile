@@ -27,14 +27,15 @@ RUN npm run build \
   && rm -rf /app/scripts
 
 # -----------------------------------------------------------------------------
-# Runtime: minimal Node, util-linux (flock + setpriv), no compiler / tests / secrets.
+# Runtime: non-root 10001 from first process; util-linux (flock); no compiler.
 # -----------------------------------------------------------------------------
 FROM node:22-bookworm-slim@${NODE_BOOKWORM_SLIM_DIGEST}
 
 ENV NODE_ENV=production \
     TONACLE_UID=10001 \
     TONACLE_GID=10001 \
-    TONACLE_DATA_DIR=/data
+    TONACLE_DATA_DIR=/data \
+    TONACLE_IN_CONTAINER=1
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends util-linux libstdc++6 \
@@ -44,8 +45,7 @@ RUN apt-get update \
   && mkdir -p /data \
   && chown 10001:10001 /data \
   && chmod 0700 /data \
-  && command -v flock \
-  && command -v setpriv
+  && command -v flock
 
 WORKDIR /app
 
@@ -58,15 +58,16 @@ COPY --chmod=0555 docker/entrypoint.sh /entrypoint.sh
 VOLUME ["/data"]
 EXPOSE 8787
 
-# Entrypoint starts as root solely to chmod/chown /data, then setpriv to 10001.
-USER root
+# Named volumes inherit ownership/mode of /data from this image (0700, 10001).
+# Master key compose secret must be host-owned by UID 10001 mode 0400 (see README).
+USER 10001
 ENTRYPOINT ["/entrypoint.sh"]
-# Master key is staged by entrypoint to /tmp/tonacle-master-key (mode 0600, UID 10001).
-# --http-bind 0.0.0.0 is required inside the container; Host/Origin allowlist
-# stays exact 127.0.0.1:<public-port> / localhost:<public-port> (published host port).
+# --http-bind 0.0.0.0 is allowed only with --container-bind-any inside a container
+# (TONACLE_IN_CONTAINER=1 / /.dockerenv). Host publish stays 127.0.0.1:<port>.
 CMD ["node", "dist/src/cli.js", "serve", \
      "--data-dir", "/data", \
-     "--master-key-file", "/tmp/tonacle-master-key", \
+     "--master-key-file", "/run/secrets/master_key", \
      "--http-bind", "0.0.0.0", \
      "--http-port", "8787", \
-     "--public-port", "8787"]
+     "--public-port", "8787", \
+     "--container-bind-any"]

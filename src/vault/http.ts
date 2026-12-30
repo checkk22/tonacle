@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { denialReply, handleMcp, type GatewayReply } from "./gateway.js";
@@ -11,15 +12,27 @@ const httpError = (status: number, code: string): GatewayReply => ({
 });
 
 const LOOPBACK_BINDS = new Set(["127.0.0.1", "::1"]);
-/** All-interfaces binds — only with an explicit `--public-port` (container publish). */
-const CONTAINER_BINDS = new Set(["0.0.0.0", "::"]);
 
 export function isLoopbackBind(bind: string): boolean {
   return LOOPBACK_BINDS.has(bind);
 }
 
+/** All-interfaces IPv4 bind — only with `--container-bind-any` inside a container. */
 export function isContainerBind(bind: string): boolean {
-  return CONTAINER_BINDS.has(bind);
+  return bind === "0.0.0.0";
+}
+
+/**
+ * True when running inside a container image that opted in via env, or when
+ * Docker's `/.dockerenv` marker is present.
+ */
+export function detectInContainer(
+  env: NodeJS.ProcessEnv = process.env,
+  dockerenvPath = "/.dockerenv",
+): boolean {
+  const flag = env["TONACLE_IN_CONTAINER"];
+  if (flag === "1" || flag === "true") return true;
+  return existsSync(dockerenvPath);
 }
 
 /** @deprecated Prefer {@link assertHttpBind}; kept for call sites that only need loopback. */
@@ -36,15 +49,22 @@ export type HttpBindConfig = {
   readonly listenPort: number;
   /**
    * Port used in the Host/Origin allowlist (`127.0.0.1:<publicPort>` /
-   * `localhost:<publicPort>`). Required when `bind` is `0.0.0.0` or `::`.
+   * `localhost:<publicPort>`). Required when `bind` is `0.0.0.0`.
    * Defaults to the actual listen port when binding loopback.
    */
   readonly publicPort?: number;
+  /**
+   * Explicit opt-in for `--http-bind 0.0.0.0`. Passed only by the image CMD
+   * (`--container-bind-any`), never required for native loopback serve.
+   */
+  readonly containerBindAny?: boolean;
+  /** Result of {@link detectInContainer} (or a test double). */
+  readonly inContainer?: boolean;
 };
 
 /**
- * Non-loopback bind is refused unless it is an explicit all-interfaces address
- * and `publicPort` is set (published host port). No wildcards.
+ * Default: only loopback. `0.0.0.0` needs `--container-bind-any` AND a
+ * container. `::` is always refused (no dual-stack all-interfaces bind).
  */
 export function assertHttpBind(cfg: HttpBindConfig): void {
   if (isLoopbackBind(cfg.bind)) {
@@ -53,11 +73,28 @@ export function assertHttpBind(cfg: HttpBindConfig): void {
     }
     return;
   }
-  if (!isContainerBind(cfg.bind)) {
-    throw new Error("--http-bind must be 127.0.0.1, ::1, or (with --public-port) 0.0.0.0 or ::");
+  if (cfg.bind === "::") {
+    throw new Error(
+      "--http-bind :: is refused; use 127.0.0.1, ::1, or (in a container) 0.0.0.0 with --container-bind-any",
+    );
+  }
+  if (cfg.bind !== "0.0.0.0") {
+    throw new Error(
+      "--http-bind must be 127.0.0.1 or ::1 (0.0.0.0 requires --container-bind-any inside a container)",
+    );
+  }
+  if (!cfg.containerBindAny) {
+    throw new Error(
+      "--http-bind 0.0.0.0 requires --container-bind-any (container image CMD only)",
+    );
+  }
+  if (!cfg.inContainer) {
+    throw new Error(
+      "--http-bind 0.0.0.0 with --container-bind-any is refused outside a container",
+    );
   }
   if (cfg.publicPort === undefined) {
-    throw new Error("--public-port is required when --http-bind is 0.0.0.0 or ::");
+    throw new Error("--public-port is required when --http-bind is 0.0.0.0");
   }
   integerPort(cfg.publicPort, "public-port");
 }
@@ -81,6 +118,8 @@ export function publicAuthorities(publicPort: number): readonly string[] {
 
 export type StartServerOptions = {
   readonly publicPort?: number;
+  readonly containerBindAny?: boolean;
+  readonly inContainer?: boolean;
 };
 
 async function readBody(req: IncomingMessage): Promise<string | null> {
@@ -113,10 +152,15 @@ export async function startServer(
   listenPort: number,
   opts: StartServerOptions = {},
 ) {
-  const cfg: HttpBindConfig =
-    opts.publicPort === undefined
-      ? { bind, listenPort }
-      : { bind, listenPort, publicPort: opts.publicPort };
+  const cfg: HttpBindConfig = {
+    bind,
+    listenPort,
+    ...(opts.publicPort !== undefined ? { publicPort: opts.publicPort } : {}),
+    ...(opts.containerBindAny !== undefined
+      ? { containerBindAny: opts.containerBindAny }
+      : {}),
+    ...(opts.inContainer !== undefined ? { inContainer: opts.inContainer } : {}),
+  };
   assertHttpBind(cfg);
   let authorities: readonly string[] = [];
 

@@ -57,6 +57,7 @@ export const SCENARIO_IDS = Object.freeze([
   "G5",
   "G6",
   "H1",
+  "I1",
 ]);
 
 /**
@@ -334,6 +335,12 @@ export const MUTANTS = Object.freeze([
     scenarios: ["H1"],
     reason: "Host evil.test must be 403",
   },
+  {
+    id: "skip-container-detect",
+    bin: "dist/harness/fixtures/vaults/mutants/skip-container-detect/cli.js",
+    scenarios: ["I1"],
+    reason: "serve started but should have been refused",
+  },
 ]);
 
 /** CI shard count — keep in sync with .github/workflows/verify.yml matrix.shard. */
@@ -348,6 +355,7 @@ const SCENARIO_FILE_BY_LETTER = Object.freeze({
   F: "harness/scenarios/f-mqtt-ingest.test.ts",
   G: "harness/scenarios/g-access-periods.test.ts",
   H: "harness/scenarios/h-http-authority.test.ts",
+  I: "harness/scenarios/i-container-bind.test.ts",
 });
 
 /**

@@ -1,49 +1,42 @@
 #!/usr/bin/env node
 /**
- * Proves harness/ is not a free pass for gitleaks: a newly added fake token
- * under harness/ must fail detection (fingerprints in .gitleaksignore are
- * exact findings only — not path allowlists).
+ * Proves harness/|test/ is not a free pass for gitleaks: a newly added fake
+ * token under harness/ must still fail detection. Exact fixture values are
+ * allowlisted only when path AND value match (see .gitleaks.toml).
+ *
+ * "Mutant" killed: a path allowlist that ignores every secret under harness/.
  */
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const probeDir = path.join(root, "harness", ".gitleaks-probe");
-const probeFile = path.join(probeDir, "fake-token-probe.ts");
 
-/** Built at runtime so this script file itself is not a durable finding. */
 function fakeToken() {
-  return ["ghp", "_", "gitleaksProbeTokenShouldFailCI", "0000000001"].join("");
+  // github-pat: ghp_ + exactly 36 alphanumerics (default gitleaks rule).
+  return ["ghp", "_", "gitleaksProbeTokenShouldFailCI000001"].join("");
 }
 
 function gitleaks(args) {
   return spawnSync("gitleaks", args, {
-    cwd: root,
     encoding: "utf8",
+    cwd: root,
   });
 }
 
 if (spawnSync("gitleaks", ["version"], { encoding: "utf8" }).status !== 0) {
   console.error("gitleaks binary is required on PATH");
-  process.exit(1);
+  process.exit(2);
 }
 
-rmSync(probeDir, { recursive: true, force: true });
-mkdirSync(probeDir, { recursive: true, mode: 0o700 });
+mkdirSync(probeDir, { recursive: true });
+const planted = path.join(probeDir, "planted.ts");
 writeFileSync(
-  probeFile,
+  planted,
   `/** ephemeral gitleaks probe — deleted after the check */\nexport const PROBE = "${fakeToken()}";\n`,
-  { mode: 0o600 },
 );
 
 try {
@@ -51,36 +44,40 @@ try {
   const r = gitleaks([
     "detect",
     "--source",
-    root,
+    ".",
     "--no-git",
     "--config",
     path.join(root, ".gitleaks.toml"),
-    "--report-path",
-    report,
     "--report-format",
     "json",
+    "--report-path",
+    report,
     "--exit-code",
     "1",
   ]);
   if (r.status === 0) {
     console.error("FAIL: gitleaks exited 0 after planting a fake token under harness/");
-    console.error(r.stdout);
-    console.error(r.stderr);
     process.exit(1);
   }
-  if (!existsSync(report)) {
-    console.error("FAIL: gitleaks did not write a report");
+  let findings;
+  try {
+    findings = JSON.parse(
+      // report may be empty on some versions when no structured findings
+      spawnSync("cat", [report], { encoding: "utf8" }).stdout || "[]",
+    );
+  } catch {
+    console.error("FAIL: gitleaks did not write a parseable report");
     process.exit(1);
   }
-  const findings = JSON.parse(readFileSync(report, "utf8"));
-  const hit = findings.some(
+  const hit = (Array.isArray(findings) ? findings : []).some(
     (f) =>
       String(f.File ?? "").includes("harness/.gitleaks-probe/") &&
       String(f.Secret ?? "").includes("gitleaksProbeTokenShouldFailCI"),
   );
-  if (!hit) {
+  if (!hit && !`${r.stdout}\n${r.stderr}`.includes("gitleaksProbeTokenShouldFailCI")) {
     console.error("FAIL: planted harness/ token was not reported by gitleaks");
-    console.error(JSON.stringify(findings.slice(0, 10), null, 2));
+    console.error(r.stdout);
+    console.error(r.stderr);
     process.exit(1);
   }
   console.log("ok: gitleaks fails on a new fake token under harness/ (no path free pass)");

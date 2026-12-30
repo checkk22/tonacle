@@ -16,6 +16,7 @@ jobs:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install gitleaks (pinned checksum)
         run: |
           set -euo pipefail
@@ -26,8 +27,28 @@ jobs:
           echo "${SHA}  /tmp/gitleaks.tgz" | sha256sum -c -
           sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
           gitleaks version
-      - name: Detect secrets
-        # --no-git keeps fingerprints stable as file:rule:line (see .gitleaksignore).
-        run: gitleaks detect --source . --no-git --config .gitleaks.toml --exit-code 1 -v
+      - name: Detect secrets (git history range)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            RANGE="${PR_BASE}..${PR_HEAD}"
+          else
+            ZERO="0000000000000000000000000000000000000000"
+            if [ -z "${PUSH_BEFORE}" ] || [ "${PUSH_BEFORE}" = "$ZERO" ]; then
+              RANGE="--all"
+            else
+              RANGE="${PUSH_BEFORE}..${PUSH_AFTER}"
+            fi
+          fi
+          echo "gitleaks history range: $RANGE"
+          gitleaks detect --source . --log-opts="$RANGE" --config .gitleaks.toml --exit-code 1 -v
+      - name: History probe (secret added then deleted must fail)
+        run: node scripts/gitleaks-history-probe.mjs
       - name: Harness path is not a free pass
         run: node scripts/gitleaks-harness-probe.mjs

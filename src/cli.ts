@@ -6,6 +6,7 @@ import type { MasterKeySource } from "./contracts/keys.js";
 import {
   assertHttpBind,
   containerBindWarning,
+  detectInContainer,
   isContainerBind,
   startServer,
 } from "./vault/http.js";
@@ -41,7 +42,9 @@ function parse(argv: string[]) {
     throw new Error("--http-host is removed; use --http-bind and optional --public-port");
   }
   if (argv.some((a) => a === "--listen-in-container" || a.startsWith("--listen-in-container="))) {
-    throw new Error("--listen-in-container is removed; use --http-bind 0.0.0.0 --public-port <port>");
+    throw new Error(
+      "--listen-in-container is removed; use --http-bind 0.0.0.0 --public-port <port> --container-bind-any",
+    );
   }
   try {
     return parseArgs({
@@ -55,6 +58,7 @@ function parse(argv: string[]) {
         "http-bind": str,
         "http-port": str,
         "public-port": str,
+        "container-bind-any": bool,
         "ready-file": str,
         "policy-file": str,
         "mqtt-config": str,
@@ -173,9 +177,15 @@ async function main(argv: string[]): Promise<void> {
   const publicPortRaw = flags["public-port"];
   const publicPort =
     publicPortRaw !== undefined ? integer(publicPortRaw, "public-port", 65535) : undefined;
-  assertHttpBind(
-    publicPort === undefined ? { bind, listenPort } : { bind, listenPort, publicPort },
-  );
+  const containerBindAny = flags["container-bind-any"] === true;
+  const inContainer = detectInContainer();
+  assertHttpBind({
+    bind,
+    listenPort,
+    ...(publicPort !== undefined ? { publicPort } : {}),
+    containerBindAny,
+    inContainer,
+  });
   if (isContainerBind(bind) && publicPort !== undefined) {
     process.stderr.write(containerBindWarning(bind, publicPort));
   }
@@ -272,12 +282,11 @@ async function main(argv: string[]): Promise<void> {
     throw err;
   }
 
-  const server = await startServer(
-    vault,
-    bind,
-    listenPort,
-    publicPort === undefined ? {} : { publicPort },
-  );
+  const server = await startServer(vault, bind, listenPort, {
+    ...(publicPort !== undefined ? { publicPort } : {}),
+    containerBindAny,
+    inContainer,
+  });
   life.push({
     name: "http",
     release: () => server.close(),

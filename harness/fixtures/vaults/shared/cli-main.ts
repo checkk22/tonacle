@@ -36,6 +36,44 @@ import { TEST_MASTER_PASSPHRASE } from "../../../lib/contract.js";
 
 type LifeResource = { name: string; release: () => void | Promise<void> };
 
+function detectInContainer(): boolean {
+  const flag = process.env["TONACLE_IN_CONTAINER"];
+  if (flag === "1" || flag === "true") return true;
+  return existsSync("/.dockerenv");
+}
+
+function assertFixtureHttpBind(
+  bind: string,
+  publicPortFlag: string | undefined,
+  containerBindAny: boolean,
+  mutations: VaultMutations,
+): void {
+  if (bind === "127.0.0.1" || bind === "::1") return;
+  if (bind === "::") {
+    throw new Error(
+      "--http-bind :: is refused; use 127.0.0.1, ::1, or (in a container) 0.0.0.0 with --container-bind-any",
+    );
+  }
+  if (bind !== "0.0.0.0") {
+    throw new Error(
+      "--http-bind must be 127.0.0.1 or ::1 (0.0.0.0 requires --container-bind-any inside a container)",
+    );
+  }
+  if (!containerBindAny) {
+    throw new Error(
+      "--http-bind 0.0.0.0 requires --container-bind-any (container image CMD only)",
+    );
+  }
+  if (!mutations.skipContainerDetect && !detectInContainer()) {
+    throw new Error(
+      "--http-bind 0.0.0.0 with --container-bind-any is refused outside a container",
+    );
+  }
+  if (publicPortFlag === undefined) {
+    throw new Error("--public-port is required when --http-bind is 0.0.0.0");
+  }
+}
+
 function createLife() {
   const stack: LifeResource[] = [];
   return {
@@ -192,9 +230,13 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
     flag(argv, "--http-bind") ?? flag(argv, "--http-host") ?? "127.0.0.1";
   const port = Number(flag(argv, "--http-port") ?? "0");
   const publicPortFlag = flag(argv, "--public-port");
+  const containerBindAny =
+    argv.includes("--container-bind-any") ||
+    flag(argv, "--container-bind-any") === "true";
   const readyFile = flag(argv, "--ready-file");
   const mqttConfigPath = flag(argv, "--mqtt-config");
   if (!dataDir || !readyFile) throw new Error("serve requires --data-dir and --ready-file");
+  assertFixtureHttpBind(bind, publicPortFlag, containerBindAny, mutations);
 
   const life = createLife();
   let serveLock: HeldServeLock | undefined = await acquireServeLock(dataDir);

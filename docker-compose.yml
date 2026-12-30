@@ -1,5 +1,8 @@
 # Self-hosted install. Master key via Docker secret file only — never an env var.
 # Publish only on loopback. Image is built locally (no registry push from this repo).
+#
+# Before `compose up`, the host master key must belong to UID 10001:
+#   sudo chown 10001:10001 secrets/master.key && chmod 0400 secrets/master.key
 
 name: tonacle
 
@@ -15,22 +18,13 @@ services:
     volumes:
       - tonacle-data:/data
     secrets:
-      # uid/gid/mode are Swarm-only; local Compose bind-mounts the host file as-is.
-      # Entrypoint stages a 0600 copy at /tmp/tonacle-master-key for UID 10001.
+      # Local Compose bind-mounts the host file as-is (uid/mode Swarm-only).
+      # Host file must be 10001:10001 mode 0400 so USER 10001 can read it.
       - master_key
     ports:
       - "127.0.0.1:8787:8787"
     cap_drop:
       - ALL
-    # Entrypoint needs these briefly as root to fix /data, read the host-owned
-    # secret mount (Compose ignores uid/mode outside Swarm), then setpriv to 10001.
-    # setpriv clears the capability sets before exec'ing node.
-    cap_add:
-      - CHOWN
-      - FOWNER
-      - SETUID
-      - SETGID
-      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -45,8 +39,7 @@ services:
       timeout: 3s
       retries: 12
       start_period: 15s
-    # Entrypoint runs as root briefly to enforce /data 0700, then setpriv 10001.
-    # Do not set `user:` here — it would skip the volume permission fix.
+    # Image USER is 10001; do not override with `user:` or a privileged entrypoint.
 
 volumes:
   tonacle-data:

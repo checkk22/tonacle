@@ -121,7 +121,7 @@ describe("admin CLI hardening", () => {
     expect(existsSync(dataDir)).toBe(false);
   });
 
-  it("serve refuses --http-bind 0.0.0.0 without --public-port", async () => {
+  it("serve refuses --http-bind 0.0.0.0 without --container-bind-any", async () => {
     const { dataDir, masterKeyFile } = workspace();
     const serve = await runTonacle(
       [
@@ -134,15 +134,70 @@ describe("admin CLI hardening", () => {
         "0.0.0.0",
         "--http-port",
         "0",
+        "--public-port",
+        "28787",
       ],
       { timeoutMs: 8_000 },
     );
     expect(serve.code).not.toBe(0);
-    expect(serve.stderr).toMatch(/public-port|http-bind/);
+    expect(serve.stderr).toMatch(/container-bind-any/);
     expect(existsSync(dataDir)).toBe(false);
   });
 
-  it("serve --http-bind 0.0.0.0 --public-port warns and advertises loopback baseUrl", async () => {
+  it("serve refuses --http-bind 0.0.0.0 --container-bind-any outside a container", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    const serve = await runTonacle(
+      [
+        "serve",
+        "--data-dir",
+        dataDir,
+        "--master-key-file",
+        masterKeyFile,
+        "--http-bind",
+        "0.0.0.0",
+        "--http-port",
+        "0",
+        "--public-port",
+        "28787",
+        "--container-bind-any",
+      ],
+      {
+      timeoutMs: 8_000,
+      envReplace: Object.fromEntries(
+        Object.entries(process.env).filter(([k]) => k !== "TONACLE_IN_CONTAINER"),
+      ),
+    },
+    );
+    expect(serve.code).not.toBe(0);
+    expect(serve.stderr).toMatch(/outside a container|container-bind-any/);
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("serve refuses --http-bind :: even with --container-bind-any", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    const serve = await runTonacle(
+      [
+        "serve",
+        "--data-dir",
+        dataDir,
+        "--master-key-file",
+        masterKeyFile,
+        "--http-bind",
+        "::",
+        "--http-port",
+        "0",
+        "--public-port",
+        "28787",
+        "--container-bind-any",
+      ],
+      { timeoutMs: 8_000, env: { ...process.env, TONACLE_IN_CONTAINER: "1" } },
+    );
+    expect(serve.code).not.toBe(0);
+    expect(serve.stderr).toMatch(/::/);
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("serve --http-bind 0.0.0.0 --container-bind-any in a container warns and advertises loopback baseUrl", async () => {
     const { root, dataDir, masterKeyFile } = workspace();
     const readyFile = path.join(root, "ready.json");
     const server = await startHarnessServer({
@@ -151,6 +206,8 @@ describe("admin CLI hardening", () => {
       readyFile,
       bind: "0.0.0.0",
       publicPort: 28787,
+      containerBindAny: true,
+      env: { TONACLE_IN_CONTAINER: "1" },
     });
     try {
       expect(server.stderr).toMatch(/http-bind|public-port|0\.0\.0\.0/);

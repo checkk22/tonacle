@@ -29,7 +29,8 @@ export const SQLCIPHER = {
  * Forbidden: argv plaintext (`--master-key`), env `TONACLE_MASTER_KEY` / `MASTER_KEY`.
  */
 export type MasterKeySource =
-  | { readonly via: "file"; readonly path: string; readonly mode: 0o600 }
+  /** `mode` is documentary; on-disk perms must be 0400 or 0600 (see keys.ts). */
+  | { readonly via: "file"; readonly path: string; readonly mode: 0o400 | 0o600 }
   | { readonly via: "fd"; readonly fd: number }
   | { readonly via: "stdin" };
 

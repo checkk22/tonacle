@@ -44,7 +44,8 @@ export type ScenarioId =
   | "G4"
   | "G5"
   | "G6"
-  | "H1";
+  | "H1"
+  | "I1";
 
 export type Mutant = {
   readonly id: string;

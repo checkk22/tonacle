@@ -21,7 +21,8 @@
     "verify": "node scripts/verify.mjs",
     "docker:smoke": "node scripts/docker-smoke.mjs",
     "docker:isolation": "node scripts/docker-isolation.mjs",
-    "gitleaks:probe": "node scripts/gitleaks-harness-probe.mjs"
+    "gitleaks:probe": "node scripts/gitleaks-harness-probe.mjs",
+    "gitleaks:history-probe": "node scripts/gitleaks-history-probe.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",

@@ -135,6 +135,11 @@ export type VaultMutations = {
    * HTTP: skip Host allowlist only (Origin still enforced). Targets H1.
    */
   acceptAnyHost?: boolean;
+  /**
+   * HTTP: accept `--http-bind 0.0.0.0 --container-bind-any` without container
+   * detection (targets I1).
+   */
+  skipContainerDetect?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {

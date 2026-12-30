@@ -6,7 +6,7 @@ Objectif : le client IA (Cursor, Claude Desktop, etc.) ne doit pouvoir **que** a
 
 1. **Docker** — image locale (`docker compose up --build -d`), volume nommé, secret Docker pour la clé maître, publication `127.0.0.1:8787` uniquement. Voir le README Installation.
 2. **Utilisateur hôte distinct** — le compte qui lance le client IA n’est **pas** celui qui possède `secrets/master.key`.
-3. **Jeton MCP dédié** — agrégats seuls (`mode: aggregate_only`), `expires_at` court, `allowed_metrics` minimal, `max_sensitivity` aussi bas que possible.
+3. **Jeton MCP dédié** — agrégats seuls (`mode: aggregate_only`), `max_sensitivity` au plancher du domaine (health → `secret`), `not_before` récent (lundi UTC), `expires_at` court (heures), `allowed_metrics` minimal.
 4. **Config MCP globale 0600** — le jeton va dans le `mcp.json` **global** de l’utilisateur client (mode `0600`), **jamais** dans un `.cursor/mcp.json` de projet (souvent versionné ou partagé).
 
 ## Ne jamais lancer le client IA depuis un compte du groupe `docker`
@@ -28,17 +28,12 @@ Un membre du groupe `docker` peut parler au socket du daemon : c’est **équiva
 
 ## Mint d’un jeton agrégats seuls
 
-Depuis le compte administrateur du coffre (pas le compte client) :
+Depuis le compte administrateur du coffre (pas le compte client). L’image tourne déjà en UID `10001` ; le `-u 10001` ci-dessous est explicite.
+
+Écrire la politique **dans** le conteneur (pas de `docker cp`) :
 
 ```bash
-docker compose exec -u 10001 tonacle node dist/src/cli.js admin mint-mcp-token \
-  --data-dir /data --master-key-file /tmp/tonacle-master-key \
-  --policy-file /tmp/policy.json
-```
-
-Exemple de politique minimale (à adapter) :
-
-```json
+docker compose exec -T -u 10001 tonacle sh -c 'cat > /tmp/policy.json' <<'EOF'
 {
   "domains": ["health"],
   "kinds": ["metric"],
@@ -48,12 +43,17 @@ Exemple de politique minimale (à adapter) :
   "max_sensitivity": "secret",
   "granularity": "all",
   "allowed_metrics": ["heart_rate"],
-  "not_before": "1969-12-29T00:00:00Z",
-  "expires_at": "2026-12-31T23:59:59Z"
+  "not_before": "2026-12-28T00:00:00Z",
+  "expires_at": "2026-12-31T12:00:00Z"
 }
+EOF
+
+docker compose exec -T -u 10001 tonacle node dist/src/cli.js admin mint-mcp-token \
+  --data-dir /data --master-key-file /run/secrets/master_key \
+  --policy-file /tmp/policy.json
 ```
 
-Choisissez un `expires_at` proche (heures ou jours, pas des années). Ne donnez au client que les métriques dont il a besoin.
+Exemple de politique minimale (à adapter) : `max_sensitivity` au plancher du domaine (pas au-dessus), `not_before` = lundi `00:00:00.000` UTC récent, `expires_at` à quelques heures / jours — pas des années. Ne donnez au client que les métriques dont il a besoin.
 
 ## Brancher le client (HTTP loopback seulement)
 
@@ -70,4 +70,4 @@ Le serveur refuse tout `Host` hors `127.0.0.1:8787` / `localhost:8787` et tout `
 
 ## Rappel DNS rebinding (Docker)
 
-Dans le conteneur : `--http-bind 0.0.0.0 --public-port <port publié>`. L’allowlist reste exacte sur le **port publié côté hôte**, jamais sur une adresse non loopback, jamais « accepter tout Host ».
+Dans le conteneur uniquement : `--http-bind 0.0.0.0 --public-port <port publié> --container-bind-any`, avec `TONACLE_IN_CONTAINER=1` (image) ou `/.dockerenv`. L’allowlist reste exacte sur le **port publié côté hôte**, jamais sur une adresse non loopback, jamais « accepter tout Host ». Le binaire natif hors conteneur refuse `0.0.0.0` ; `::` est toujours refusé.

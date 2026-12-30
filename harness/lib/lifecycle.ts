@@ -149,7 +149,11 @@ export async function assertServeRefusesToStart(opts: {
   dataDir: string;
   masterKeyFile: string;
   readyFile: string;
-  mqttConfigFile: string;
+  mqttConfigFile?: string;
+  bind?: string;
+  publicPort?: number;
+  containerBindAny?: boolean;
+  env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   try {
     const server = await startServer(opts);
@@ -157,7 +161,7 @@ export async function assertServeRefusesToStart(opts: {
   } catch {
     return;
   }
-  throw new Error("serve started but mqtt-config should have been refused");
+  throw new Error("serve started but should have been refused");
 }
 
 function errorMessage(error: unknown): string {

@@ -71,11 +71,10 @@ function compose(args, opts = {}) {
 }
 
 function admin(argv) {
+  // Image USER is 10001 — no `-u` override.
   return compose([
     "exec",
     "-T",
-    "-u",
-    UID,
     SERVICE,
     "node",
     "dist/src/cli.js",
@@ -84,7 +83,7 @@ function admin(argv) {
     "--data-dir",
     "/data",
     "--master-key-file",
-    "/tmp/tonacle-master-key",
+    "/run/secrets/master_key",
   ]);
 }
 
@@ -119,11 +118,42 @@ function assertDataDirPerms() {
   if (owner !== `${UID}:${UID}`) fail(`/data owner must be ${UID}:${UID}, got ${owner}`);
 }
 
+function assertImageUser() {
+  const user = docker(["image", "inspect", IMAGE, "--format", "{{.Config.User}}"]).stdout.trim();
+  log(`image Config.User=${user}`);
+  if (user !== UID && user !== `${UID}:${UID}`) {
+    fail(`image Config.User must be ${UID}, got ${JSON.stringify(user)}`);
+  }
+}
+
 function assertNonRoot() {
-  // Entrypoint exec's setpriv: PID 1 must be the non-root serve process.
+  // No `-u`: default compose exec must already be UID 10001.
+  const idOut = compose(["exec", "-T", SERVICE, "id", "-u"]).stdout.trim();
+  log(`compose exec id -u=${idOut}`);
+  if (idOut !== UID) fail(`compose exec without -u must be uid ${UID}, got ${idOut}`);
+
   const pid1 = compose(["exec", "-T", SERVICE, "stat", "-c", "%u", "/proc/1"]).stdout.trim();
   log(`pid1 uid=${pid1}`);
   if (pid1 !== UID) fail(`PID 1 must run as uid ${UID}, got ${pid1}`);
+}
+
+function assertNoCapabilities() {
+  const caps = compose([
+    "exec",
+    "-T",
+    SERVICE,
+    "sh",
+    "-c",
+    "grep -E '^(CapEff|CapPrm|CapBnd):' /proc/1/status",
+  ]).stdout.trim();
+  log(`capabilities:\n${caps}`);
+  for (const line of caps.split("\n")) {
+    const m = /^(Cap\w+):\s*([0-9a-fA-F]+)\s*$/.exec(line);
+    if (!m) continue;
+    if (!/^0+$/.test(m[2])) {
+      fail(`${m[1]} must be all-zero under cap_drop ALL, got ${m[2]}`);
+    }
+  }
 }
 
 function assertReadOnlyFs() {
@@ -379,13 +409,16 @@ function assertMinimalImage() {
     "test ! -d /app/node_modules/vitest",
     "test ! -d /app/node_modules/typescript",
     "test -x /usr/bin/flock",
-    "test -x /usr/bin/setpriv",
+    "test -d /data",
+    "test \"$(stat -c '%a %u:%g' /data)\" = '700 10001:10001'",
   ].join(" && ");
-  const r = docker(["run", "--rm", "--entrypoint", "sh", IMAGE, "-c", script], { allowFail: true });
+  const r = docker(["run", "--rm", "--entrypoint", "sh", "--user", "0", IMAGE, "-c", script], {
+    allowFail: true,
+  });
   if (r.status !== 0) {
     fail(`image gate failed:\n${r.stdout}\n${r.stderr}`);
   } else {
-    log("image has no test/harness/dist/harness/compiler/devDeps; flock+setpriv present");
+    log("image has no test/harness/compiler/devDeps; flock present; /data 0700 10001");
   }
 }
 
@@ -487,8 +520,6 @@ async function flow() {
   compose([
     "exec",
     "-T",
-    "-u",
-    UID,
     SERVICE,
     "sh",
     "-c",
@@ -562,8 +593,21 @@ function runIsolation() {
 
 async function main() {
   mkdirSync(secretsDir, { recursive: true });
-  writeFileSync(keyFile, `${MASTER_KEY}\n`, { mode: 0o600 });
-  chmodSync(keyFile, 0o600);
+  // Mode before chown: after UID 10001 owns the file, this process cannot chmod it.
+  writeFileSync(keyFile, `${MASTER_KEY}\n`, { mode: 0o400 });
+  chmodSync(keyFile, 0o400);
+  // Compose secret is read by USER 10001 — host file must match.
+  const chown = sh(["sudo", "-n", "chown", `${UID}:${UID}`, keyFile], { allowFail: true });
+  if (chown.status !== 0) {
+    throw new Error(
+      `could not chown master key to ${UID}:${UID}: ${chown.stderr || chown.stdout}`,
+    );
+  }
+  const keyStat = sh(["stat", "-c", "%a %u:%g", keyFile]).stdout.trim();
+  log(`host master key mode/owner=${keyStat}`);
+  if (keyStat !== `400 ${UID}:${UID}`) {
+    throw new Error(`expected master key 400 ${UID}:${UID}, got ${keyStat}`);
+  }
 
   log(`work=${work}`);
   log("building image (no push)");
@@ -572,6 +616,7 @@ async function main() {
   const size = imageSizeBytes();
   log(`image size bytes=${size} (~${(size / (1024 * 1024)).toFixed(1)} MiB)`);
 
+  assertImageUser();
   assertMinimalImage();
   assertKeyAbsentFromImage();
 
@@ -581,6 +626,7 @@ async function main() {
     await waitHealthy();
     assertDataDirPerms();
     assertNonRoot();
+    assertNoCapabilities();
     assertReadOnlyFs();
     assertLoopbackOnly();
     assertKeyAbsentFromContainerInspect();

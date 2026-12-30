@@ -142,13 +142,32 @@ describe("aggregate binding", () => {
 });
 
 describe("server", () => {
-  it("refuses non-loopback binds without --public-port", async () => {
-    for (const bind of ["0.0.0.0", "::"]) {
-      await expect(startServer(vault, bind, 0)).rejects.toThrow(/public-port/);
-    }
+  it("refuses non-loopback binds without container opt-in", async () => {
+    await expect(startServer(vault, "0.0.0.0", 0)).rejects.toThrow(/container-bind-any/);
+    await expect(startServer(vault, "::", 0)).rejects.toThrow(/::/);
     for (const bind of ["192.168.1.10", "example.com", ""]) {
       await expect(startServer(vault, bind, 0)).rejects.toThrow(/http-bind/);
     }
+  });
+
+  it("refuses 0.0.0.0 with publicPort but without container detection", async () => {
+    await expect(
+      startServer(vault, "0.0.0.0", 0, {
+        publicPort: 8787,
+        containerBindAny: true,
+        inContainer: false,
+      }),
+    ).rejects.toThrow(/outside a container/);
+  });
+
+  it("refuses :: even with container opt-in", async () => {
+    await expect(
+      startServer(vault, "::", 0, {
+        publicPort: 8787,
+        containerBindAny: true,
+        inContainer: true,
+      }),
+    ).rejects.toThrow(/::/);
   });
 
   it("refuses arbitrary non-loopback even with publicPort", async () => {
@@ -157,8 +176,12 @@ describe("server", () => {
     );
   });
 
-  it("requires publicPort for 0.0.0.0 and allows only published loopback Host", async () => {
-    server = await startServer(vault, "0.0.0.0", 0, { publicPort: 18787 });
+  it("allows 0.0.0.0 only with container opt-in and published loopback Host", async () => {
+    server = await startServer(vault, "0.0.0.0", 0, {
+      publicPort: 18787,
+      containerBindAny: true,
+      inContainer: true,
+    });
     const { port } = server;
     expect(server.baseUrl).toBe("http://127.0.0.1:18787");
     const bodyFor = (hostHeader: string) =>

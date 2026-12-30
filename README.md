@@ -87,23 +87,24 @@ Une commande après la clé maître. L’image n’est **pas** publiée sur un r
 ```bash
 mkdir -p secrets
 (umask 077; head -c 32 /dev/urandom | base64 > secrets/master.key)
+# Compose monte le fichier tel quel : UID 10001 doit pouvoir le lire.
+sudo chown 10001:10001 secrets/master.key && chmod 0400 secrets/master.key
 docker compose up --build -d
 ```
 
-- Volume nommé monté sur `/data` (mode `0700`, propriétaire UID `10001` non-root).
-- Clé maître via secret Docker (`secrets/master.key` → `/run/secrets/master_key`), recopiée par l’entrypoint en `/tmp/tonacle-master-key` (mode `0600`, UID `10001`) puis lue avec `--master-key-file` — **jamais** en variable d’environnement.
-- Port publié sur `127.0.0.1:8787` uniquement. Dans le conteneur : `--http-bind 0.0.0.0 --public-port 8787` (écoute all-interfaces + allowlist Host/Origin exacte `127.0.0.1:8787` / `localhost:8787` — pas de wildcard). Hors de ces drapeaux, toute interface non loopback est refusée.
+- Image `USER 10001` dès le premier processus (pas de root / `setpriv` dans l’entrypoint). Volume nommé monté sur `/data` : le dossier est créé dans l’image en `0700` / `10001:10001`, pour que le volume hérite de ces droits.
+- Clé maître via secret Docker (`secrets/master.key` → `/run/secrets/master_key`), lue directement avec `--master-key-file` — **jamais** en variable d’environnement. Sur l’hôte : `sudo chown 10001:10001 <clé> && chmod 0400`.
+- Port publié sur `127.0.0.1:8787` uniquement (v0.1 : loopback hôte seulement ; l’accès LAN viendra plus tard derrière un reverse proxy TLS). Dans le conteneur : `--http-bind 0.0.0.0 --public-port 8787 --container-bind-any` (CMD de l’image) avec `TONACLE_IN_CONTAINER=1` ; allowlist Host/Origin exacte `127.0.0.1:8787` / `localhost:8787` — pas de wildcard. Hors conteneur, `0.0.0.0` est refusé ; `::` est toujours refusé.
+- Conteneur `read_only`, `cap_drop: [ALL]` (aucune `cap_add`), `no-new-privileges`.
 - Isolation du client IA : voir [docs/isoler-coffre-client-ia.md](docs/isoler-coffre-client-ia.md).
-- Conteneur `read_only`, `cap_drop: [ALL]`, `no-new-privileges`.
 
-Admin (jetons, audit) pendant que `serve` tourne :
+Admin (jetons, audit) pendant que `serve` tourne — l’UID par défaut est déjà `10001` :
 
 ```bash
-docker compose exec -u 10001 tonacle node dist/src/cli.js admin mint-ingest-token \
-  --data-dir /data --master-key-file /tmp/tonacle-master-key \
+docker compose exec -T tonacle node dist/src/cli.js admin mint-ingest-token \
+  --data-dir /data --master-key-file /run/secrets/master_key \
   --domain health --source montre
 ```
-
 
 **Sauvegarde :** copier le volume `/data` **et** la clé maître, et les conserver **séparément**. Sans la clé, le volume est illisible ; la clé seule ne contient pas les données.
 
@@ -162,7 +163,7 @@ tonacle admin verify-audit "${V[@]}"
 kill "$PID"
 ```
 
-La clé maître se transmet par `--master-key-file` (mode `0600`), `--master-key-fd` ou `--master-key-stdin`. Les jetons d'ingestion expirent après 30 jours, sauf si `--expires-at` est fourni.
+La clé maître se transmet par `--master-key-file` (mode `0400` ou `0600`), `--master-key-fd` ou `--master-key-stdin`. Les jetons d'ingestion expirent après 30 jours, sauf si `--expires-at` est fourni.
 
 ## Importer un CSV et suivre une tendance
 
