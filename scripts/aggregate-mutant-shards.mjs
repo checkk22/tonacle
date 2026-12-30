@@ -63,6 +63,10 @@ function parseArgs(argv) {
     process.exit(2);
   }
   const envSha = process.env.GITHUB_SHA ?? "";
+  if (process.env.GITHUB_ACTIONS === "true" && envSha === "") {
+    console.error("missing GITHUB_SHA (required when GITHUB_ACTIONS=true)");
+    process.exit(2);
+  }
   if (sha !== null && envSha !== "" && sha !== envSha) {
     console.error(`--sha ${sha} differs from GITHUB_SHA ${envSha}`);
     process.exit(2);
