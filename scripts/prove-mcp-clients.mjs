@@ -6,8 +6,12 @@
  *
  * Fail-closed: any mismatch exits non-zero. Pins mcp-remote via package-lock (no npx).
  *
- * Also records Host/Origin on the wire from mcp-remote via a loopback MITM:
- * Host is the URL authority (not rewritten); Origin is absent.
+ * Flags:
+ *   --mutant-broad-token  mint allowed_metrics ["heart_rate","steps"] — must exit 1
+ *                         once synthetic steps rows are imported (R2).
+ *
+ * Compose project is isolated (`tonacle-prove-<pid>`) so `down -v` never touches
+ * the default `tonacle` project (D6).
  */
 import { spawnSync } from "node:child_process";
 import {
@@ -19,7 +23,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +34,8 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const COMPOSE = ["compose", "-f", path.join(ROOT, "docker-compose.yml")];
+const PROJECT = `tonacle-prove-${process.pid}`;
+const COMPOSE = ["compose", "-p", PROJECT, "-f", path.join(ROOT, "docker-compose.yml")];
 const IMAGE = "tonacle:local";
 const SERVICE = "tonacle";
 const PORT = 8787;
@@ -40,15 +45,42 @@ const UID = "10001";
 const CSV_HOST = path.join(ROOT, "examples/heart-rate-weeks.csv");
 const MCP_REMOTE = path.join(ROOT, "node_modules/mcp-remote/dist/proxy.js");
 
+/** 17 heart_rate rows from examples/ + 15 synthetic steps (5×3 weeks). */
+const EXPECTED_HEART_RATE_ROWS = 17;
+const EXPECTED_STEPS_ROWS = 15;
+const EXPECTED_IMPORTED = EXPECTED_HEART_RATE_ROWS + EXPECTED_STEPS_ROWS;
+
 const EXPECTED_WEEKS = [
   { count: 5, avg: 69.2, bucket: "2024-W45" },
   { count: 5, avg: 84, bucket: "2024-W46" },
   { count: 5, avg: 80, bucket: "2024-W47" },
 ];
 
+/** Synthetic steps: 5 points per closed ISO week W45–W47 (min_bucket_size 5). */
+const SYNTHETIC_STEPS_LINES = [
+  "2024-11-04T09:00:00Z,steps,1000",
+  "2024-11-04T13:00:00Z,steps,1200",
+  "2024-11-05T09:00:00Z,steps,1100",
+  "2024-11-06T09:00:00Z,steps,1300",
+  "2024-11-07T09:00:00Z,steps,1400",
+  "2024-11-11T09:00:00Z,steps,2000",
+  "2024-11-11T15:00:00Z,steps,2100",
+  "2024-11-12T09:00:00Z,steps,2200",
+  "2024-11-13T09:00:00Z,steps,2300",
+  "2024-11-14T09:00:00Z,steps,2400",
+  "2024-11-18T10:00:00+01:00,steps,3000",
+  "2024-11-19T10:00:00+01:00,steps,3100",
+  "2024-11-20T10:00:00+01:00,steps,3200",
+  "2024-11-21T10:00:00+01:00,steps,3300",
+  "2024-11-22T10:00:00+01:00,steps,3400",
+];
+
+const MUTANT_BROAD = process.argv.includes("--mutant-broad-token");
+
 const work = mkdtempSync(path.join(tmpdir(), "tonacle-prove-mcp-"));
 const secretsDir = path.join(ROOT, "secrets");
 const keyFile = path.join(secretsDir, "master.key");
+const headerFile = path.join(work, "tonacle.headers");
 const MASTER_KEY = `prove-${Date.now()}-${Math.random().toString(16).slice(2)}-${"y".repeat(24)}`;
 
 const transcript = [];
@@ -136,6 +168,48 @@ function packageVersion(name) {
   }
 }
 
+function buildDemoCsv() {
+  if (!existsSync(CSV_HOST)) throw new Error(`missing ${CSV_HOST}`);
+  const hr = readFileSync(CSV_HOST, "utf8").trimEnd();
+  const hrDataLines = hr.split(/\r?\n/).filter((l, i) => i > 0 && l.trim() !== "");
+  if (hrDataLines.length !== EXPECTED_HEART_RATE_ROWS) {
+    throw new Error(
+      `examples/heart-rate-weeks.csv expected ${EXPECTED_HEART_RATE_ROWS} data rows, got ${hrDataLines.length}`,
+    );
+  }
+  if (SYNTHETIC_STEPS_LINES.length !== EXPECTED_STEPS_ROWS) {
+    throw new Error(`synthetic steps expected ${EXPECTED_STEPS_ROWS} lines`);
+  }
+  return `${hr}\n${SYNTHETIC_STEPS_LINES.join("\n")}\n`;
+}
+
+function writeHeaderFile(token) {
+  writeFileSync(headerFile, `Authorization: Bearer ${token}\n`, { mode: 0o600 });
+  chmodSync(headerFile, 0o600);
+  const mode = sh(["stat", "-c", "%a", headerFile]).stdout.trim();
+  if (mode !== "600") fail(`header-file mode ${mode}, want 600`);
+}
+
+function assertTokenAbsentFromPs(pid, token, label) {
+  if (pid == null) {
+    fail(`${label}: mcp-remote pid missing — cannot assert ps -ww`);
+    return;
+  }
+  const ps = sh(["ps", "-ww", "-p", String(pid), "-o", "args="], { allowFail: true });
+  const argsLine = (ps.stdout ?? "").trim();
+  note(`${label}/ps`, { pid, argsPreview: argsLine.slice(0, 200) });
+  if (!argsLine) {
+    fail(`${label}: ps -ww empty for pid ${pid}`);
+    return;
+  }
+  if (argsLine.includes(token)) {
+    fail(`${label}: token still visible in ps -ww (use --header-file, not --header)`);
+  }
+  if (!argsLine.includes(headerFile)) {
+    fail(`${label}: expected header-file path in argv, got ${argsLine.slice(0, 240)}`);
+  }
+}
+
 function assertBuckets(result, clientLabel) {
   const sc = result?.structuredContent;
   if (!sc || !Array.isArray(sc.buckets)) {
@@ -170,7 +244,6 @@ function assertOpaqueDenied(err, clientLabel) {
   const code = err.code;
   const message = String(err.message ?? "");
   const dataCode = err.data && typeof err.data === "object" ? err.data.code : undefined;
-  // Official SDK prefixes the wire message once: "MCP error -32000: PERMISSION_DENIED".
   if (code !== -32000) fail(`${clientLabel}: steps denial code=${code}, want -32000`);
   if (!message.includes("PERMISSION_DENIED")) {
     fail(`${clientLabel}: steps denial message=${JSON.stringify(message)}`);
@@ -186,7 +259,9 @@ async function callStepsExpectDeny(client, clientLabel) {
       name: "health_aggregate",
       arguments: { metric: "steps" },
     });
-    fail(`${clientLabel}: steps must deny, got ${JSON.stringify(unexpected)}`);
+    fail(
+      `${clientLabel}: steps must deny (allowlist), got success ${JSON.stringify(unexpected?.structuredContent ?? unexpected)}`,
+    );
     return null;
   } catch (err) {
     assertOpaqueDenied(err, clientLabel);
@@ -195,6 +270,50 @@ async function callStepsExpectDeny(client, clientLabel) {
       message: err.message,
       data: err.data,
     };
+  }
+}
+
+async function assertEvilHostDenied(token) {
+  log("--- D1: Host evil.example → 403 ---");
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/list",
+    params: {},
+  });
+  const result = await new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port: PORT,
+        path: MCP_PATH,
+        method: "POST",
+        headers: {
+          host: "evil.example",
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "content-length": String(Buffer.byteLength(body)),
+          authorization: `Bearer ${token}`,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+  note("host/evil.example", result);
+  if (result.status !== 403) fail(`Host evil.example expected 403, got ${result.status}`);
+  if (result.body !== '{"error":{"code":"FORBIDDEN"}}') {
+    fail(`Host evil.example unexpected body ${result.body}`);
   }
 }
 
@@ -247,6 +366,10 @@ async function runHttpClient(token) {
   await client.close();
 }
 
+function mcpRemoteArgs(url) {
+  return [MCP_REMOTE, url, "--header-file", headerFile, "--no-oauth"];
+}
+
 async function assertMcpRemoteHeaders(token) {
   log("--- mcp-remote Host/Origin MITM ---");
   const mitmPort = 18787;
@@ -262,7 +385,6 @@ async function assertMcpRemoteHeaders(token) {
       origin: req.headers.origin ?? null,
       authorization: req.headers.authorization ? "Bearer ***" : null,
     });
-    // Forward to the vault; Node fetch sets Host from the upstream URL (8787).
     const upstreamHeaders = {
       authorization: req.headers.authorization ?? "",
       accept: req.headers.accept ?? "application/json, text/event-stream",
@@ -290,20 +412,14 @@ async function assertMcpRemoteHeaders(token) {
 
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [
-      MCP_REMOTE,
-      `http://127.0.0.1:${mitmPort}${MCP_PATH}`,
-      "--header",
-      `Authorization: Bearer ${token}`,
-      "--no-oauth",
-    ],
+    args: mcpRemoteArgs(`http://127.0.0.1:${mitmPort}${MCP_PATH}`),
     stderr: "pipe",
   });
-  const remoteStderr = [];
-  transport.stderr?.on("data", (d) => remoteStderr.push(String(d)));
+  transport.stderr?.on("data", () => {});
   const client = new Client({ name: "tonacle-prove-remote-mitm", version: "0.0.0" });
   try {
     await client.connect(transport);
+    assertTokenAbsentFromPs(transport.pid, token, "mcp-remote-mitm");
     await client.listTools();
     await client.callTool({
       name: "health_aggregate",
@@ -331,32 +447,20 @@ async function assertMcpRemoteHeaders(token) {
     samples: records.slice(0, 3),
     totalRequests: records.length,
   });
-  if (remoteStderr.join("").includes("StreamableHTTPClientTransport") === false) {
-    // Soft signal only — still require header assertions above.
-    log("warn: mcp-remote stderr missing StreamableHTTPClientTransport mention");
-  }
 }
 
 async function runMcpRemoteClient(token) {
-  log("--- client: mcp-remote stdio → HTTP ---");
+  log("--- client: mcp-remote stdio → HTTP (--header-file) ---");
   if (!existsSync(MCP_REMOTE)) {
     throw new Error(`mcp-remote missing at ${MCP_REMOTE} — run npm ci`);
   }
-  const remoteStderr = [];
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [
-      MCP_REMOTE,
-      MCP_URL,
-      "--header",
-      `Authorization: Bearer ${token}`,
-      "--no-oauth",
-    ],
+    args: mcpRemoteArgs(MCP_URL),
     stderr: "pipe",
   });
   transport.stderr?.on("data", (d) => {
     const text = String(d);
-    remoteStderr.push(text);
     for (const line of text.split(/\r?\n/)) {
       if (line.includes("[Local→Remote]") || line.includes("[Remote→Local]")) {
         note("mcp-remote/stdio", line.trim());
@@ -365,6 +469,7 @@ async function runMcpRemoteClient(token) {
   });
   const client = new Client({ name: "tonacle-prove-remote", version: "0.0.0" });
   await client.connect(transport);
+  assertTokenAbsentFromPs(transport.pid, token, "mcp-remote");
   note("mcp-remote/initialize", { ok: true, client: "tonacle-prove-remote" });
 
   const listed = await client.listTools();
@@ -388,12 +493,11 @@ async function runMcpRemoteClient(token) {
 }
 
 function importCsv() {
-  if (!existsSync(CSV_HOST)) throw new Error(`missing ${CSV_HOST}`);
-  // Image excludes examples/ — pipe CSV into the container then import.
+  const csv = buildDemoCsv();
   const write = spawnSync(
     "docker",
-    [...COMPOSE, "exec", "-T", "-u", UID, SERVICE, "sh", "-c", "cat > /tmp/heart-rate-weeks.csv"],
-    { cwd: ROOT, encoding: "utf8", input: readFileSync(CSV_HOST) },
+    [...COMPOSE, "exec", "-T", "-u", UID, SERVICE, "sh", "-c", "cat > /tmp/prove-mcp-demo.csv"],
+    { cwd: ROOT, encoding: "utf8", input: csv },
   );
   if (write.status !== 0) {
     throw new Error(`csv pipe failed: ${write.stderr || write.stdout}`);
@@ -407,17 +511,29 @@ function importCsv() {
     "--sensitivity",
     "secret",
     "--file",
-    "/tmp/heart-rate-weeks.csv",
+    "/tmp/prove-mcp-demo.csv",
   ]);
   log(`import-csv: ${imp.stdout.trim()}`);
   const body = JSON.parse(imp.stdout);
-  if (body.imported !== 17 || body.skipped !== 0) {
-    fail(`import-csv unexpected: ${imp.stdout.trim()}`);
+  if (body.imported !== EXPECTED_IMPORTED || body.skipped !== 0) {
+    fail(
+      `import-csv unexpected: ${imp.stdout.trim()} (want imported=${EXPECTED_IMPORTED}, skipped=0; hr=${EXPECTED_HEART_RATE_ROWS}+steps=${EXPECTED_STEPS_ROWS})`,
+    );
   }
+  note("import-csv", {
+    imported: body.imported,
+    skipped: body.skipped,
+    heart_rate: EXPECTED_HEART_RATE_ROWS,
+    steps: EXPECTED_STEPS_ROWS,
+  });
 }
 
 function mintToken() {
   const expires = new Date(Date.now() + 2 * 3600_000).toISOString();
+  const allowed = MUTANT_BROAD ? ["heart_rate", "steps"] : ["heart_rate"];
+  if (MUTANT_BROAD) {
+    log("MUTANT: minting broad allowed_metrics [heart_rate, steps] — expect PROVE FAILED");
+  }
   const policy = {
     domains: ["health"],
     kinds: ["metric"],
@@ -426,7 +542,7 @@ function mintToken() {
     min_bucket_size: 5,
     max_sensitivity: "secret",
     granularity: "week",
-    allowed_metrics: ["heart_rate"],
+    allowed_metrics: allowed,
     not_before: "2024-11-04T00:00:00.000Z",
     expires_at: expires,
   };
@@ -442,7 +558,12 @@ function mintToken() {
   const mint = admin(["mint-mcp-token", "--policy-file", "/tmp/policy.json"]);
   const parsed = JSON.parse(mint.stdout);
   if (!parsed.token || !parsed.token_id) throw new Error(`mint failed: ${mint.stdout}`);
-  note("mint", { token_id: parsed.token_id, expires_at: expires });
+  note("mint", {
+    token_id: parsed.token_id,
+    expires_at: expires,
+    allowed_metrics: allowed,
+    mutant_broad: MUTANT_BROAD,
+  });
   return parsed;
 }
 
@@ -474,7 +595,6 @@ function prepareSecrets() {
       `getent passwd ${UID} is non-empty — refuse colliding with image USER:\n${getent.stdout}`,
     );
   }
-  // A previous run may have left a 0400 file owned by UID 10001.
   if (existsSync(keyFile)) {
     sh(["sudo", "-n", "rm", "-f", keyFile], { allowFail: true });
     rmSync(keyFile, { force: true });
@@ -517,6 +637,7 @@ function printVersions() {
     compose: composeV,
     image: IMAGE,
     imageUser,
+    composeProject: PROJECT,
   };
   note("versions", versions);
   return versions;
@@ -525,7 +646,6 @@ function printVersions() {
 function cleanup() {
   compose(["down", "-v"], { allowFail: true });
   if (ownedKey && existsSync(keyFile)) {
-    // May be owned by 10001 — best-effort remove.
     sh(["sudo", "-n", "rm", "-f", keyFile], { allowFail: true });
     rmSync(keyFile, { force: true });
   }
@@ -538,6 +658,7 @@ async function main() {
   }
   prepareSecrets();
   log(`work=${work}`);
+  log(`compose project=${PROJECT} (isolated; down -v will not touch project "tonacle")`);
   log("building image (local only, no registry push)");
   compose(["build", SERVICE]);
   compose(["down", "-v"], { allowFail: true });
@@ -550,7 +671,9 @@ async function main() {
 
     importCsv();
     const minted = mintToken();
+    writeHeaderFile(minted.token);
 
+    await assertEvilHostDenied(minted.token);
     await runHttpClient(minted.token);
     await assertMcpRemoteHeaders(minted.token);
     await runMcpRemoteClient(minted.token);
@@ -561,8 +684,10 @@ async function main() {
       path.join(work, "transcript.json"),
       `${JSON.stringify(transcript, null, 2)}\n`,
     );
-    // Keep a copy under /tmp for the agent report when CI/local allow it.
-    writeFileSync("/tmp/tonacle-prove-mcp-transcript.json", `${JSON.stringify(transcript, null, 2)}\n`);
+    writeFileSync(
+      "/tmp/tonacle-prove-mcp-transcript.json",
+      `${JSON.stringify(transcript, null, 2)}\n`,
+    );
   } finally {
     const logs = compose(["logs", "--no-color", "--tail", "80", SERVICE], { allowFail: true });
     log("--- compose logs (tail) ---");

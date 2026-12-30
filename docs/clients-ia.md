@@ -36,10 +36,10 @@ Le socket Docker hôte reste en `660` root:docker (pas world-writable). Détails
 
 Sans cet import, un jeton avec `not_before: "2024-11-04T00:00:00.000Z"` et `health_aggregate` sur `heart_rate` ne renvoie **aucune** semaine. L’image Docker n’embarque pas `examples/` : on pousse le fichier dans le conteneur, puis on importe.
 
-Ces commandes sont celles exécutées par `npm run docker:prove-mcp` (`scripts/prove-mcp-clients.mjs` : pipe CSV puis `admin import-csv` sans `-u`, l’image est déjà `USER 10001`) :
+Pour l’essai manuel (parcours A), importez le CSV partagé :
 
 ```bash
-# Étape 0 — import démo (identique à docker:prove-mcp)
+# Étape 0 — import démo heart_rate (examples/heart-rate-weeks.csv)
 docker compose exec -T -u 10001 tonacle sh -c 'cat > /tmp/heart-rate-weeks.csv' \
   < examples/heart-rate-weeks.csv
 
@@ -51,6 +51,8 @@ docker compose exec -T tonacle node dist/src/cli.js admin import-csv \
 ```
 
 Semaines attendues ensuite : `2024-W45`, `2024-W46`, `2024-W47` (la `W48` sous le palier est omise).
+
+La preuve CI (`npm run docker:prove-mcp`) importe en plus des lignes `steps` **synthétiques** (hors de `examples/heart-rate-weeks.csv`, générées par le script) pour que le refus opaque de `steps` ne puisse pas être confondu avec « pas de données ».
 
 ## 1. Mint d’un jeton minimal (compte admin du coffre)
 
@@ -64,6 +66,8 @@ Règles :
 - `allowed_metrics` minimal (ex. seulement `heart_rate`)
 - `not_before` = lundi `00:00:00.000` UTC — pour la démo : **`2024-11-04T00:00:00.000Z`** (lundi de `2024-W45`)
 - `expires_at` **court** : quelques heures à quelques jours ; **jamais plus de 90 jours**. Renouveler avec `rotate-token`.
+
+Le plafond **90 jours** n’est appliqué par le serveur qu’à partir de [#30](https://github.com/checkk22/tonacle/pull/30) ; avant, choisissez vous-même `expires_at` ≤ 90 jours, et **pas de vraies données** avant #30.
 
 ```bash
 # expires_at = maintenant + 7 jours (≤ 90 jours)
@@ -100,6 +104,11 @@ Fichier : `~/.cursor/mcp.json`.
 
 ```bash
 umask 077
+mkdir -p ~/.cursor
+if [ -e ~/.cursor/mcp.json ]; then
+  echo "refuse: ~/.cursor/mcp.json existe déjà — fusionnez à la main, ne pas écraser" >&2
+  exit 1
+fi
 cat > ~/.cursor/mcp.json <<'EOF'
 {
   "mcpServers": {
@@ -117,6 +126,7 @@ chmod 0600 ~/.cursor/mcp.json
 
 - **Oui** : `~/.cursor/mcp.json` en mode `0600`.
 - **Non** : `.cursor/mcp.json` **dans un projet** (souvent versionné, partagé, ou lu par d’autres outils).
+- **Non** : écraser un `mcp.json` existant — fusionnez à la main.
 - Redémarrer Cursor / recharger les serveurs MCP après écriture.
 
 L’essai **v0.1** se fait avec **Cursor sous Linux** (loopback uniquement).
@@ -125,31 +135,60 @@ L’essai **v0.1** se fait avec **Cursor sous Linux** (loopback uniquement).
 
 Claude Desktop n’existe officiellement que sur **macOS** et **Windows**. tonacle **v0.1** est **Linux + loopback seulement** : l’essai v0.1 se fait avec Cursor sous Linux (section 2). Claude Desktop ne se teste que **depuis la même machine que le coffre** ; depuis un autre poste, la connexion quitte le loopback — **non supporté en v0.1** (accès LAN plus tard, derrière un reverse proxy TLS). La CI prouve le pont `mcp-remote` en stdio contre Docker, **pas** l’application Claude Desktop elle-même.
 
-Faire tourner le coffre sur un Mac ou un Windows à côté de Claude Desktop est **non testé et non supporté en v0.1**. Si vous le tentez malgré tout sur la même machine : Claude parle MCP en **stdio** ; le pont est `mcp-remote` (version épinglée côté dépôt : **0.21.1** ; en local : `npx -y mcp-remote@0.21.1 …`).
+Faire tourner le coffre sur un Mac ou un Windows à côté de Claude Desktop est **non testé et non supporté en v0.1**. Si vous le tentez malgré tout sur la même machine : Claude parle MCP en **stdio** ; le pont est `mcp-remote` **0.21.1**.
+
+**Ne pas** mettre le jeton dans `--header "Authorization: Bearer …"` : tout compte local peut le lire via `ps -ww`. Exemple principal = `--header-file` (fichier `0600`).
+
+`npx -y mcp-remote@0.21.1` résout ses dépendances transitives **sans lockfile**, avec le jeton éventuellement visible selon la façon dont vous lancez le processus. Installez depuis un lockfile :
+
+```bash
+# Une fois, dans un dossier dédié (hors dépôts partagés)
+mkdir -p ~/tonacle-mcp-remote && cd ~/tonacle-mcp-remote
+npm init -y
+npm install --save-exact mcp-remote@0.21.1
+# committez package.json + package-lock.json de CE dossier si vous le versionnez chez vous
+# mises à jour ultérieures : npm ci  (jamais npm install à l’aveugle)
+
+# Fichier d’en-têtes (0600) — chemin absolu
+umask 077
+cat > "$HOME/tonacle.headers" <<EOF
+Authorization: Bearer REMPLACER_PAR_LE_JETON
+EOF
+chmod 0600 "$HOME/tonacle.headers"
+
+BIN="$HOME/tonacle-mcp-remote/node_modules/.bin/mcp-remote"
+# vérifiez : "$BIN" --help
+```
 
 Fichier typique (macOS) : `~/Library/Application Support/Claude/claude_desktop_config.json`
 
-```json
+```bash
+umask 077
+CFG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
+# Windows : %APPDATA%\Claude\claude_desktop_config.json
+mkdir -p "$(dirname "$CFG")"
+cat > "$CFG" <<EOF
 {
   "mcpServers": {
     "tonacle": {
-      "command": "npx",
+      "command": "$HOME/tonacle-mcp-remote/node_modules/.bin/mcp-remote",
       "args": [
-        "-y",
-        "mcp-remote@0.21.1",
         "http://127.0.0.1:8787/mcp",
-        "--header",
-        "Authorization: Bearer REMPLACER_PAR_LE_JETON",
+        "--header-file",
+        "$HOME/tonacle.headers",
         "--no-oauth"
       ]
     }
   }
 }
+EOF
+chmod 0600 "$CFG"
 ```
 
 - `--no-oauth` : le coffre s’authentifie par Bearer, pas par OAuth navigateur.
-- Préférez un fichier d’en-têtes `0600` + `--header-file` si vous voulez éviter le jeton dans la ligne de commande (`ps`).
+- `chmod 0600` sur **le fichier d’en-têtes** et sur **`claude_desktop_config.json`**.
 - Redémarrer Claude Desktop après modification.
+- Contrôle : `ps -ww -p <pid>` sur le process `mcp-remote` ne doit **pas** contenir le jeton.
 
 ### Host / Origin (prouvé en CI sur `mcp-remote`, pas sur l’UI Claude)
 
@@ -176,7 +215,7 @@ docker compose exec -T -u 10001 tonacle node dist/src/cli.js admin rotate-token 
   --token-id <token_id> --policy-file /tmp/policy.json
 ```
 
-Puis remplacer le Bearer dans `~/.cursor/mcp.json` (et la config Claude si utilisée), toujours en `0600`.
+Puis remplacer le Bearer dans `~/.cursor/mcp.json` / `tonacle.headers` (et la config Claude si utilisée), toujours en `0600`.
 
 Si la **clé maître** a pu fuir : nouvelle clé + nouveau volume (l’ancien volume reste chiffré avec l’ancienne clé).
 
@@ -186,8 +225,8 @@ Si la **clé maître** a pu fuir : nouvelle clé + nouveau volume (l’ancien vo
 
 - [ ] Étape 0 : import → `{"imported":17,...}` (ou `skipped:17` au rejeu)
 - [ ] `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/ingest` → `405`
-- [ ] Jeton minté avec `aggregate_only`, `not_before` démo, `expires_at` ≤ 90 jours
-- [ ] `~/.cursor/mcp.json` mode `0600`, **pas** de `.cursor/mcp.json` de projet avec le jeton
+- [ ] Jeton minté avec `aggregate_only`, `not_before` démo, `expires_at` ≤ 90 jours (plafond serveur = #30)
+- [ ] `mkdir -p ~/.cursor` ; `mcp.json` créé seulement s’il n’existait pas ; mode `0600` ; **pas** de `.cursor/mcp.json` de projet avec le jeton
 - [ ] Cursor : `health_aggregate` ; `heart_rate` → semaines W45–W47 ; `steps` → refus opaque
 - [ ] Conscience : ce compte est probablement dans `docker` (= root) — **pas** pour de vraies données
 
@@ -197,16 +236,17 @@ Si la **clé maître** a pu fuir : nouvelle clé + nouveau volume (l’ancien vo
 - [ ] `docker ps` / `docker compose exec` échouent sous ce compte
 - [ ] Cursor lancé **uniquement** depuis ce compte ; `mcp.json` global `0600` sous son home
 - [ ] Même checklist fonctionnelle que A (ingest 405, agrégats, deny opaque)
-- [ ] (Optionnel) Claude Desktop **seulement** si coffre + appli sur la **même** machine macOS/Windows — hors essai Linux v0.1
+- [ ] (Optionnel) Claude Desktop **seulement** si coffre + appli sur la **même** machine macOS/Windows — hors essai Linux v0.1 ; `claude_desktop_config.json` et `tonacle.headers` en `0600` ; jeton via `--header-file` (absent de `ps -ww`)
 
 ## 6. Ce qui est prouvé en CI vs ce qui reste à vous
 
-**Prouvé automatiquement** (`scripts/prove-mcp-clients.sh` / `npm run docker:prove-mcp`, job GitHub `docker`) contre l’image Docker locale, CSV fictif, jeton court :
+**Prouvé automatiquement** (`scripts/prove-mcp-clients.sh` / `npm run docker:prove-mcp`, job GitHub **`docker-smoke`**) contre l’image Docker locale, CSV fictif + steps synthétiques, jeton court, projet compose isolé :
 
 | Client | Transport | Appels |
 | --- | --- | --- |
 | SDK officiel | Streamable HTTP + `Authorization: Bearer` | `initialize`, `tools/list`, `health_aggregate(heart_rate)` → 3 semaines, `steps` → `PERMISSION_DENIED` |
-| `mcp-remote@0.21.1` | stdio → HTTP (pont utilisé par Claude Desktop) | mêmes appels ; Host = autorité URL, pas d’`Origin` |
+| `mcp-remote@0.21.1` | stdio → HTTP via `--header-file` | mêmes appels ; Host = autorité URL, pas d’`Origin` ; jeton absent de `ps -ww` |
+| Host | `Host: evil.example` | HTTP 403 |
 | Audit | `verify-audit` | `"ok":true` avec `allow` et `deny` |
 
 **Pas prouvé en CI** (à cocher sur votre poste) :

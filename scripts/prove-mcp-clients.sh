@@ -2,6 +2,7 @@
 # Reproducible MCP client proof against the Docker vault.
 # Requires: Docker, docker compose, Node ≥22, npm ci (pins mcp-remote).
 # Exit non-zero on any mismatch.
+# Optional: --mutant-broad-token (must exit 1 once synthetic steps are imported).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
