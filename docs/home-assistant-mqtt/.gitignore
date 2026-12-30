@@ -1,0 +1,12 @@
+mosquitto/passwd
+mosquitto/acl.proof
+homeassistant/.storage/
+homeassistant/home-assistant.log*
+homeassistant/home-assistant_v2.db*
+homeassistant/.HA_VERSION
+homeassistant/.ha_run.lock
+homeassistant/blueprints/
+homeassistant/tts/
+homeassistant/.cloud/
+homeassistant/deps/
+homeassistant/custom_components/

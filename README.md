@@ -78,6 +78,12 @@ mqtt.publish("home/hall/presence", "{\"value\":\"present\"}");
 mqtt.publish("home/hall/temp", "{\"sensors\":{\"temp\":21.5}}");
 ```
 
+### Home Assistant (porte + présence)
+
+Exemple prêt à copier sous [`docs/home-assistant-mqtt/`](docs/home-assistant-mqtt/) : Mosquitto avec ACL (utilisateur `ha` en écriture seule sur deux topics exacts ; utilisateur `tonacle` en lecture seule), automatisations `mqtt.publish` (`retain: false`, payload `{"value":…}`) pour `binary_sensor` porte (`on`/`off`) et `person` (`home`/`not_home`), plus la config MQTT tonacle `kind: "state"`.
+
+`mqtt_statestream` publie en **retain** (codé en dur dans le core HA) : tonacle rejette ces messages. Si vous citez Statestream, limitez-le avec `include.entities` listant uniquement la porte et la présence — jamais un domaine entier. Voir le README du dossier pour l’ACL, les YAML et le script de preuve conteneur.
+
 ## Installation
 
 ### Docker (recommandé pour l’auto-hébergement)

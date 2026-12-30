@@ -1,0 +1,3 @@
+# Generate with: mosquitto_passwd -b -c passwd ha 'ha-secret'
+#                mosquitto_passwd -b passwd tonacle 'tonacle-secret'
+# Do not commit real password files. The proof script writes a temporary one.

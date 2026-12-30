@@ -1,0 +1,33 @@
+- id: tonacle_publish_front_door
+  alias: "Tonacle — publier binary_sensor.front_door"
+  mode: queued
+  trigger:
+    - platform: state
+      entity_id: binary_sensor.front_door
+  condition:
+    - condition: template
+      value_template: "{{ trigger.to_state.state in ['on', 'off'] }}"
+  action:
+    - service: mqtt.publish
+      data:
+        topic: tonacle/home/front_door
+        qos: 0
+        retain: false
+        payload: '{"value":"{{ trigger.to_state.state }}"}'
+
+- id: tonacle_publish_person_alice
+  alias: "Tonacle — publier person.alice"
+  mode: queued
+  trigger:
+    - platform: state
+      entity_id: person.alice
+  condition:
+    - condition: template
+      value_template: "{{ trigger.to_state.state in ['home', 'not_home'] }}"
+  action:
+    - service: mqtt.publish
+      data:
+        topic: tonacle/home/presence
+        qos: 0
+        retain: false
+        payload: '{"value":"{{ trigger.to_state.state }}"}'

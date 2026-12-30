@@ -1,0 +1,13 @@
+# Overlay preuve : ACL + utilisateur probe (lecture #) pour assert les refus d'écriture.
+# host.docker.internal : certains environnements Docker bloquent le trafic inter-conteneurs
+# alors que le port publié du broker reste joignable via la passerelle.
+services:
+  mosquitto:
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/acl.proof:/mosquitto/config/acl:ro
+      - ./mosquitto/passwd:/mosquitto/config/passwd:ro
+
+  homeassistant:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

@@ -1,0 +1,27 @@
+# Stack de démo : Mosquitto (ACL) + Home Assistant.
+# Tonacle tourne sur l’hôte (`node dist/src/cli.js serve --mqtt-config …`).
+#
+# Usage (depuis ce répertoire, après génération de passwd) :
+#   docker compose up -d
+# Voir proof/run-proof.mjs pour l’orchestration complète.
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/acl:/mosquitto/config/acl:ro
+      - ./mosquitto/passwd:/mosquitto/config/passwd:ro
+
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    depends_on:
+      - mosquitto
+    ports:
+      - "8123:8123"
+    volumes:
+      - ./homeassistant:/config
+    environment:
+      - TZ=UTC
