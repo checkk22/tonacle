@@ -78,9 +78,42 @@ mqtt.publish("home/hall/presence", "{\"value\":\"present\"}");
 mqtt.publish("home/hall/temp", "{\"sensors\":{\"temp\":21.5}}");
 ```
 
+## Installation
+
+### Docker (recommandé pour l’auto-hébergement)
+
+Une commande après la clé maître. L’image n’est **pas** publiée sur un registre par ce dépôt : elle se construit localement.
+
+```bash
+mkdir -p secrets
+(umask 077; head -c 32 /dev/urandom | base64 > secrets/master.key)
+docker compose up --build -d
+```
+
+- Volume nommé monté sur `/data` (mode `0700`, propriétaire UID `10001` non-root).
+- Clé maître via secret Docker (`secrets/master.key` → `/run/secrets/master_key`), recopiée par l’entrypoint en `/tmp/tonacle-master-key` (mode `0600`, UID `10001`) puis lue avec `--master-key-file` — **jamais** en variable d’environnement.
+- Port publié sur `127.0.0.1:8787` uniquement. Dans le conteneur, `serve` écoute sur `0.0.0.0` seulement avec `--listen-in-container` (avertissement sur stderr) ; hors de ce drapeau, toute interface non loopback est refusée.
+- Conteneur `read_only`, `cap_drop: [ALL]`, `no-new-privileges`.
+
+Admin (jetons, audit) pendant que `serve` tourne :
+
+```bash
+docker compose exec -u 10001 tonacle node dist/src/cli.js admin mint-ingest-token \
+  --data-dir /data --master-key-file /tmp/tonacle-master-key \
+  --domain health --source montre
+```
+
+
+**Sauvegarde :** copier le volume `/data` **et** la clé maître, et les conserver **séparément**. Sans la clé, le volume est illisible ; la clé seule ne contient pas les données.
+
+Arrêt : `docker compose down` (ajoutez `-v` seulement si vous voulez effacer le volume).
+
+### Depuis les sources
+
 ```bash
 npm ci
-npm run verify
+npm run build
+npm run verify   # gate complète (typecheck, lint, unit, harnais, mutants)
 ```
 
 ## Essayer le coffre

@@ -1,0 +1,42 @@
+# Gitleaks config for tonacle.
+# Assumed test fixtures are DETECTED by exact-value rules below.
+# Known legitimate findings are ignored ONLY via fingerprints in `.gitleaksignore`
+# (never via path allowlists for harness/ or test/).
+
+title = "tonacle"
+
+[extend]
+useDefault = true
+
+# Build artifacts and dependencies — not product source. Not harness/ or test/.
+[allowlist]
+paths = [
+  '''(^|/)\.git/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)dist/''',
+  '''(^|/)coverage/''',
+]
+
+[[rules]]
+id = "tonacle-test-canary-secret"
+description = "Assumed harness canary secret (exact value)"
+regex = '''CANARY_SECRET_7f3a9c2e1b84d056'''
+tags = ["tonacle", "test-fixture"]
+
+[[rules]]
+id = "tonacle-test-master-passphrase"
+description = "Assumed harness master passphrase (exact value)"
+regex = '''test-master-passphrase-NOT-FOR-PRODUCTION'''
+tags = ["tonacle", "test-fixture"]
+
+[[rules]]
+id = "tonacle-test-canary-iban"
+description = "Assumed harness example IBAN (exact value)"
+regex = '''FR7630006000011234567890189'''
+tags = ["tonacle", "test-fixture"]
+
+[[rules]]
+id = "tonacle-test-mqtt-password"
+description = "Assumed harness MQTT password (exact value)"
+regex = '''harness-mqtt-password'''
+tags = ["tonacle", "test-fixture"]

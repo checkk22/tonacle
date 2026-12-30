@@ -144,8 +144,27 @@ describe("aggregate binding", () => {
 describe("server", () => {
   it("refuses non-loopback addresses", async () => {
     for (const host of ["0.0.0.0", "192.168.1.10", "::", "example.com", ""]) {
-      await expect(startServer(vault, host, 0)).rejects.toThrow(/loopback/);
+      await expect(startServer(vault, host, 0)).rejects.toThrow(/loopback|0\.0\.0\.0/);
     }
+  });
+
+  it("refuses arbitrary non-loopback even with listenInContainer", async () => {
+    await expect(
+      startServer(vault, "192.168.1.10", 0, { listenInContainer: true }),
+    ).rejects.toThrow(/0\.0\.0\.0 or ::/);
+  });
+
+  it("binds 0.0.0.0 with listenInContainer and accepts loopback Host", async () => {
+    server = await startServer(vault, "0.0.0.0", 0, { listenInContainer: true });
+    const { port, baseUrl } = server;
+    expect(baseUrl).toBe(`http://127.0.0.1:${port}`);
+    const ok = await fetch(`${baseUrl}/ingest`, { method: "POST", body: "{}" });
+    expect(ok.status).toBe(403);
+    const evil = await fetch(`http://127.0.0.1:${port}/ingest`, {
+      method: "POST",
+      headers: { host: "evil.test", origin: "http://evil.test" },
+    });
+    expect(await evil.json()).toEqual({ error: { code: "FORBIDDEN" } });
   });
 
   it("checks Host, Origin and body size", async () => {

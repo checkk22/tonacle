@@ -1,0 +1,432 @@
+#!/usr/bin/env node
+/**
+ * End-to-end Docker install smoke + Sécu QA gates.
+ * Encodes: non-root PID 1, /data 0700 ownership, read_only FS, loopback publish,
+ * master key absent from inspect env / image history / image filesystem,
+ * ingest → MCP aggregate → verify-audit → restart persistence.
+ */
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const COMPOSE = ["compose", "-f", path.join(ROOT, "docker-compose.yml")];
+const IMAGE = "tonacle:local";
+const SERVICE = "tonacle";
+const PORT = 8787;
+const URL = `http://127.0.0.1:${PORT}`;
+const UID = "10001";
+
+const work = mkdtempSync(path.join(tmpdir(), "tonacle-docker-smoke-"));
+const secretsDir = path.join(ROOT, "secrets");
+const keyFile = path.join(secretsDir, "master.key");
+const policyFile = path.join(work, "policy.json");
+
+/** Unique key material — must never appear in image or inspect env. */
+const MASTER_KEY = `smoke-${Date.now()}-${Math.random().toString(16).slice(2)}-${"x".repeat(24)}`;
+
+let failed = false;
+
+function log(msg) {
+  process.stdout.write(`[docker-smoke] ${msg}\n`);
+}
+
+function fail(msg) {
+  failed = true;
+  log(`FAIL: ${msg}`);
+}
+
+function sh(args, opts = {}) {
+  const r = spawnSync(args[0], args.slice(1), {
+    encoding: "utf8",
+    cwd: ROOT,
+    ...opts,
+  });
+  if (opts.allowFail) return r;
+  if (r.status !== 0) {
+    throw new Error(
+      `${args.join(" ")} exited ${r.status}\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}`,
+    );
+  }
+  return r;
+}
+
+function docker(args, opts = {}) {
+  return sh(["docker", ...args], opts);
+}
+
+function compose(args, opts = {}) {
+  return docker([...COMPOSE, ...args], opts);
+}
+
+function admin(argv) {
+  return compose([
+    "exec",
+    "-T",
+    "-u",
+    UID,
+    SERVICE,
+    "node",
+    "dist/src/cli.js",
+    "admin",
+    ...argv,
+    "--data-dir",
+    "/data",
+    "--master-key-file",
+    "/tmp/tonacle-master-key",
+  ]);
+}
+
+function assertIncludes(hay, needle, label) {
+  if (!hay.includes(needle)) fail(`${label}: missing ${JSON.stringify(needle)}`);
+}
+
+function assertExcludes(hay, needle, label) {
+  if (hay.includes(needle)) fail(`${label}: must not contain master key material`);
+}
+
+async function waitHealthy(timeoutMs = 120_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const probe = await fetch(`${URL}/ingest`, { method: "GET" }).catch(() => null);
+    if (probe && probe.status === 405) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error("service did not become reachable on loopback in time");
+}
+
+function imageSizeBytes() {
+  const out = docker(["image", "inspect", IMAGE, "--format", "{{.Size}}"]).stdout.trim();
+  return Number(out);
+}
+
+function assertDataDirPerms() {
+  const mode = compose(["exec", "-T", SERVICE, "stat", "-c", "%a", "/data"]).stdout.trim();
+  const owner = compose(["exec", "-T", SERVICE, "stat", "-c", "%u:%g", "/data"]).stdout.trim();
+  log(`/data mode=${mode} owner=${owner}`);
+  if (mode !== "700") fail(`/data mode must be 700, got ${mode}`);
+  if (owner !== `${UID}:${UID}`) fail(`/data owner must be ${UID}:${UID}, got ${owner}`);
+}
+
+function assertNonRoot() {
+  // Entrypoint exec's setpriv: PID 1 must be the non-root serve process.
+  const pid1 = compose(["exec", "-T", SERVICE, "stat", "-c", "%u", "/proc/1"]).stdout.trim();
+  log(`pid1 uid=${pid1}`);
+  if (pid1 !== UID) fail(`PID 1 must run as uid ${UID}, got ${pid1}`);
+}
+
+function assertReadOnlyFs() {
+  const w = compose(
+    ["exec", "-T", SERVICE, "sh", "-c", "echo x > /app/should-fail 2>&1; echo EXIT:$?"],
+    { allowFail: true },
+  );
+  const out = `${w.stdout}${w.stderr}`;
+  if (out.includes("EXIT:0")) fail("write outside /data unexpectedly succeeded");
+  log("read_only: write outside /data failed as expected");
+  const dataWrite = compose([
+    "exec",
+    "-T",
+    SERVICE,
+    "sh",
+    "-c",
+    "echo ok > /data/.smoke-write && rm -f /data/.smoke-write && echo EXIT:$?",
+  ]);
+  if (!dataWrite.stdout.includes("EXIT:0")) fail("write to /data must succeed");
+}
+
+function assertLoopbackOnly() {
+  const ips = sh([
+    "bash",
+    "-c",
+    "ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1",
+  ])
+    .stdout.trim()
+    .split("\n")
+    .filter(Boolean);
+  log(`non-loopback addrs: ${ips.join(",") || "(none)"}`);
+  for (const ip of ips) {
+    const r = spawnSync(
+      "curl",
+      [
+        "-sS",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "--connect-timeout",
+        "2",
+        `http://${ip}:${PORT}/ingest`,
+      ],
+      { encoding: "utf8" },
+    );
+    if (r.status === 0 && r.stdout && r.stdout !== "000") {
+      fail(`port ${PORT} reachable on non-loopback ${ip} (http ${r.stdout})`);
+    }
+  }
+  const loop = spawnSync(
+    "curl",
+    ["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--connect-timeout", "2", `${URL}/ingest`],
+    { encoding: "utf8" },
+  );
+  if (loop.stdout !== "405") fail(`loopback /ingest expected 405, got ${loop.stdout}`);
+  log("publish is loopback-only");
+}
+
+function assertKeyAbsentFromImage() {
+  const inspect = docker(["inspect", IMAGE]).stdout;
+  assertExcludes(inspect, MASTER_KEY, "docker inspect image");
+  if (/TONACLE_MASTER_KEY=|MASTER_KEY=/.test(inspect)) {
+    fail("image inspect advertises a master-key environment variable");
+  }
+
+  const history = docker(["history", "--no-trunc", IMAGE]).stdout;
+  assertExcludes(history, MASTER_KEY, "docker history");
+  if (/master\.key|TONACLE_MASTER_KEY|MASTER_KEY=/.test(history)) {
+    fail("docker history mentions master key path/env");
+  }
+
+  const name = `tonacle-smoke-fs-${process.pid}`;
+  docker(["rm", "-f", name], { allowFail: true });
+  docker(["create", "--name", name, "--entrypoint", "true", IMAGE]);
+  try {
+    const exportTar = path.join(work, "imagefs.tar");
+    execFileSync("docker", ["export", name, "-o", exportTar], { cwd: ROOT });
+    const grep = spawnSync(
+      "grep",
+      ["-a", "-F", "-c", "--", MASTER_KEY, exportTar],
+      { encoding: "utf8" },
+    );
+    // grep exit 1 = no match; exit 0 = matches
+    if (grep.status === 0) {
+      fail(`master key found in image filesystem export (count=${(grep.stdout ?? "").trim()})`);
+    } else {
+      log("master key absent from image filesystem export");
+    }
+
+    const findSecrets = spawnSync(
+      "bash",
+      ["-c", `tar -tf ${JSON.stringify(exportTar)} | grep -E 'secrets/master|master\\.key$' || true`],
+      { encoding: "utf8" },
+    );
+    if ((findSecrets.stdout ?? "").trim()) {
+      fail(`image contains secret paths:\n${findSecrets.stdout}`);
+    }
+  } finally {
+    docker(["rm", "-f", name], { allowFail: true });
+  }
+}
+
+function assertKeyAbsentFromContainerInspect() {
+  const ctr = compose(["ps", "-q", SERVICE]).stdout.trim();
+  if (!ctr) {
+    fail("no container id for inspect");
+    return;
+  }
+  const cInspect = docker(["inspect", ctr]).stdout;
+  assertExcludes(cInspect, MASTER_KEY, "docker inspect container");
+  let envBlock = "";
+  try {
+    envBlock = JSON.stringify(JSON.parse(cInspect)[0]?.Config?.Env ?? []);
+  } catch {
+    envBlock = cInspect;
+  }
+  assertExcludes(envBlock, MASTER_KEY, "container Config.Env");
+  if (/TONACLE_MASTER_KEY=|MASTER_KEY=/.test(envBlock)) {
+    fail("forbidden master-key environment variable present in container inspect");
+  }
+  log("master key absent from container inspect env");
+}
+
+function assertMinimalImage() {
+  const script = [
+    "test ! -d /app/test",
+    "test ! -d /app/harness",
+    "test ! -d /app/dist/harness",
+    "test ! -e /usr/bin/g++",
+    "test ! -e /usr/bin/gcc",
+    "test ! -d /app/node_modules/vitest",
+    "test ! -d /app/node_modules/typescript",
+    "test -x /usr/bin/flock",
+    "test -x /usr/bin/setpriv",
+  ].join(" && ");
+  const r = docker(["run", "--rm", "--entrypoint", "sh", IMAGE, "-c", script], { allowFail: true });
+  if (r.status !== 0) {
+    fail(`image gate failed:\n${r.stdout}\n${r.stderr}`);
+  } else {
+    log("image has no test/harness/dist/harness/compiler/devDeps; flock+setpriv present");
+  }
+}
+
+async function flow() {
+  writeFileSync(
+    policyFile,
+    JSON.stringify({
+      domains: ["health"],
+      kinds: ["metric"],
+      allowed_fields: ["value"],
+      mode: "aggregate_only",
+      min_bucket_size: 5,
+      max_sensitivity: "secret",
+      granularity: "all",
+      allowed_metrics: ["heart_rate"],
+      not_before: "1969-12-29T00:00:00Z",
+      expires_at: "2099-01-01T00:00:00Z",
+    }),
+  );
+
+  const ingest = admin(["mint-ingest-token", "--domain", "health", "--source", "montre"]);
+  const ingestToken = JSON.parse(ingest.stdout).token;
+
+  const body = {
+    domain: "health",
+    source: "montre",
+    sensitivity: "secret",
+    occurred_at: "2026-01-01T00:00:00Z",
+    metrics: { heart_rate: 72 },
+  };
+  for (let i = 0; i < 5; i++) {
+    body.occurred_at = `2026-01-01T00:0${i}:00Z`;
+    body.metrics.heart_rate = 60 + i * 10;
+    const res = await fetch(`${URL}/ingest`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ingestToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    log(`ingest ${i}: ${res.status} ${text}`);
+    if (res.status !== 200) fail(`ingest failed: ${res.status} ${text}`);
+  }
+
+  const policyB64 = Buffer.from(readFileSync(policyFile)).toString("base64");
+  compose([
+    "exec",
+    "-T",
+    "-u",
+    UID,
+    SERVICE,
+    "sh",
+    "-c",
+    `echo ${policyB64} | base64 -d > /tmp/policy.json && chmod 600 /tmp/policy.json`,
+  ]);
+  const mcpMint = admin(["mint-mcp-token", "--policy-file", "/tmp/policy.json"]);
+  const mcp = JSON.parse(mcpMint.stdout);
+  log(`mcp token_id=${mcp.token_id}`);
+
+  const mcpRes = await fetch(`${URL}/mcp`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${mcp.token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "health_aggregate", arguments: { metric: "heart_rate" } },
+    }),
+  });
+  const mcpText = await mcpRes.text();
+  log(`mcp: ${mcpText}`);
+  if (!mcpText.includes('"count"') || !mcpText.includes('"avg"')) {
+    fail("MCP aggregate missing count/avg");
+  }
+
+  const audit = admin(["verify-audit"]);
+  log(`verify-audit: ${audit.stdout.trim()}`);
+  assertIncludes(audit.stdout, '"ok":true', "verify-audit");
+
+  compose(["restart", SERVICE]);
+  await waitHealthy();
+  assertDataDirPerms();
+  assertNonRoot();
+
+  const audit2 = admin(["verify-audit"]);
+  log(`verify-audit after restart: ${audit2.stdout.trim()}`);
+  assertIncludes(audit2.stdout, '"ok":true', "verify-audit after restart");
+
+  const mcp2 = await fetch(`${URL}/mcp`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${mcp.token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "health_aggregate", arguments: { metric: "heart_rate" } },
+    }),
+  });
+  const mcp2Text = await mcp2.text();
+  log(`mcp after restart: ${mcp2Text}`);
+  if (!mcp2Text.includes('"count"')) fail("data not persistent across restart");
+}
+
+async function main() {
+  mkdirSync(secretsDir, { recursive: true });
+  writeFileSync(keyFile, `${MASTER_KEY}\n`, { mode: 0o600 });
+  chmodSync(keyFile, 0o600);
+
+  log(`work=${work}`);
+  log("building image (no push)");
+  compose(["build", SERVICE]);
+
+  const size = imageSizeBytes();
+  log(`image size bytes=${size} (~${(size / (1024 * 1024)).toFixed(1)} MiB)`);
+
+  assertMinimalImage();
+  assertKeyAbsentFromImage();
+
+  compose(["down", "-v"], { allowFail: true });
+  compose(["up", "-d", SERVICE]);
+  try {
+    await waitHealthy();
+    assertDataDirPerms();
+    assertNonRoot();
+    assertReadOnlyFs();
+    assertLoopbackOnly();
+    assertKeyAbsentFromContainerInspect();
+    await flow();
+  } finally {
+    const logs = compose(["logs", "--no-color", SERVICE], { allowFail: true });
+    log("--- compose logs ---");
+    process.stdout.write(logs.stdout ?? "");
+    process.stderr.write(logs.stderr ?? "");
+    compose(["down", "-v"], { allowFail: true });
+  }
+
+  if (existsSync(keyFile)) rmSync(keyFile, { force: true });
+  rmSync(work, { recursive: true, force: true });
+
+  if (failed) {
+    log("SMOKE FAILED");
+    process.exit(1);
+  }
+  log("SMOKE OK");
+}
+
+main().catch((err) => {
+  process.stderr.write(`${err instanceof Error ? err.stack ?? err.message : err}\n`);
+  try {
+    compose(["down", "-v"], { allowFail: true });
+  } catch {
+    // ignore
+  }
+  if (existsSync(keyFile)) rmSync(keyFile, { force: true });
+  process.exit(1);
+});

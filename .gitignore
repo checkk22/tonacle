@@ -5,3 +5,9 @@ coverage/
 .DS_Store
 .tmp/
 .harness-work/
+/secrets/
+.env
+.env.*
+*.key
+*.pem
+

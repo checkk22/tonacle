@@ -10,11 +10,45 @@ const httpError = (status: number, code: string): GatewayReply => ({
   body: { error: { code } },
 });
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1"]);
+/** All-interfaces binds allowed only with `--listen-in-container`. */
+const CONTAINER_BIND_HOSTS = new Set(["0.0.0.0", "::"]);
+
+export function isLoopbackHost(host: string): boolean {
+  return LOOPBACK_HOSTS.has(host);
+}
+
+export function isContainerBindHost(host: string): boolean {
+  return CONTAINER_BIND_HOSTS.has(host);
+}
+
 export function assertLoopback(host: string): void {
-  if (host !== "127.0.0.1" && host !== "::1") {
+  if (!isLoopbackHost(host)) {
     throw new Error("--http-host must be a loopback address (127.0.0.1 or ::1)");
   }
 }
+
+/**
+ * Resolve the listen host. Non-loopback is refused unless `listenInContainer`
+ * and the host is an explicit all-interfaces bind (`0.0.0.0` / `::`).
+ */
+export function assertHttpHost(host: string, listenInContainer: boolean): void {
+  if (isLoopbackHost(host)) return;
+  if (listenInContainer && isContainerBindHost(host)) return;
+  throw new Error(
+    listenInContainer
+      ? "--http-host with --listen-in-container must be 0.0.0.0 or ::"
+      : "--http-host must be a loopback address (127.0.0.1 or ::1)",
+  );
+}
+
+export function containerListenWarning(host: string): string {
+  return `warning: --listen-in-container binds ${host}; publish the port on 127.0.0.1 on the host only\n`;
+}
+
+export type StartServerOptions = {
+  readonly listenInContainer?: boolean;
+};
 
 async function readBody(req: IncomingMessage): Promise<string | null> {
   const chunks: Buffer[] = [];
@@ -40,8 +74,14 @@ function send(res: ServerResponse, { status, body, retryAfterSec }: GatewayReply
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 }
 
-export async function startServer(vault: Vault, host: string, port: number) {
-  assertLoopback(host);
+export async function startServer(
+  vault: Vault,
+  host: string,
+  port: number,
+  opts: StartServerOptions = {},
+) {
+  const listenInContainer = opts.listenInContainer === true;
+  assertHttpHost(host, listenInContainer);
   let authorities: string[] = [];
 
   const bearer = (req: IncomingMessage) =>
@@ -123,8 +163,13 @@ export async function startServer(vault: Vault, host: string, port: number) {
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("bind failed");
-  const self = `${host === "::1" ? "[::1]" : host}:${address.port}`;
-  authorities = [self, `localhost:${address.port}`];
+  // Container all-interfaces bind: clients reach the published loopback port.
+  const publicHost = isContainerBindHost(host) ? "127.0.0.1" : host === "::1" ? "[::1]" : host;
+  const self = `${publicHost}:${address.port}`;
+  authorities = [self.toLowerCase(), `localhost:${address.port}`];
+  if (publicHost === "127.0.0.1") {
+    authorities.push(`[::1]:${address.port}`);
+  }
 
   return {
     port: address.port,

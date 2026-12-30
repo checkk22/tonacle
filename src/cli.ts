@@ -3,7 +3,12 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import type { MasterKeySource } from "./contracts/keys.js";
-import { assertLoopback, startServer } from "./vault/http.js";
+import {
+  assertHttpHost,
+  containerListenWarning,
+  isContainerBindHost,
+  startServer,
+} from "./vault/http.js";
 import { keyProvider } from "./vault/keys.js";
 import { startMqttBridge, type MqttBridge } from "./vault/mqtt-bridge.js";
 import { readMqttConfigFile } from "./vault/mqtt-config-file.js";
@@ -46,6 +51,7 @@ function parse(argv: string[]) {
         "ready-file": str,
         "policy-file": str,
         "mqtt-config": str,
+        "listen-in-container": bool,
         domain: str,
         source: str,
         sensitivity: str,
@@ -156,8 +162,12 @@ async function main(argv: string[]): Promise<void> {
 
   const dataDir = need(flags, "data-dir");
   const source = keySource(flags);
+  const listenInContainer = flags["listen-in-container"] === true;
   const host = flags["http-host"] ?? "127.0.0.1";
-  assertLoopback(host);
+  assertHttpHost(host, listenInContainer);
+  if (listenInContainer && isContainerBindHost(host)) {
+    process.stderr.write(containerListenWarning(host));
+  }
   const port = integer(flags["http-port"] ?? "0", "http-port", 65535);
 
   // Admin commands never initialize a vault: refuse a missing data-dir
@@ -252,7 +262,7 @@ async function main(argv: string[]): Promise<void> {
     throw err;
   }
 
-  const server = await startServer(vault, host, port);
+  const server = await startServer(vault, host, port, { listenInContainer });
   life.push({
     name: "http",
     release: () => server.close(),

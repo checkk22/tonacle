@@ -22,6 +22,8 @@ export async function startServer(opts: {
   masterKeyFile: string;
   readyFile: string;
   host?: string;
+  /** Product `--listen-in-container` (allows 0.0.0.0 / :: bind with stderr warning). */
+  listenInContainer?: boolean;
   masterKeyMode?: MasterKeyMode;
   mqttConfigFile?: string;
   /** Extra env for the serve child (e.g. TONACLE_TEST_DELAY_MQTT_STOP_MS). */
@@ -41,6 +43,9 @@ export async function startServer(opts: {
     "--ready-file",
     opts.readyFile,
   ];
+  if (opts.listenInContainer === true) {
+    serveArgs.push("--listen-in-container");
+  }
   if (opts.mqttConfigFile !== undefined) {
     serveArgs.push("--mqtt-config", opts.mqttConfigFile);
   }

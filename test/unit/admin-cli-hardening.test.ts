@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runTonacle } from "../../harness/lib/cli.js";
+import { startServer as startHarnessServer } from "../../harness/lib/server.js";
 import { CONTROL_DB_FILE } from "../../src/contracts/keys.js";
 import { DATA_DIR_NOT_FOUND } from "../../src/storage/schema-check.js";
 import { SERVE_LOCK_UNAVAILABLE } from "../../src/vault/serve-lock.js";
@@ -118,6 +119,46 @@ describe("admin CLI hardening", () => {
     expect(serve.code).not.toBe(0);
     expect(serve.stderr).toContain(SERVE_LOCK_UNAVAILABLE);
     expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("serve refuses non-loopback --http-host without --listen-in-container", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    const serve = await runTonacle(
+      [
+        "serve",
+        "--data-dir",
+        dataDir,
+        "--master-key-file",
+        masterKeyFile,
+        "--http-host",
+        "0.0.0.0",
+        "--http-port",
+        "0",
+      ],
+      { timeoutMs: 8_000 },
+    );
+    expect(serve.code).not.toBe(0);
+    expect(serve.stderr).toMatch(/loopback/);
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("serve --listen-in-container warns and advertises loopback baseUrl", async () => {
+    const { root, dataDir, masterKeyFile } = workspace();
+    const readyFile = path.join(root, "ready.json");
+    const server = await startHarnessServer({
+      dataDir,
+      masterKeyFile,
+      readyFile,
+      host: "0.0.0.0",
+      listenInContainer: true,
+    });
+    try {
+      expect(server.stderr).toMatch(/listen-in-container/);
+      expect(server.stderr).toMatch(/0\.0\.0\.0/);
+      expect(server.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    } finally {
+      await server.stop();
+    }
   });
 
   it("reset-audit with PATH without flock refuses and leaves the vault unchanged", async () => {

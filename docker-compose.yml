@@ -1,0 +1,56 @@
+# Self-hosted install. Master key via Docker secret file only — never an env var.
+# Publish only on loopback. Image is built locally (no registry push from this repo).
+
+name: tonacle
+
+services:
+  tonacle:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tonacle:local
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    volumes:
+      - tonacle-data:/data
+    secrets:
+      # uid/gid/mode are Swarm-only; local Compose bind-mounts the host file as-is.
+      # Entrypoint stages a 0600 copy at /tmp/tonacle-master-key for UID 10001.
+      - master_key
+    ports:
+      - "127.0.0.1:8787:8787"
+    cap_drop:
+      - ALL
+    # Entrypoint needs these briefly as root to fix /data, read the host-owned
+    # secret mount (Compose ignores uid/mode outside Swarm), then setpriv to 10001.
+    # setpriv clears the capability sets before exec'ing node.
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8787/ingest',{method:'GET'}).then((r)=>process.exit(r.status===405?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    # Entrypoint runs as root briefly to enforce /data 0700, then setpriv 10001.
+    # Do not set `user:` here — it would skip the volume permission fix.
+
+volumes:
+  tonacle-data:
+
+secrets:
+  master_key:
+    file: ./secrets/master.key
