@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import {
+  MUTANTS,
+  MUTANT_SHARD_COUNT,
+  SCENARIO_IDS,
+  discoverScenarioTitles,
+  mutantsForShard,
+  scenarioFiles,
+  scenarioTestNamePattern,
+  titleToScenarioId,
+  validateMutationMatrix,
+  type Mutant,
+  type ScenarioId,
+} from "../../scripts/mutation-matrix.mjs";
+
+describe("mutation matrix (typed declarative table)", () => {
+  it("SCENARIO_IDS matches the ScenarioId union exactly", () => {
+    const typed: readonly ScenarioId[] = [
+      "A e2e",
+      "B1",
+      "B2",
+      "B3",
+      "B4",
+      "B5",
+      "B6",
+      "B7",
+      "C1",
+      "D1",
+      "D2",
+      "D3",
+      "D4",
+      "D5",
+      "E1",
+      "E2",
+      "E3",
+      "F1",
+      "F2",
+      "F3",
+      "F4",
+      "F5",
+      "F6",
+      "F7",
+      "F8",
+      "F9",
+      "F10",
+      "F11",
+    ];
+    expect([...SCENARIO_IDS]).toEqual([...typed]);
+  });
+
+  it("MUTANTS satisfies the Mutant type (non-empty scenarios)", () => {
+    const typed: readonly Mutant[] = MUTANTS;
+    expect(typed.length).toBeGreaterThan(0);
+    for (const m of typed) {
+      expect(m.scenarios.length).toBeGreaterThan(0);
+      expect(m.reason.length).toBeGreaterThan(0);
+      expect(m.bin).toContain(m.id);
+    }
+  });
+
+  it("validateMutationMatrix fails closed on empty scenarios or unknown ids", () => {
+    const ok = validateMutationMatrix();
+    expect(ok).toEqual({ ok: true });
+
+    const titles = discoverScenarioTitles();
+    expect(titles.length).toBe(SCENARIO_IDS.length);
+    for (const title of titles) {
+      expect(titleToScenarioId(title)).not.toBeNull();
+    }
+  });
+
+  it("every mutant maps to existing scenario files and a usable -t pattern", () => {
+    for (const m of MUTANTS as readonly Mutant[]) {
+      const files = scenarioFiles(m.scenarios);
+      expect(files.length).toBeGreaterThan(0);
+      const pattern = scenarioTestNamePattern(m.scenarios);
+      expect(pattern.length).toBeGreaterThan(0);
+      // F10 must not be swallowed by an unanchored F1.
+      if (m.scenarios.includes("F10")) {
+        expect(pattern).toContain("F10");
+      }
+    }
+  });
+
+  it("shards partition the full mutant list without gaps or duplicates", () => {
+    const seen = new Set<string>();
+    for (let shard = 0; shard < MUTANT_SHARD_COUNT; shard++) {
+      const part = mutantsForShard(shard, MUTANT_SHARD_COUNT);
+      expect(part.length).toBeGreaterThan(0);
+      for (const m of part) {
+        expect(seen.has(m.id)).toBe(false);
+        seen.add(m.id);
+      }
+    }
+    expect(seen.size).toBe(MUTANTS.length);
+  });
+});

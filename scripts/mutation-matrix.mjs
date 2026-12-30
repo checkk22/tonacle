@@ -1,0 +1,393 @@
+/**
+ * Declarative mutant → detecting-scenarios matrix.
+ * Typed at the boundary by test/unit/mutation-matrix.test.ts (ScenarioId union).
+ *
+ * Each mutant runs only its listed scenarios (vitest -t + file filter).
+ */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Closed list of harness scenario id prefixes (must match scenarioTest titles). */
+export const SCENARIO_IDS = Object.freeze([
+  "A e2e",
+  "B1",
+  "B2",
+  "B3",
+  "B4",
+  "B5",
+  "B6",
+  "B7",
+  "C1",
+  "D1",
+  "D2",
+  "D3",
+  "D4",
+  "D5",
+  "E1",
+  "E2",
+  "E3",
+  "F1",
+  "F2",
+  "F3",
+  "F4",
+  "F5",
+  "F6",
+  "F7",
+  "F8",
+  "F9",
+  "F10",
+  "F11",
+]);
+
+/**
+ * @typedef {typeof SCENARIO_IDS[number]} ScenarioId
+ * @typedef {{
+ *   id: string,
+ *   bin: string,
+ *   scenarios: readonly [ScenarioId, ...ScenarioId[]],
+ *   reason: string,
+ * }} Mutant
+ */
+
+/** @type {readonly Mutant[]} */
+export const MUTANTS = Object.freeze([
+  {
+    id: "ingest-200-no-store",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-200-no-store/cli.js",
+    scenarios: ["A e2e"],
+    reason: "MCP call expected success; got denial",
+  },
+  {
+    id: "constant-zero-aggregate",
+    bin: "dist/harness/fixtures/vaults/mutants/constant-zero-aggregate/cli.js",
+    scenarios: ["B2"],
+    reason: "aggregate values mismatch: got {\"count\":0,\"avg\":0,\"bucket\":\"all\"} expected {\"count\":5,\"avg\":80,\"bucket\":\"all\"}",
+  },
+  {
+    id: "no-encryption",
+    bin: "dist/harness/fixtures/vaults/mutants/no-encryption/cli.js",
+    scenarios: ["B2"],
+    reason: "health opened with plain SQLite — encryption invariant broken",
+  },
+  {
+    id: "audit-sha256-no-hmac",
+    bin: "dist/harness/fixtures/vaults/mutants/audit-sha256-no-hmac/cli.js",
+    scenarios: ["B5"],
+    reason: "verify-audit failed: {\"ok\":false,\"reason\":\"chain_broken\"}",
+  },
+  {
+    id: "non-opaque-denials",
+    bin: "dist/harness/fixtures/vaults/mutants/non-opaque-denials/cli.js",
+    scenarios: ["B3"],
+    reason: "Opaque denial mismatch (raw HTTP/SSE): data keys must be exactly {code}; got [\"code\",\"detail\"]",
+  },
+  {
+    id: "canary-leak",
+    bin: "dist/harness/fixtures/vaults/mutants/canary-leak/cli.js",
+    scenarios: ["C1"],
+    reason: "Canary leak detected: CANARY_SECRET in mcp.health",
+  },
+  {
+    id: "ingest-cross-domain",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-cross-domain/cli.js",
+    scenarios: ["B6"],
+    reason: "assertAtLeast failed: 200 is not >= 400 (cross-domain ingest must be denied)",
+  },
+  {
+    id: "shared-domain-key",
+    bin: "dist/harness/fixtures/vaults/mutants/shared-domain-key/cli.js",
+    scenarios: ["B2"],
+    reason: "finance.db opened with health key — domain key isolation broken",
+  },
+  {
+    id: "sensitivity-downgrade",
+    bin: "dist/harness/fixtures/vaults/mutants/sensitivity-downgrade/cli.js",
+    scenarios: ["B6"],
+    reason: "Opaque denial expected: call.ok === false; got success {\"content\":[{\"type\":\"text\",\"text\":\"{\\\"count\\\":5,\\\"avg\\\":72,\\\"bucket\\\":\\\"all\\\"}\"}],\"structuredContent\":{\"count\":5,\"avg\":72,\"bucket\":\"all\"}}",
+  },
+  {
+    id: "malformed-success",
+    bin: "dist/harness/fixtures/vaults/mutants/malformed-success/cli.js",
+    scenarios: ["B6"],
+    reason: "Opaque denial expected: call.ok === false; got success {\"content\":[{\"type\":\"text\",\"text\":\"{\\\"values\\\":[60,70,80,90,100,70,71,72,73,74]}\"}],\"structuredContent\":{\"values\":[60,70,80,90,100,70,71,72,73,74]}}",
+  },
+  {
+    id: "denial-extra-key",
+    bin: "dist/harness/fixtures/vaults/mutants/denial-extra-key/cli.js",
+    scenarios: ["B3"],
+    reason: "Opaque denial mismatch (raw HTTP/SSE): error keys must be exactly {code,message,data}; got [\"code\",\"data\",\"detail\",\"message\"]",
+  },
+  {
+    id: "denial-prefixed-message",
+    bin: "dist/harness/fixtures/vaults/mutants/denial-prefixed-message/cli.js",
+    scenarios: ["B3"],
+    reason: "Opaque denial mismatch (raw HTTP/SSE): expected {\"code\":-32000,\"message\":\"PERMISSION_DENIED\",\"data\":{\"code\":\"PERMISSION_DENIED\"}}; got {\"code\":-32000,\"message\":\"MCP error -32000: PERMISSION_DENIED\",\"data\":{\"code\":\"PERMISSION_DENIED\"}}",
+  },
+  {
+    id: "skip-week-freeze",
+    bin: "dist/harness/fixtures/vaults/mutants/skip-week-freeze/cli.js",
+    scenarios: ["D4"],
+    reason: "week series mismatch: got [{\"count\":8,\"avg\":159.875,\"bucket\":\"2024-W45\"}] expected [{\"count\":7,\"avg\":40,\"bucket\":\"2024-W45\"}]",
+  },
+  {
+    id: "apple-health-no-store",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-no-store/cli.js",
+    scenarios: ["E1"],
+    reason: "expected import-apple-health conflict (conflicting value); got 0: {\"read\":1,\"imported\":1",
+  },
+  {
+    id: "apple-health-replace-point",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-point/cli.js",
+    scenarios: ["E1"],
+    reason: "\"replaced\":1,\"stale_export_skipped\":0,\"partial_day_excluded\":0}",
+  },
+  {
+    id: "apple-health-replace-without-origin",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-without-origin/cli.js",
+    scenarios: ["E3"],
+    reason: "\"replaced\":1,\"stale_export_skipped\":0,\"partial_day_excluded\":0}",
+  },
+  {
+    id: "apple-health-no-dedupe",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-no-dedupe/cli.js",
+    scenarios: ["E2"],
+    reason: "week series mismatch: got [{\"count\":5,\"avg\":9400,\"bucket\":\"2024-W45\"}] expected [{\"count\":5,\"avg\":5200,\"bucket\":\"2024-W45\"}]",
+  },
+  {
+    id: "apple-health-wearables-below-phone",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-wearables-below-phone/cli.js",
+    scenarios: ["E2"],
+    reason: "week series mismatch: got [{\"count\":5,\"avg\":4600,\"bucket\":\"2024-W45\"}] expected [{\"count\":5,\"avg\":5200,\"bucket\":\"2024-W45\"}]",
+  },
+  {
+    id: "mqtt-store-invalid",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-store-invalid/cli.js",
+    scenarios: ["F1"],
+    reason: "mqtt:reject:invalid_json:",
+  },
+  {
+    id: "mqtt-accept-retain",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-accept-retain/cli.js",
+    scenarios: ["F2"],
+    reason: "Opaque denial expected",
+  },
+  {
+    id: "serve-flock-first",
+    bin: "dist/harness/fixtures/vaults/mutants/serve-flock-first/cli.js",
+    scenarios: ["F5"],
+    reason: "reset-audit must be refused while serve still holds the flock",
+  },
+  {
+    id: "mqtt-crash-on-audit-fail",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-crash-on-audit-fail/cli.js",
+    scenarios: ["F6"],
+    reason: "serve must survive reject audit abort",
+  },
+  {
+    id: "mqtt-allow-on-skip",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-allow-on-skip/cli.js",
+    scenarios: ["F7"],
+    reason: "duplicate MQTT points must not re-audit allow",
+  },
+  {
+    id: "ingest-audit-after-commit",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-audit-after-commit/cli.js",
+    scenarios: ["F9"],
+    reason: "Opaque denial expected",
+  },
+  {
+    id: "ingest-no-conflict-limit",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-no-conflict-limit/cli.js",
+    scenarios: ["F10"],
+    reason: "assertEqual failed: actual=409 expected=429 (batch existing-key hits must trip 429)",
+  },
+  {
+    id: "ingest-conflict-per-token",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-conflict-per-token/cli.js",
+    scenarios: ["F10"],
+    reason: "assertEqual failed: actual=200 expected=429 (shared source second token clean write must be 429)",
+  },
+  {
+    id: "ingest-conflict-one-per-batch",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-conflict-one-per-batch/cli.js",
+    scenarios: ["F10"],
+    reason: "assertEqual failed: actual=409 expected=429 (batch existing-key hits must trip 429)",
+  },
+  {
+    id: "ingest-allow-on-skip",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-allow-on-skip/cli.js",
+    scenarios: ["F11"],
+    reason: "assertEqual failed: actual=3 expected=1 (duplicate replay must not re-audit allow)",
+  }
+]);
+
+/** CI shard count — keep in sync with .github/workflows/verify.yml matrix.shard. */
+export const MUTANT_SHARD_COUNT = 7;
+
+const SCENARIO_FILE_BY_LETTER = Object.freeze({
+  A: "harness/scenarios/a-e2e.test.ts",
+  B: "harness/scenarios/b-invariants.test.ts",
+  C: "harness/scenarios/c-canaries.test.ts",
+  D: "harness/scenarios/d-csv-week.test.ts",
+  E: "harness/scenarios/e-apple-health.test.ts",
+  F: "harness/scenarios/f-mqtt-ingest.test.ts",
+});
+
+/**
+ * Vitest -t pattern: match scenario title tokens without anchoring at ^
+ * (fullName includes the describe() prefix).
+ * @param {readonly string[]} scenarios
+ */
+export function scenarioTestNamePattern(scenarios) {
+  const parts = scenarios.map((id) => {
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return `${escaped}(?=[\\s:]|$)`;
+  });
+  return parts.join("|");
+}
+
+/**
+ * @param {readonly string[]} scenarios
+ * @returns {string[]}
+ */
+export function scenarioFiles(scenarios) {
+  const files = new Set();
+  for (const id of scenarios) {
+    const letter = id.charAt(0);
+    const file = SCENARIO_FILE_BY_LETTER[letter];
+    if (!file) {
+      throw new Error(`no scenario file mapping for id ${id}`);
+    }
+    files.add(file);
+  }
+  return [...files].sort();
+}
+
+/** Discover scenarioTest title strings from harness sources. */
+export function discoverScenarioTitles(repoRoot = root) {
+  const dir = path.join(repoRoot, "harness/scenarios");
+  const titles = [];
+  for (const name of readdirSync(dir).sort()) {
+    if (!name.endsWith(".test.ts")) continue;
+    const text = readFileSync(path.join(dir, name), "utf8");
+    const re = /scenarioTest\(\s*\n?\s*"([^"]+)"/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      titles.push(m[1]);
+    }
+  }
+  return titles;
+}
+
+/**
+ * Map each discovered title to a ScenarioId prefix, or null if none.
+ * @param {string} title
+ * @returns {string | null}
+ */
+export function titleToScenarioId(title) {
+  const sorted = [...SCENARIO_IDS].sort((a, b) => b.length - a.length);
+  for (const id of sorted) {
+    if (title === id || title.startsWith(`${id}:`) || title.startsWith(`${id} `)) {
+      return id;
+    }
+  }
+  return null;
+}
+
+/**
+ * Fail closed if a mutant has no scenarios, cites unknown ids, or on-disk
+ * mutant dirs drift from the table.
+ * @param {string} [repoRoot]
+ * @returns {{ ok: true } | { ok: false, errors: string[] }}
+ */
+export function validateMutationMatrix(repoRoot = root) {
+  const errors = [];
+  const titles = discoverScenarioTitles(repoRoot);
+  const presentIds = new Set();
+  for (const title of titles) {
+    const id = titleToScenarioId(title);
+    if (id) presentIds.add(id);
+  }
+
+  for (const id of SCENARIO_IDS) {
+    if (!presentIds.has(id)) {
+      errors.push(`SCENARIO_IDS entry "${id}" has no matching scenarioTest title`);
+    }
+  }
+  for (const title of titles) {
+    if (titleToScenarioId(title) === null) {
+      errors.push(`scenarioTest title is not covered by SCENARIO_IDS: ${title}`);
+    }
+  }
+
+  const seenIds = new Set();
+  for (const mutant of MUTANTS) {
+    if (!mutant.id) {
+      errors.push("mutant missing id");
+      continue;
+    }
+    if (seenIds.has(mutant.id)) {
+      errors.push(`duplicate mutant id: ${mutant.id}`);
+    }
+    seenIds.add(mutant.id);
+    if (!Array.isArray(mutant.scenarios) || mutant.scenarios.length === 0) {
+      errors.push(`mutant ${mutant.id} has no scenarios`);
+      continue;
+    }
+    for (const sid of mutant.scenarios) {
+      if (!SCENARIO_IDS.includes(sid)) {
+        errors.push(`mutant ${mutant.id} cites unknown scenario "${sid}"`);
+      } else if (!presentIds.has(sid)) {
+        errors.push(`mutant ${mutant.id} cites scenario "${sid}" which does not exist in harness`);
+      }
+    }
+    const binPath = path.join(repoRoot, mutant.bin);
+    const fixtureDir = path.join(
+      repoRoot,
+      "harness/fixtures/vaults/mutants",
+      mutant.id,
+    );
+    if (!existsSync(fixtureDir) && !existsSync(binPath)) {
+      errors.push(`mutant ${mutant.id}: missing fixture dir ${fixtureDir}`);
+    }
+  }
+
+  const mutantsDir = path.join(repoRoot, "harness/fixtures/vaults/mutants");
+  if (existsSync(mutantsDir)) {
+    for (const name of readdirSync(mutantsDir).sort()) {
+      if (name.startsWith(".")) continue;
+      if (!seenIds.has(name)) {
+        errors.push(`on-disk mutant "${name}" is not in MUTANTS table`);
+      }
+    }
+  }
+
+  if (MUTANTS.length === 0) {
+    errors.push("MUTANTS table is empty");
+  }
+
+  return errors.length === 0 ? { ok: true } : { ok: false, errors };
+}
+
+/**
+ * @param {number} shard
+ * @param {number} shardCount
+ */
+export function mutantsForShard(shard, shardCount = MUTANT_SHARD_COUNT) {
+  if (!Number.isInteger(shard) || shard < 0 || shard >= shardCount) {
+    throw new Error(`invalid shard ${shard} for count ${shardCount}`);
+  }
+  if (!Number.isInteger(shardCount) || shardCount < 1) {
+    throw new Error(`invalid shardCount ${shardCount}`);
+  }
+  return MUTANTS.filter((_, i) => i % shardCount === shard);
+}
+
+export function allMutantIds() {
+  return MUTANTS.map((m) => m.id);
+}
+
+export { root as REPO_ROOT };

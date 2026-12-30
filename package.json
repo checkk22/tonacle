@@ -15,6 +15,8 @@
     "lint": "node scripts/assert-harness-ts.mjs && eslint .",
     "test:unit": "vitest run --config vitest.unit.config.ts",
     "harness": "vitest run --config vitest.config.ts",
+    "mutants": "node scripts/run-mutants.mjs",
+    "mutants:aggregate": "node scripts/aggregate-mutant-shards.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "devDependencies": {
