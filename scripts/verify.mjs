@@ -133,13 +133,15 @@ const MUTANTS = [
     id: "apple-health-no-store",
     bin: "dist/harness/fixtures/vaults/mutants/apple-health-no-store/cli.js",
     target: "E1",
-    reason: "MCP call expected success; got denial",
+    // Skip-persist: conflict import inserts as new (imported:1) instead of denying.
+    reason:
+      'expected import-apple-health conflict (conflicting value); got 0: {"read":1,"imported":1',
   },
   {
     id: "apple-health-replace-point",
     bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-point/cli.js",
     target: "E1",
-    reason: "expected import-apple-health conflict (conflicting value)",
+    reason: '"replaced":1,"partial_day_excluded":0}',
   },
   {
     id: "apple-health-no-dedupe",
