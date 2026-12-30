@@ -237,12 +237,32 @@ async function main(argv: string[]): Promise<void> {
     process.stdout.write(ready);
   }
   const stop = () => {
+    // Release the directory flock before async teardown so a quick SIGKILL
+    // from the harness cannot leave an orphan holder across restart.
+    serveLock?.release();
+    serveLock = undefined;
+    const done = () => {
+      try {
+        vault.close();
+      } catch {
+        // ignore
+      }
+      process.exit(0);
+    };
     void (async () => {
-      if (mqttBridge) await mqttBridge.stop();
-      await server.close();
-      vault.close();
-      serveLock?.release();
+      try {
+        if (mqttBridge) await mqttBridge.stop();
+      } catch {
+        // ignore
+      }
+      try {
+        await server.close();
+      } catch {
+        // ignore
+      }
+      done();
     })();
+    setTimeout(done, 2_000);
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
