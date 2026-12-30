@@ -4,6 +4,7 @@ import {
   constants,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -35,6 +36,58 @@ import type { Domain, McpTokenPolicy } from "../../../lib/contract.js";
 import { TEST_MASTER_PASSPHRASE } from "../../../lib/contract.js";
 
 type LifeResource = { name: string; release: () => void | Promise<void> };
+
+function isTrustedContainerMarker(markerPath: string): boolean {
+  try {
+    const st = lstatSync(markerPath);
+    return st.isFile() && st.uid === 0;
+  } catch {
+    return false;
+  }
+}
+
+function detectInContainer(mutations: VaultMutations): boolean {
+  if (mutations.trustEnvContainer) {
+    const flag = process.env["TONACLE_IN_CONTAINER"];
+    if (flag === "1" || flag === "true") return true;
+  }
+  return (
+    isTrustedContainerMarker("/.dockerenv") ||
+    isTrustedContainerMarker("/run/.containerenv")
+  );
+}
+
+function assertFixtureHttpBind(
+  bind: string,
+  publicPortFlag: string | undefined,
+  containerBindAny: boolean,
+  mutations: VaultMutations,
+): void {
+  if (bind === "127.0.0.1" || bind === "::1") return;
+  if (bind === "::") {
+    throw new Error(
+      "--http-bind :: is refused; use 127.0.0.1, ::1, or (in a container) 0.0.0.0 with --container-bind-any",
+    );
+  }
+  if (bind !== "0.0.0.0") {
+    throw new Error(
+      "--http-bind must be 127.0.0.1 or ::1 (0.0.0.0 requires --container-bind-any inside a container)",
+    );
+  }
+  if (!containerBindAny) {
+    throw new Error(
+      "--http-bind 0.0.0.0 requires --container-bind-any (container image CMD only)",
+    );
+  }
+  if (!mutations.skipContainerDetect && !detectInContainer(mutations)) {
+    throw new Error(
+      "--http-bind 0.0.0.0 with --container-bind-any is refused outside a container",
+    );
+  }
+  if (publicPortFlag === undefined) {
+    throw new Error("--public-port is required when --http-bind is 0.0.0.0");
+  }
+}
 
 function createLife() {
   const stack: LifeResource[] = [];
@@ -188,11 +241,17 @@ export function runVaultCli(mutations: VaultMutations = {}): void {
 
 async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void> {
   const dataDir = flag(argv, "--data-dir");
-  const host = flag(argv, "--http-host") ?? "127.0.0.1";
+  const bind =
+    flag(argv, "--http-bind") ?? flag(argv, "--http-host") ?? "127.0.0.1";
   const port = Number(flag(argv, "--http-port") ?? "0");
+  const publicPortFlag = flag(argv, "--public-port");
+  const containerBindAny =
+    argv.includes("--container-bind-any") ||
+    flag(argv, "--container-bind-any") === "true";
   const readyFile = flag(argv, "--ready-file");
   const mqttConfigPath = flag(argv, "--mqtt-config");
   if (!dataDir || !readyFile) throw new Error("serve requires --data-dir and --ready-file");
+  assertFixtureHttpBind(bind, publicPortFlag, containerBindAny, mutations);
 
   const life = createLife();
   let serveLock: HeldServeLock | undefined = await acquireServeLock(dataDir);
@@ -226,9 +285,28 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
     });
   }
 
+  let authorities: string[] = [];
+
   const server = createServer((req, res) => {
     const handle = async () => {
       const url = req.url ?? "/";
+      const authority = req.headers.host;
+      // Mutant acceptAnyHost: skip Host only; Origin allowlist always enforced.
+      if (
+        !mutations.acceptAnyHost &&
+        (!authority || !authorities.includes(authority.toLowerCase()))
+      ) {
+        writeJson(res, 403, { error: { code: "FORBIDDEN" } });
+        return;
+      }
+      const origin = req.headers.origin;
+      if (
+        origin !== undefined &&
+        !authorities.some((a) => origin === `http://${a}`)
+      ) {
+        writeJson(res, 403, { error: { code: "FORBIDDEN" } });
+        return;
+      }
       if (req.method === "POST" && url.startsWith("/ingest")) {
         const raw = await readBody(req);
         const auth = req.headers.authorization ?? "";
@@ -266,14 +344,19 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   });
 
   await new Promise<void>((resolve) => {
-    server.listen(port, host, () => resolve());
+    server.listen(port, bind, () => resolve());
   });
   const addr = server.address();
   if (!addr || typeof addr === "string") throw new Error("bind failed");
-  const baseUrl = `http://${host}:${addr.port}`;
+  const authorityPort =
+    publicPortFlag !== undefined ? Number(publicPortFlag) : addr.port;
+  authorities = [`127.0.0.1:${authorityPort}`, `localhost:${authorityPort}`];
+  const baseUrl = `http://127.0.0.1:${authorityPort}`;
   mkdirSync(path.dirname(readyFile), { recursive: true });
-  writeFileSync(readyFile, `${JSON.stringify({ port: addr.port, baseUrl })}\n`);
-
+  writeFileSync(
+    readyFile,
+    `${JSON.stringify({ port: addr.port, publicPort: authorityPort, baseUrl })}\n`,
+  );
   life.push({
     name: "http",
     release: () =>

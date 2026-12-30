@@ -21,26 +21,40 @@ export async function startServer(opts: {
   dataDir: string;
   masterKeyFile: string;
   readyFile: string;
-  host?: string;
+  /** Product `--http-bind` (default 127.0.0.1). */
+  bind?: string;
+  /** Product `--http-port` (default 0 = ephemeral). */
+  listenPort?: number;
+  /** Product `--public-port` (required when bind is 0.0.0.0). */
+  publicPort?: number;
+  /** Product `--container-bind-any` (0.0.0.0 only, with container detection). */
+  containerBindAny?: boolean;
   masterKeyMode?: MasterKeyMode;
   mqttConfigFile?: string;
   /** Extra env for the serve child (e.g. TONACLE_TEST_DELAY_MQTT_STOP_MS). */
   env?: NodeJS.ProcessEnv;
 }): Promise<RunningServer> {
-  const host = opts.host ?? "127.0.0.1";
+  const bind = opts.bind ?? "127.0.0.1";
+  const listenPort = opts.listenPort ?? 0;
   const mode = opts.masterKeyMode ?? { type: "file" };
 
   const serveArgs = [
     "serve",
     "--data-dir",
     opts.dataDir,
-    "--http-host",
-    host,
+    "--http-bind",
+    bind,
     "--http-port",
-    "0",
+    String(listenPort),
     "--ready-file",
     opts.readyFile,
   ];
+  if (opts.publicPort !== undefined) {
+    serveArgs.push("--public-port", String(opts.publicPort));
+  }
+  if (opts.containerBindAny) {
+    serveArgs.push("--container-bind-any");
+  }
   if (opts.mqttConfigFile !== undefined) {
     serveArgs.push("--mqtt-config", opts.mqttConfigFile);
   }

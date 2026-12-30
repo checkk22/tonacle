@@ -120,6 +120,101 @@ describe("admin CLI hardening", () => {
     expect(existsSync(dataDir)).toBe(false);
   });
 
+  it("serve refuses --http-bind 0.0.0.0 without --container-bind-any", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    const serve = await runTonacle(
+      [
+        "serve",
+        "--data-dir",
+        dataDir,
+        "--master-key-file",
+        masterKeyFile,
+        "--http-bind",
+        "0.0.0.0",
+        "--http-port",
+        "0",
+        "--public-port",
+        "28787",
+      ],
+      { timeoutMs: 8_000 },
+    );
+    expect(serve.code).not.toBe(0);
+    expect(serve.stderr).toMatch(/container-bind-any/);
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("serve refuses --http-bind 0.0.0.0 --container-bind-any outside a container", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    const serve = await runTonacle(
+      [
+        "serve",
+        "--data-dir",
+        dataDir,
+        "--master-key-file",
+        masterKeyFile,
+        "--http-bind",
+        "0.0.0.0",
+        "--http-port",
+        "0",
+        "--public-port",
+        "28787",
+        "--container-bind-any",
+      ],
+      { timeoutMs: 8_000 },
+    );
+    expect(serve.code).not.toBe(0);
+    expect(serve.stderr).toMatch(/outside a container|container-bind-any/);
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("serve refuses --http-bind 0.0.0.0 even when TONACLE_IN_CONTAINER=1 on the host", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    const serve = await runTonacle(
+      [
+        "serve",
+        "--data-dir",
+        dataDir,
+        "--master-key-file",
+        masterKeyFile,
+        "--http-bind",
+        "0.0.0.0",
+        "--http-port",
+        "0",
+        "--public-port",
+        "28787",
+        "--container-bind-any",
+      ],
+      { timeoutMs: 8_000, env: { ...process.env, TONACLE_IN_CONTAINER: "1" } },
+    );
+    expect(serve.code).not.toBe(0);
+    expect(serve.stderr).toMatch(/outside a container|container-bind-any/);
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("serve refuses --http-bind :: even with --container-bind-any", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    const serve = await runTonacle(
+      [
+        "serve",
+        "--data-dir",
+        dataDir,
+        "--master-key-file",
+        masterKeyFile,
+        "--http-bind",
+        "::",
+        "--http-port",
+        "0",
+        "--public-port",
+        "28787",
+        "--container-bind-any",
+      ],
+      { timeoutMs: 8_000 },
+    );
+    expect(serve.code).not.toBe(0);
+    expect(serve.stderr).toMatch(/::/);
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
   it("reset-audit with PATH without flock refuses and leaves the vault unchanged", async () => {
     const { dataDir, masterKeyFile } = workspace();
     const vault = openVault(dataDir, MASTER);

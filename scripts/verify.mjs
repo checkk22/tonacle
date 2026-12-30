@@ -47,10 +47,15 @@ if (run("harness sources are .ts only", "node", ["scripts/assert-harness-ts.mjs"
   process.exit(1);
 }
 
-if (run("build", "npm", ["run", "build"]) !== 0) process.exit(1);
+if (run("build (product only)", "npm", ["run", "build"]) !== 0) process.exit(1);
+// `npm run build` already runs assert-no-harness-in-dist.mjs
 
 if (!existsSync(productBin)) {
   console.error(`missing ${productBin}`);
+  process.exit(1);
+}
+
+if (run("build:harness (fixtures / mutants only)", "npm", ["run", "build:harness"]) !== 0) {
   process.exit(1);
 }
 if (!existsSync(conformantBin)) {

@@ -10,14 +10,19 @@
     "tonacle": "./dist/src/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && mkdir -p dist/src/storage/migrations && cp src/storage/migrations/*.sql dist/src/storage/migrations/",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && mkdir -p dist/src/storage/migrations && cp src/storage/migrations/*.sql dist/src/storage/migrations/ && node scripts/assert-no-harness-in-dist.mjs",
+    "build:harness": "tsc -p tsconfig.harness.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "node scripts/assert-harness-ts.mjs && eslint .",
     "test:unit": "vitest run --config vitest.unit.config.ts",
     "harness": "vitest run --config vitest.config.ts",
     "mutants": "node scripts/run-mutants.mjs",
     "mutants:aggregate": "node scripts/aggregate-mutant-shards.mjs",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "docker:smoke": "node scripts/docker-smoke.mjs",
+    "docker:isolation": "node scripts/docker-isolation.mjs",
+    "gitleaks:probe": "node scripts/gitleaks-harness-probe.mjs",
+    "gitleaks:history-probe": "node scripts/gitleaks-history-probe.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",

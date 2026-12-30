@@ -142,10 +142,88 @@ describe("aggregate binding", () => {
 });
 
 describe("server", () => {
-  it("refuses non-loopback addresses", async () => {
-    for (const host of ["0.0.0.0", "192.168.1.10", "::", "example.com", ""]) {
-      await expect(startServer(vault, host, 0)).rejects.toThrow(/loopback/);
+  it("refuses non-loopback binds without container opt-in", async () => {
+    await expect(startServer(vault, "0.0.0.0", 0)).rejects.toThrow(/container-bind-any/);
+    await expect(startServer(vault, "::", 0)).rejects.toThrow(/::/);
+    for (const bind of ["192.168.1.10", "example.com", ""]) {
+      await expect(startServer(vault, bind, 0)).rejects.toThrow(/http-bind/);
     }
+  });
+
+  it("refuses 0.0.0.0 with publicPort but without container detection", async () => {
+    await expect(
+      startServer(vault, "0.0.0.0", 0, {
+        publicPort: 8787,
+        containerBindAny: true,
+        inContainer: false,
+      }),
+    ).rejects.toThrow(/outside a container/);
+  });
+
+  it("refuses :: even with container opt-in", async () => {
+    await expect(
+      startServer(vault, "::", 0, {
+        publicPort: 8787,
+        containerBindAny: true,
+        inContainer: true,
+      }),
+    ).rejects.toThrow(/::/);
+  });
+
+  it("refuses arbitrary non-loopback even with publicPort", async () => {
+    await expect(startServer(vault, "192.168.1.10", 0, { publicPort: 8787 })).rejects.toThrow(
+      /http-bind/,
+    );
+  });
+
+  it("allows 0.0.0.0 only with container opt-in and published loopback Host", async () => {
+    server = await startServer(vault, "0.0.0.0", 0, {
+      publicPort: 18787,
+      containerBindAny: true,
+      inContainer: true,
+    });
+    const { port } = server;
+    expect(server.baseUrl).toBe("http://127.0.0.1:18787");
+    const bodyFor = (hostHeader: string) =>
+      new Promise<string>((resolve, reject) => {
+        request(
+          {
+            host: "127.0.0.1",
+            port,
+            path: "/ingest",
+            method: "POST",
+            headers: { host: hostHeader, "content-type": "application/json" },
+          },
+          (res) => {
+            res.setEncoding("utf8");
+            let d = "";
+            res.on("data", (c) => {
+              d += c;
+            });
+            res.on("end", () => resolve(d));
+          },
+        )
+          .on("error", reject)
+          .end("{}");
+      });
+    expect(await bodyFor(`127.0.0.1:${port}`)).toBe('{"error":{"code":"FORBIDDEN"}}');
+    expect(await bodyFor("evil.example:18787")).toBe('{"error":{"code":"FORBIDDEN"}}');
+    // Correct published Host: Host accepted → auth denial (still FORBIDDEN envelope for empty body)
+    const okHost = await new Promise<number>((resolve, reject) => {
+      request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/ingest",
+          method: "POST",
+          headers: { host: "127.0.0.1:18787", "content-type": "application/json" },
+        },
+        (res) => resolve(res.statusCode ?? 0),
+      )
+        .on("error", reject)
+        .end("{}");
+    });
+    expect(okHost).toBe(403);
   });
 
   it("checks Host, Origin and body size", async () => {
@@ -160,9 +238,15 @@ describe("server", () => {
           .end("{}");
       });
     expect(await bodyFor({ host: "evil.test" })).toBe('{"error":{"code":"FORBIDDEN"}}');
-    const evil = await fetch(`${baseUrl}/ingest`, { method: "POST", headers: { origin: "http://evil.test" } });
+    const evil = await fetch(`${baseUrl}/ingest`, {
+      method: "POST",
+      headers: { origin: "http://evil.test" },
+    });
     expect(await evil.json()).toEqual({ error: { code: "FORBIDDEN" } });
-    const big = await fetch(`${baseUrl}/ingest`, { method: "POST", body: "x".repeat(MAX_BODY_BYTES + 1) });
+    const big = await fetch(`${baseUrl}/ingest`, {
+      method: "POST",
+      body: "x".repeat(MAX_BODY_BYTES + 1),
+    });
     expect(big.status).toBe(413);
   });
 

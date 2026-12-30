@@ -29,6 +29,8 @@ jobs:
         run: node -e "import { validateMutationMatrix } from './scripts/mutation-matrix.mjs'; const r = validateMutationMatrix(); if (!r.ok) { for (const e of r.errors) console.error(e); process.exit(1); } console.log('mutation matrix OK');"
       - name: Build
         run: npm run build
+      - name: Build harness fixtures
+        run: npm run build:harness
       - name: Typecheck
         run: npm run typecheck
       - name: Lint
@@ -67,6 +69,8 @@ jobs:
         run: node -e "import { validateMutationMatrix } from './scripts/mutation-matrix.mjs'; const r = validateMutationMatrix(); if (!r.ok) { for (const e of r.errors) console.error(e); process.exit(1); } console.log('mutation matrix OK');"
       - name: Build
         run: npm run build
+      - name: Build harness fixtures
+        run: npm run build:harness
       - name: Run mutant shard
         run: |
           mkdir -p mutant-results

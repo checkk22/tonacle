@@ -6,10 +6,6 @@
     "outDir": "dist",
     "rootDir": "."
   },
-  "include": [
-    "harness/fixtures/**/*.ts",
-    "harness/lib/**/*.ts",
-    "src/**/*.ts"
-  ],
+  "include": ["src/**/*.ts"],
   "exclude": ["src/contracts/__type_tests__/**", "src/**/*.test.ts"]
 }

@@ -131,6 +131,20 @@ export type VaultMutations = {
   mqttAllowObjectPrototypeState?: boolean;
   /** MQTT: ignore the (domain, source) conflict block (targets F12). */
   mqttIgnoreConflictBlock?: boolean;
+  /**
+   * HTTP: skip Host allowlist only (Origin still enforced). Targets H1.
+   */
+  acceptAnyHost?: boolean;
+  /**
+   * HTTP: accept `--http-bind 0.0.0.0 --container-bind-any` without container
+   * detection (targets I1).
+   */
+  skipContainerDetect?: boolean;
+  /**
+   * HTTP: treat `TONACLE_IN_CONTAINER=1` as container proof (targets I1).
+   * Product ignores this env; the mutant reintroduces it.
+   */
+  trustEnvContainer?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {

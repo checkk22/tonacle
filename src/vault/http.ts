@@ -1,3 +1,4 @@
+import { lstatSync, type Stats } from "node:fs";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { denialReply, handleMcp, type GatewayReply } from "./gateway.js";
@@ -10,11 +11,135 @@ const httpError = (status: number, code: string): GatewayReply => ({
   body: { error: { code } },
 });
 
-export function assertLoopback(host: string): void {
-  if (host !== "127.0.0.1" && host !== "::1") {
-    throw new Error("--http-host must be a loopback address (127.0.0.1 or ::1)");
+const LOOPBACK_BINDS = new Set(["127.0.0.1", "::1"]);
+
+/** Docker / Podman markers — never an env var (env is forgeable on the host). */
+export const CONTAINER_MARKERS = ["/.dockerenv", "/run/.containerenv"] as const;
+
+export type MarkerLstat = (path: string) => Pick<Stats, "uid"> & { isFile(): boolean };
+
+export function isLoopbackBind(bind: string): boolean {
+  return LOOPBACK_BINDS.has(bind);
+}
+
+/** All-interfaces IPv4 bind — only with `--container-bind-any` inside a container. */
+export function isContainerBind(bind: string): boolean {
+  return bind === "0.0.0.0";
+}
+
+/**
+ * True only when a container runtime marker is a regular file owned by root.
+ * Uses `lstat` (no symlink follow). Forgeable host environment flags are
+ * intentionally ignored — they are not a trust boundary.
+ */
+export function isTrustedContainerMarker(
+  markerPath: string,
+  lstat: MarkerLstat = (p) => lstatSync(p),
+): boolean {
+  try {
+    const st = lstat(markerPath);
+    return st.isFile() && st.uid === 0;
+  } catch {
+    return false;
   }
 }
+
+export function detectInContainer(
+  markers: readonly string[] = CONTAINER_MARKERS,
+  lstat: MarkerLstat = (p) => lstatSync(p),
+): boolean {
+  for (const marker of markers) {
+    if (isTrustedContainerMarker(marker, lstat)) return true;
+  }
+  return false;
+}
+
+/** @deprecated Prefer {@link assertHttpBind}; kept for call sites that only need loopback. */
+export function assertLoopback(host: string): void {
+  if (!isLoopbackBind(host)) {
+    throw new Error("--http-bind must be a loopback address (127.0.0.1 or ::1)");
+  }
+}
+
+export type HttpBindConfig = {
+  /** Address passed to `server.listen`. */
+  readonly bind: string;
+  /** Port passed to `server.listen` (`0` = ephemeral). */
+  readonly listenPort: number;
+  /**
+   * Port used in the Host/Origin allowlist (`127.0.0.1:<publicPort>` /
+   * `localhost:<publicPort>`). Required when `bind` is `0.0.0.0`.
+   * Defaults to the actual listen port when binding loopback.
+   */
+  readonly publicPort?: number;
+  /**
+   * Explicit opt-in for `--http-bind 0.0.0.0`. Passed only by the image CMD
+   * (`--container-bind-any`), never required for native loopback serve.
+   */
+  readonly containerBindAny?: boolean;
+  /** Result of {@link detectInContainer} (or a test double). */
+  readonly inContainer?: boolean;
+};
+
+/**
+ * Default: only loopback. `0.0.0.0` needs `--container-bind-any` AND a
+ * container. `::` is always refused (no dual-stack all-interfaces bind).
+ */
+export function assertHttpBind(cfg: HttpBindConfig): void {
+  if (isLoopbackBind(cfg.bind)) {
+    if (cfg.publicPort !== undefined) {
+      integerPort(cfg.publicPort, "public-port");
+    }
+    return;
+  }
+  if (cfg.bind === "::") {
+    throw new Error(
+      "--http-bind :: is refused; use 127.0.0.1, ::1, or (in a container) 0.0.0.0 with --container-bind-any",
+    );
+  }
+  if (cfg.bind !== "0.0.0.0") {
+    throw new Error(
+      "--http-bind must be 127.0.0.1 or ::1 (0.0.0.0 requires --container-bind-any inside a container)",
+    );
+  }
+  if (!cfg.containerBindAny) {
+    throw new Error(
+      "--http-bind 0.0.0.0 requires --container-bind-any (container image CMD only)",
+    );
+  }
+  if (!cfg.inContainer) {
+    throw new Error(
+      "--http-bind 0.0.0.0 with --container-bind-any is refused outside a container",
+    );
+  }
+  if (cfg.publicPort === undefined) {
+    throw new Error("--public-port is required when --http-bind is 0.0.0.0");
+  }
+  integerPort(cfg.publicPort, "public-port");
+}
+
+export function containerBindWarning(bind: string, publicPort: number): string {
+  return `warning: --http-bind ${bind} with --public-port ${publicPort}; publish only on 127.0.0.1 on the host\n`;
+}
+
+function integerPort(value: number, name: string): number {
+  if (!Number.isInteger(value) || value < 1 || value > 65535) {
+    throw new Error(`invalid --${name}`);
+  }
+  return value;
+}
+
+/** Exact allowlist — never wildcards, never the container bind address. */
+export function publicAuthorities(publicPort: number): readonly string[] {
+  const p = integerPort(publicPort, "public-port");
+  return [`127.0.0.1:${p}`, `localhost:${p}`];
+}
+
+export type StartServerOptions = {
+  readonly publicPort?: number;
+  readonly containerBindAny?: boolean;
+  readonly inContainer?: boolean;
+};
 
 async function readBody(req: IncomingMessage): Promise<string | null> {
   const chunks: Buffer[] = [];
@@ -40,9 +165,23 @@ function send(res: ServerResponse, { status, body, retryAfterSec }: GatewayReply
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 }
 
-export async function startServer(vault: Vault, host: string, port: number) {
-  assertLoopback(host);
-  let authorities: string[] = [];
+export async function startServer(
+  vault: Vault,
+  bind: string,
+  listenPort: number,
+  opts: StartServerOptions = {},
+) {
+  const cfg: HttpBindConfig = {
+    bind,
+    listenPort,
+    ...(opts.publicPort !== undefined ? { publicPort: opts.publicPort } : {}),
+    ...(opts.containerBindAny !== undefined
+      ? { containerBindAny: opts.containerBindAny }
+      : {}),
+    ...(opts.inContainer !== undefined ? { inContainer: opts.inContainer } : {}),
+  };
+  assertHttpBind(cfg);
+  let authorities: readonly string[] = [];
 
   const bearer = (req: IncomingMessage) =>
     /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] ?? "";
@@ -119,15 +258,18 @@ export async function startServer(vault: Vault, host: string, port: number) {
       .then((reply) => send(res, reply))
       .catch(() => res.destroy());
   });
-  server.listen(port, host);
+  server.listen(listenPort, bind);
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("bind failed");
-  const self = `${host === "::1" ? "[::1]" : host}:${address.port}`;
-  authorities = [self, `localhost:${address.port}`];
+  const authorityPort = cfg.publicPort ?? address.port;
+  authorities = publicAuthorities(authorityPort);
+  const publicHost = "127.0.0.1";
+  const self = `${publicHost}:${authorityPort}`;
 
   return {
     port: address.port,
+    publicPort: authorityPort,
     baseUrl: `http://${self}`,
     close: () =>
       new Promise<void>((resolve) => {

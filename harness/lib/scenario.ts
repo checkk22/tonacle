@@ -111,6 +111,7 @@ export {
 } from "./session.js";
 export { callToolCaptured, listToolNames, rawOpaqueErrorCanonical } from "./mcp.js";
 export { ingestEvent } from "./ingest.js";
+export { assertMcpAuthorityTable, postWithAuthority } from "./http-authority.js";
 export { mintIngestToken } from "./cli.js";
 export {
   countDecisions,

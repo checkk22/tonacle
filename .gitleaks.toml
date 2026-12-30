@@ -1,0 +1,71 @@
+# Gitleaks config for tonacle.
+# Assumed test fixtures are DETECTED by exact-value rules below.
+# They are ignored ONLY when the match is under harness/ or test/
+# (exact value AND path, via targetRules) — never a path free pass
+# for other secrets. Global path allowlists skip files entirely; use
+# targetRules so the path constraint applies only to these rules.
+
+title = "tonacle"
+
+[extend]
+useDefault = true
+
+# Build artifacts and dependencies — not product source.
+[[allowlists]]
+description = "Build and VCS paths"
+paths = [
+  '''(^|/)\.git/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)dist/''',
+  '''(^|/)coverage/''',
+]
+
+# Exact fixture values, only under harness/ or test/, only for the
+# rules that would otherwise flag them (default generic-api-key + ours).
+[[allowlists]]
+description = "Assumed tonacle test fixtures (exact values under harness|test only)"
+targetRules = [
+  "generic-api-key",
+  "tonacle-test-canary-secret",
+  "tonacle-test-master-passphrase",
+  "tonacle-test-canary-iban",
+  "tonacle-test-mqtt-password",
+]
+condition = "AND"
+paths = ['''(^|/)(harness|test)/''']
+regexes = [
+  '''CANARY_SECRET_7f3a9c2e1b84d056''',
+  '''test-master-passphrase-NOT-FOR-PRODUCTION''',
+  '''FR7630006000011234567890189''',
+  '''harness-mqtt-password''',
+]
+
+[[rules]]
+id = "tonacle-test-canary-secret"
+description = "Assumed harness canary secret (exact value)"
+regex = '''CANARY_SECRET_7f3a9c2e1b84d056'''
+tags = ["tonacle", "test-fixture"]
+
+[[rules]]
+id = "tonacle-test-master-passphrase"
+description = "Assumed harness master passphrase (exact value)"
+regex = '''test-master-passphrase-NOT-FOR-PRODUCTION'''
+tags = ["tonacle", "test-fixture"]
+
+[[rules]]
+id = "tonacle-test-canary-iban"
+description = "Assumed harness example IBAN (exact value)"
+regex = '''FR7630006000011234567890189'''
+tags = ["tonacle", "test-fixture"]
+
+[[rules]]
+id = "tonacle-test-mqtt-password"
+description = "Assumed harness MQTT password (exact value)"
+regex = '''harness-mqtt-password'''
+tags = ["tonacle", "test-fixture"]
+
+[[rules]]
+id = "tonacle-history-probe"
+description = "CI history-scan probe secret (must never appear in product history)"
+regex = '''TONACLE_HISTORY_PROBE_SECRET_[0-9a-f]{16}'''
+tags = ["tonacle", "ci-probe"]

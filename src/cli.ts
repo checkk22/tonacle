@@ -3,7 +3,13 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import type { MasterKeySource } from "./contracts/keys.js";
-import { assertLoopback, startServer } from "./vault/http.js";
+import {
+  assertHttpBind,
+  containerBindWarning,
+  detectInContainer,
+  isContainerBind,
+  startServer,
+} from "./vault/http.js";
 import { keyProvider } from "./vault/keys.js";
 import { startMqttBridge, type MqttBridge } from "./vault/mqtt-bridge.js";
 import { readMqttConfigFile } from "./vault/mqtt-config-file.js";
@@ -32,6 +38,14 @@ function parse(argv: string[]) {
   if (process.env["TONACLE_MASTER_KEY"] !== undefined || process.env["MASTER_KEY"] !== undefined) {
     throw new Error("master key in the environment is forbidden");
   }
+  if (argv.some((a) => a === "--http-host" || a.startsWith("--http-host="))) {
+    throw new Error("--http-host is removed; use --http-bind and optional --public-port");
+  }
+  if (argv.some((a) => a === "--listen-in-container" || a.startsWith("--listen-in-container="))) {
+    throw new Error(
+      "--listen-in-container is removed; use --http-bind 0.0.0.0 --public-port <port> --container-bind-any",
+    );
+  }
   try {
     return parseArgs({
       args: argv,
@@ -41,8 +55,10 @@ function parse(argv: string[]) {
         "master-key-file": str,
         "master-key-fd": str,
         "master-key-stdin": bool,
-        "http-host": str,
+        "http-bind": str,
         "http-port": str,
+        "public-port": str,
+        "container-bind-any": bool,
         "ready-file": str,
         "policy-file": str,
         "mqtt-config": str,
@@ -156,9 +172,23 @@ async function main(argv: string[]): Promise<void> {
 
   const dataDir = need(flags, "data-dir");
   const source = keySource(flags);
-  const host = flags["http-host"] ?? "127.0.0.1";
-  assertLoopback(host);
-  const port = integer(flags["http-port"] ?? "0", "http-port", 65535);
+  const bind = flags["http-bind"] ?? "127.0.0.1";
+  const listenPort = integer(flags["http-port"] ?? "0", "http-port", 65535);
+  const publicPortRaw = flags["public-port"];
+  const publicPort =
+    publicPortRaw !== undefined ? integer(publicPortRaw, "public-port", 65535) : undefined;
+  const containerBindAny = flags["container-bind-any"] === true;
+  const inContainer = detectInContainer();
+  assertHttpBind({
+    bind,
+    listenPort,
+    ...(publicPort !== undefined ? { publicPort } : {}),
+    containerBindAny,
+    inContainer,
+  });
+  if (isContainerBind(bind) && publicPort !== undefined) {
+    process.stderr.write(containerBindWarning(bind, publicPort));
+  }
 
   // Admin commands never initialize a vault: refuse a missing data-dir
   // before any lock, mkdir, or database open. Only `serve` may create it.
@@ -252,13 +282,21 @@ async function main(argv: string[]): Promise<void> {
     throw err;
   }
 
-  const server = await startServer(vault, host, port);
+  const server = await startServer(vault, bind, listenPort, {
+    ...(publicPort !== undefined ? { publicPort } : {}),
+    containerBindAny,
+    inContainer,
+  });
   life.push({
     name: "http",
     release: () => server.close(),
   });
 
-  const ready = `${JSON.stringify({ port: server.port, baseUrl: server.baseUrl })}\n`;
+  const ready = `${JSON.stringify({
+    port: server.port,
+    publicPort: server.publicPort,
+    baseUrl: server.baseUrl,
+  })}\n`;
   const readyFile = flags["ready-file"];
   if (readyFile) {
     writeFileSync(`${readyFile}.tmp`, ready, { mode: 0o600 });
