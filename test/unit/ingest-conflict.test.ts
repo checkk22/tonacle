@@ -327,4 +327,106 @@ describe("/ingest CONFLICT 409 + rate limit", () => {
     );
     expect(allows).toHaveLength(1);
   });
+
+  it("normalizes source before the import key and the conflict budget", async () => {
+    const minted = vault.tokens.mintIngest("health", "Watch");
+    expect(
+      await vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: "Watch",
+          sensitivity: "secret",
+          occurred_at: "2026-02-07T00:00:00.000Z",
+          metrics: { heart_rate: 70 },
+        }),
+      ),
+    ).toEqual({ ok: true });
+
+    // Same canonical key: identical replay is a skip, a different value is 409.
+    expect(
+      await vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: "watch",
+          sensitivity: "secret",
+          occurred_at: "2026-02-07T00:00:00.000Z",
+          metrics: { heart_rate: 70 },
+        }),
+      ),
+    ).toEqual({ ok: true });
+    expect(
+      await vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: "WATCH",
+          sensitivity: "secret",
+          occurred_at: "2026-02-07T00:00:00.000Z",
+          metrics: { heart_rate: 71 },
+        }),
+      ),
+    ).toEqual({ ok: false, status: 409, index: 0, metric: "heart_rate" });
+
+    for (let i = 0; i < INGEST_CONFLICT_LIMIT - 1; i++) {
+      expect(
+        await vault.ingestEvent(
+          minted.token,
+          JSON.stringify({
+            domain: "health",
+            source: "Watch",
+            sensitivity: "secret",
+            occurred_at: "2026-02-07T00:00:00.000Z",
+            metrics: { heart_rate: 72 + i },
+          }),
+        ),
+      ).toEqual({ ok: false, status: 409, index: 0, metric: "heart_rate" });
+    }
+    expect(
+      await vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: "watch",
+          sensitivity: "secret",
+          occurred_at: "2026-02-07T00:00:00.000Z",
+          metrics: { heart_rate: 999 },
+        }),
+      ),
+    ).toEqual({ ok: false, status: 429 });
+  });
+
+  it("refuses reserved lookalikes before occupying a key or spending the budget", async () => {
+    expect(() => vault.tokens.mintIngest("health", "apple_health")).toThrow(/reserved/);
+    expect(() => vault.tokens.mintIngest("health", "apple.health")).toThrow(/reserved/);
+    expect(() => vault.tokens.mintIngest("health", "applehealth")).toThrow(/reserved/);
+    const minted = vault.tokens.mintIngest("health", "watch");
+    for (const source of ["apple-health", "apple_health", "Apple.Health", "applehealth"]) {
+      expect(
+        await vault.ingestEvent(
+          minted.token,
+          JSON.stringify({
+            domain: "health",
+            source,
+            sensitivity: "secret",
+            occurred_at: "2026-02-08T00:00:00.000Z",
+            metrics: { heart_rate: 70 },
+          }),
+        ),
+      ).toEqual({ ok: false, status: 403 });
+    }
+    expect(
+      await vault.ingestEvent(
+        minted.token,
+        JSON.stringify({
+          domain: "health",
+          source: "watch",
+          sensitivity: "secret",
+          occurred_at: "2026-02-08T00:00:00.000Z",
+          metrics: { heart_rate: 70 },
+        }),
+      ),
+    ).toEqual({ ok: true });
+  });
 });
