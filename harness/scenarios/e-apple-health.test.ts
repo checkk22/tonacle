@@ -25,7 +25,8 @@ const SLEEP = { metric: "sleep_minutes" };
 const ENERGY = { metric: "active_energy" };
 const VO2 = { metric: "vo2_max" };
 const EXPECTED_WEEK = [{ count: 5, avg: 80, bucket: "2024-W45" }];
-const EXPECTED_STEPS = [{ count: 5, avg: 5000, bucket: "2024-W45" }];
+/** Watch days 5000 + Garmin day 6000 → (3×5000 + 6000 + 5000) / 5. */
+const EXPECTED_STEPS = [{ count: 5, avg: 5200, bucket: "2024-W45" }];
 const EXPECTED_SLEEP = [{ count: 5, avg: 480, bucket: "2024-W45" }];
 const EXPECTED_ENERGY = [{ count: 5, avg: 400, bucket: "2024-W45" }];
 const EXPECTED_VO2 = [{ count: 5, avg: 42, bucket: "2024-W45" }];
@@ -55,13 +56,13 @@ const REIMPORT_REPORT = {
 };
 
 const DEDUPE_REPORT = {
-  read: 33,
+  read: 35,
   imported: 20,
   duplicates: 0,
   ignored_by_type: { HKCategoryTypeIdentifierSleepAnalysis: 1 },
   rejected_by_reason: {},
   excluded_frozen: 0,
-  deduped: 5,
+  deduped: 7,
   replaced: 0,
   partial_day_excluded: 2,
 };
@@ -102,13 +103,13 @@ describe("Scenario E — Apple Health import and restricted week aggregate", () 
   );
 
   scenarioTest(
-    "E2 Watch/iPhone steps dedupe, midnight sleep, partial export day, VO2 and energy",
+    "E2 Watch/iPhone/Garmin dedupe, midnight sleep, partial export day, VO2 and energy",
     async () => {
       await withVaultSession(async (session) => {
         const file = writeSyntheticAppleHealthDedupe(session);
         const imported = await importAppleHealthExport(session, file);
-        // Week series is asserted before the report so a skip-dedupe mutant
-        // fails on the published average (8000) rather than the deduped counter.
+        // Week series before the report so skip-dedupe / demote-wearable mutants
+        // fail on the published average, not on the deduped counter.
         assertAppleHealthImported(imported);
 
         const stepsTok = await mintWeekToken(session, {

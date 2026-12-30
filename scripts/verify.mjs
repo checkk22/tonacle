@@ -140,7 +140,14 @@ const MUTANTS = [
     bin: "dist/harness/fixtures/vaults/mutants/apple-health-no-dedupe/cli.js",
     target: "E2",
     reason:
-      'week series mismatch: got [{"count":5,"avg":8000,"bucket":"2024-W45"}] expected [{"count":5,"avg":5000,"bucket":"2024-W45"}]',
+      'week series mismatch: got [{"count":5,"avg":9400,"bucket":"2024-W45"}] expected [{"count":5,"avg":5200,"bucket":"2024-W45"}]',
+  },
+  {
+    id: "apple-health-wearables-below-phone",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-wearables-below-phone/cli.js",
+    target: "E2",
+    reason:
+      'week series mismatch: got [{"count":5,"avg":4600,"bucket":"2024-W45"}] expected [{"count":5,"avg":5200,"bucket":"2024-W45"}]',
   },
   {
     id: "mqtt-store-invalid",

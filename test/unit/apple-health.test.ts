@@ -11,10 +11,13 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { finished } from "node:stream/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { isoWeekUtc } from "../../src/contracts/aggregate.js";
 import { APPLE_HEALTH_MAP } from "../../src/vault/apple-health-mapping.js";
 import { parseAppleHealthDate } from "../../src/vault/apple-health-dates.js";
+import { classifySource } from "../../src/vault/apple-health-daily.js";
 import {
   AppleHealthImportError,
+  APPLE_HEALTH_AUDIT_TOKEN_ID,
   BoundedKeyCounter,
   isAllowedHealthDataDtd,
   isAllowedZipExportPath,
@@ -131,11 +134,12 @@ describe("Apple Health counters and DTD allowlist", () => {
     expect(Object.keys(obj).length).toBe(MAX_COUNTER_KEYS + 1);
   });
 
-  it("accepts iOS HealthData ELEMENT/ATTLIST DTD and rejects ENTITY/SYSTEM/PUBLIC/%", () => {
+  it("accepts iOS HealthData ELEMENT/ATTLIST DTD and rejects ENTITY/SYSTEM/PUBLIC/%/PI", () => {
     expect(
       isAllowedHealthDataDtd(`HealthData [
 <!ELEMENT HealthData (Record*)>
 <!ATTLIST HealthData locale CDATA #REQUIRED>
+<!-- comment ok -->
 ]`),
     ).toBe(true);
     expect(
@@ -144,6 +148,21 @@ describe("Apple Health counters and DTD allowlist", () => {
 ]`),
     ).toBe(false);
     expect(isAllowedHealthDataDtd(`HealthData SYSTEM "http://evil">`)).toBe(false);
+    expect(
+      isAllowedHealthDataDtd(`HealthData [
+<!ELEMENT HealthData (Record*)>
+<?pi evil?>
+]`),
+    ).toBe(false);
+  });
+
+  it("classifies device model first: watch → other_wearable → phone", () => {
+    expect(classifySource("Garmin Connect", "")).toBe("other_wearable");
+    expect(classifySource("Oura", "")).toBe("other_wearable");
+    expect(classifySource("iPhone", "")).toBe("phone");
+    expect(classifySource("Watch", "")).toBe("watch");
+    expect(classifySource("Garmin Connect", "HKDevice model:Watch")).toBe("watch");
+    expect(classifySource("Watch", "HKDevice model:iPhone")).toBe("phone");
   });
 });
 
@@ -333,6 +352,90 @@ describe("Apple Health vault import", () => {
     expect(sleep).toEqual([{ value: 480, ts: "2024-11-04T12:00:00.000Z" }]);
   });
 
+  it("prefers Garmin over iPhone and Apple Watch over Garmin", async () => {
+    const garminPhone = writeXml(`
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Garmin Connect" unit="count" startDate="2024-11-04 10:00:00 +0100" value="6000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="iPhone" device="HKDevice model:iPhone" unit="count" startDate="2024-11-04 12:00:00 +0100" value="3000"/>
+`);
+    expect(await vault.importAppleHealth({ source: "demo", file: garminPhone })).toMatchObject({
+      imported: 1,
+      deduped: 1,
+    });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 6000, ts: "2024-11-04T12:00:00.000Z" }]);
+
+    const watchGarmin = writeXml(
+      `
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Garmin Connect" unit="count" startDate="2024-11-05 10:00:00 +0100" value="9000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" device="HKDevice model:Watch" unit="count" startDate="2024-11-05 12:00:00 +0100" value="5000"/>
+`,
+      false,
+      "2024-11-06 12:00:00 +0000",
+    );
+    expect(await vault.importAppleHealth({ source: "demo", file: watchGarmin })).toMatchObject({
+      imported: 1,
+      deduped: 1,
+    });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([
+      { value: 6000, ts: "2024-11-04T12:00:00.000Z" },
+      { value: 5000, ts: "2024-11-05T12:00:00.000Z" },
+    ]);
+  });
+
+  it("tie-breaks wearables by sourceName independent of XML record order", async () => {
+    const bodyGarminFirst = `
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Garmin Connect" unit="count" startDate="2024-11-04 10:00:00 +0100" value="1000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Oura" unit="count" startDate="2024-11-04 11:00:00 +0100" value="7000"/>
+`;
+    const bodyOuraFirst = `
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Oura" unit="count" startDate="2024-11-04 11:00:00 +0100" value="7000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Garmin Connect" unit="count" startDate="2024-11-04 10:00:00 +0100" value="1000"/>
+`;
+    const aFirst = writeXml(bodyGarminFirst);
+    expect(await vault.importAppleHealth({ source: "ord-a", file: aFirst })).toMatchObject({
+      imported: 1,
+      deduped: 1,
+    });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 1000, ts: "2024-11-04T12:00:00.000Z" }]);
+
+    vault.close();
+    vault = openVault(path.join(dir, "vault-b"), Buffer.from("unit-test-master-apple"));
+    const bFirst = writeXml(bodyOuraFirst, false, "2024-11-06 12:00:00 +0000");
+    // Same tier + same count → lexicographically smaller "Garmin Connect" wins (1000).
+    expect(await vault.importAppleHealth({ source: "ord-b", file: bFirst })).toMatchObject({
+      imported: 1,
+      deduped: 1,
+    });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 1000, ts: "2024-11-04T12:00:00.000Z" }]);
+  });
+
   it("replaces an unfrozen daily total and conflicts once the week is frozen", async () => {
     const first = writeXml(
       `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0100" value="5000"/>`,
@@ -382,6 +485,78 @@ describe("Apple Health vault import", () => {
       ),
     ).toEqual([{ value: 6000, ts: "2024-11-04T12:00:00.000Z" }]);
   });
+
+  it(
+    "surfaces a conflicting value from sax as a clean deny (no stack), with no extra rows",
+    async () => {
+      const N = 50_000;
+      const file = path.join(dir, "50k.xml");
+      await writeSyntheticExport(file, N);
+      const first = await vault.importAppleHealth({ source: "bench", file });
+      expect(first.imported).toBe(N);
+      const before = vault.store.metricStats(
+        vault.store.handle("health"),
+        "heart_rate",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ).count;
+
+      const firstTs = "2000-01-01T00:00:00.000Z";
+      const week = isoWeekUtc(new Date(firstTs));
+      vault.store.freezeWeek(vault.store.handle("health"), {
+        metric: "heart_rate",
+        week,
+        max_sensitivity: "secret",
+        min_bucket_size: 5,
+        not_before: "1969-12-29T00:00:00.000Z",
+        count: 1,
+        avg: 60,
+        frozen_at: "2024-12-01T00:00:00.000Z",
+      });
+
+      // Rewrite: last Record reuses the first sample's date with a different value.
+      const raw = readFileSync(file, "utf8");
+      const marker = "\n  <ExportDate";
+      const cut = raw.lastIndexOf(marker);
+      expect(cut).toBeGreaterThan(0);
+      const head = raw.slice(0, cut);
+      const lastOpen = head.lastIndexOf("<Record ");
+      expect(lastOpen).toBeGreaterThan(0);
+      const conflict =
+        head.slice(0, lastOpen) +
+        `<Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2000-01-01 00:00:00 +0000" value="199"/>` +
+        raw.slice(cut);
+      const conflictFile = path.join(dir, "50k-conflict.xml");
+      writeFileSync(conflictFile, conflict);
+
+      let threw: unknown;
+      try {
+        await vault.importAppleHealth({ source: "bench", file: conflictFile });
+      } catch (err) {
+        threw = err;
+      }
+      expect(threw).toBeInstanceOf(AppleHealthImportError);
+      expect(String(threw)).toMatch(/conflicting value/);
+      expect(String(threw)).not.toMatch(/at Object\.|sax\.js|stack/i);
+
+      const after = vault.store.metricStats(
+        vault.store.handle("health"),
+        "heart_rate",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ).count;
+      expect(after).toBe(before);
+
+      const verified = vault.audit.verify();
+      expect(verified.ok).toBe(true);
+      if (!verified.ok) throw new Error("audit broken");
+      const decisions = verified.entries
+        .filter((e) => e.token_id === APPLE_HEALTH_AUDIT_TOKEN_ID)
+        .map((e) => e.decision);
+      expect(decisions.at(-1)).toBe("deny");
+    },
+    120_000,
+  );
 });
 
 function writeChunk(stream: NodeJS.WritableStream, data: string): Promise<void> {

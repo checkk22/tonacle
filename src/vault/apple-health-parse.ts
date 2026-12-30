@@ -217,8 +217,9 @@ function openZipXmlStream(file: string): Promise<{ stream: Readable; byteLimit: 
 }
 
 /**
- * Accept only an internal HealthData DTD with ELEMENT/ATTLIST declarations.
- * Reject ENTITY, SYSTEM, PUBLIC, and parameter-entity `%`.
+ * Accept only an internal HealthData DTD with ELEMENT/ATTLIST declarations
+ * and XML comments. Reject ENTITY, SYSTEM, PUBLIC, parameter-entity `%`,
+ * and processing instructions (`<?...?>`).
  */
 export function isAllowedHealthDataDtd(doctypeBody: string): boolean {
   if (doctypeBody.length > MAX_DTD_BYTES) return false;
@@ -231,13 +232,17 @@ export function isAllowedHealthDataDtd(doctypeBody: string): boolean {
     return false;
   }
   if (subset.includes("%")) return false;
-  // Strip comments then require every declaration be ELEMENT or ATTLIST.
+  // Strip comments then require every declaration be ELEMENT or ATTLIST;
+  // refuse processing instructions and any other leftover markup.
   const noComments = subset.replace(/<!--[\s\S]*?-->/g, " ");
+  if (/<\?/.test(noComments)) return false;
   const decls = noComments.match(/<![\s\S]*?>/g) ?? [];
   if (decls.length === 0) return false;
   for (const d of decls) {
     if (!/^<!(?:ELEMENT|ATTLIST)\b/i.test(d)) return false;
   }
+  const remainder = noComments.replace(/<![\s\S]*?>/g, " ");
+  if (remainder.trim().length > 0) return false;
   return true;
 }
 
@@ -433,16 +438,24 @@ export async function streamAppleHealthExport(
       if (text.length === 0) return;
       guard(text);
       if (settled) return;
-      saxParser.write(text);
+      try {
+        saxParser.write(text);
+      } catch (err) {
+        fail(err);
+      }
     });
     stream.on("end", () => {
       if (settled) return;
-      const rest = decoder.end();
-      if (rest.length > 0) {
-        guard(rest);
-        if (!settled) saxParser.write(rest);
+      try {
+        const rest = decoder.end();
+        if (rest.length > 0) {
+          guard(rest);
+          if (!settled) saxParser.write(rest);
+        }
+        if (!settled) saxParser.close();
+      } catch (err) {
+        fail(err);
       }
-      if (!settled) saxParser.close();
     });
   });
 }
