@@ -1,6 +1,7 @@
 import {
   APPLE_HEALTH_AUDIT_TOKEN_ID,
   HEALTH_TOOL,
+  assertAppleHealthImportConflict,
   assertAppleHealthImported,
   assertAppleHealthReport,
   assertCallOk,
@@ -15,6 +16,7 @@ import {
   scenarioTest,
   withMcpSession,
   withVaultSession,
+  writeAppleHealthHeartRateConflict,
   writeSyntheticAppleHealth,
   writeSyntheticAppleHealthDedupe,
 } from "../lib/scenario.js";
@@ -64,7 +66,7 @@ const DEDUPE_REPORT = {
   excluded_frozen: 0,
   deduped: 7,
   replaced: 0,
-  partial_day_excluded: 2,
+  partial_day_excluded: 1,
 };
 
 describe("Scenario E — Apple Health import and restricted week aggregate", () => {
@@ -74,6 +76,12 @@ describe("Scenario E — Apple Health import and restricted week aggregate", () 
       await withVaultSession(async (session) => {
         const file = writeSyntheticAppleHealth(session);
         assertAppleHealthReport(await importAppleHealthExport(session, file), FIRST_REPORT);
+
+        // Before any week freeze: point metrics must refuse value conflicts (R2).
+        // Mutant replace-point would succeed here; after MCP freeze even the mutant denies.
+        assertAppleHealthImportConflict(
+          await importAppleHealthExport(session, writeAppleHealthHeartRateConflict(session)),
+        );
 
         // Monday 00:00 UTC (W45 start) — mid-week not_before is refused at mint.
         const week = await mintWeekToken(session, {
@@ -97,7 +105,7 @@ describe("Scenario E — Apple Health import and restricted week aggregate", () 
           .filter((e) => e.token_id === APPLE_HEALTH_AUDIT_TOKEN_ID)
           .map((e) => e.decision)
           .join(",");
-        assertEqual(decisions, "allow,allow", "apple-health import audit");
+        assertEqual(decisions, "allow,deny,allow", "apple-health import audit");
       });
     },
   );

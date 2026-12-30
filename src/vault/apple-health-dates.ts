@@ -53,3 +53,23 @@ export function parseAppleHealthDate(value: string): string | undefined {
 export function dailyOccurredAt(localDay: string): string {
   return `${localDay}T12:00:00.000Z`;
 }
+
+/**
+ * Current UTC calendar day as `YYYY-MM-DD`.
+ * Adapter-only: rollup / import logic takes an injected day string and never
+ * calls this (or `Date.now`) itself.
+ */
+export function utcTodayDay(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/** Closed-day cutoff: `min(exportLocalDay, todayUtcDay)`, or today when ExportDate is absent. */
+export function closedDayCutoff(
+  exportLocalDay: string | undefined,
+  todayUtcDay: string,
+): string {
+  if (exportLocalDay !== undefined && exportLocalDay < todayUtcDay) {
+    return exportLocalDay;
+  }
+  return todayUtcDay;
+}

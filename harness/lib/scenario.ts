@@ -37,9 +37,11 @@ export {
 
 // Apple Health import
 export {
+  assertAppleHealthImportConflict,
   assertAppleHealthImported,
   assertAppleHealthReport,
   importAppleHealthExport,
+  writeAppleHealthHeartRateConflict,
   writeSyntheticAppleHealth,
   writeSyntheticAppleHealthDedupe,
 } from "./apple-health.js";

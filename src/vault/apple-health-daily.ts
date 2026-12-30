@@ -18,10 +18,11 @@
  * Classification prefers the `device` attribute (model Watch / iPhone) when
  * present; otherwise the sourceName.
  *
- * Closed days only: localDay < cutoff, where cutoff is ExportDate's local day
- * or, if missing, the max localDay among samples (that day stays partial).
+ * Closed days only: localDay < cutoff, where cutoff is
+ * `min(ExportDate local day, today UTC)` (today alone when ExportDate is absent).
+ * `partial_day_excluded` counts distinct local days at or after the cutoff.
  */
-import { dailyOccurredAt } from "./apple-health-dates.js";
+import { closedDayCutoff, dailyOccurredAt } from "./apple-health-dates.js";
 import type { AppleHealthRow } from "./apple-health-parse.js";
 
 export type SourceKind = "watch" | "other_wearable" | "phone";
@@ -93,19 +94,16 @@ function pickWinningSource(groups: readonly SourceAgg[]): string {
 
 export class AppleHealthDailyRollup {
   private readonly groups = new Map<string, SourceAgg>();
-  private maxLocalDay: string | undefined;
   private cutoff: string | undefined;
   private skipDedupe = false;
   private finalized = false;
   /** metric\0day → winning sourceName (empty string means keep all sources). */
   private readonly winners = new Map<string, string>();
   deduped = 0;
+  /** Distinct local days at or after the closed-day cutoff. */
   partial_day_excluded = 0;
 
   observe(row: AppleHealthRow): void {
-    if (this.maxLocalDay === undefined || row.localDay > this.maxLocalDay) {
-      this.maxLocalDay = row.localDay;
-    }
     const key = groupKey(row.metric, row.localDay, row.sourceName);
     const cur = this.groups.get(key);
     if (cur) {
@@ -125,17 +123,25 @@ export class AppleHealthDailyRollup {
     });
   }
 
-  finalize(exportLocalDay: string | undefined, skipDedupe = false): void {
+  /**
+   * @param todayUtcDay UTC calendar day `YYYY-MM-DD` (injected; never read from the clock here).
+   */
+  finalize(
+    exportLocalDay: string | undefined,
+    todayUtcDay: string,
+    skipDedupe = false,
+  ): void {
     this.skipDedupe = skipDedupe;
-    this.cutoff = exportLocalDay ?? this.maxLocalDay;
+    this.cutoff = closedDayCutoff(exportLocalDay, todayUtcDay);
     this.deduped = 0;
     this.partial_day_excluded = 0;
     this.winners.clear();
 
+    const partialDays = new Set<string>();
     const byDay = new Map<string, SourceAgg[]>();
     for (const g of this.groups.values()) {
       if (this.cutoff !== undefined && g.localDay >= this.cutoff) {
-        this.partial_day_excluded += g.count;
+        partialDays.add(g.localDay);
         continue;
       }
       const dk = dayKey(g.metric, g.localDay);
@@ -143,6 +149,7 @@ export class AppleHealthDailyRollup {
       if (list) list.push(g);
       else byDay.set(dk, [g]);
     }
+    this.partial_day_excluded = partialDays.size;
 
     for (const [dk, list] of byDay) {
       if (skipDedupe) {

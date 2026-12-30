@@ -192,3 +192,29 @@ export function assertAppleHealthReport(res: CliResult, expected: AppleHealthRep
     );
   }
 }
+
+/** Same first HR timestamp as `syntheticAppleHealthExport`, different value → conflict. */
+export function writeAppleHealthHeartRateConflict(session: VaultSession): string {
+  const file = path.join(session.ws.root, "export-hr-conflict.xml");
+  writeFileSync(
+    file,
+    `${IOS_HEADER}
+<HealthData locale="en_US">
+  <ExportDate value="2024-12-01 12:00:00 +0000"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" sourceName="Watch" ${WATCH_DEV} unit="count/min" startDate="2024-11-04 09:00:00 +0100" endDate="2024-11-04 09:00:00 +0100" value="199"/>
+</HealthData>
+`,
+    { mode: 0o600 },
+  );
+  return file;
+}
+
+/** Non-zero exit and stderr must mention the conflict reason (no try in scenarios). */
+export function assertAppleHealthImportConflict(res: CliResult, reason = "conflicting value"): void {
+  const blob = `${res.stdout}${res.stderr}`;
+  if (res.code === 0 || res.code === null || !blob.includes(reason)) {
+    throw new Error(
+      `expected import-apple-health conflict (${reason}); got ${res.code}: ${res.stdout}${res.stderr}`,
+    );
+  }
+}

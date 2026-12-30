@@ -4,8 +4,12 @@ import path from "node:path";
 import { normalizeInstant, type Domain, type IngestEvent } from "../../../lib/contract.js";
 import { appendAudit } from "./audit-log.js";
 import { readDomain, writeDomain, type VaultPaths } from "./persist.js";
+import type { VaultMutations } from "./types.js";
 
 export const APPLE_HEALTH_AUDIT_TOKEN_ID = "admin:import-apple-health";
+
+/** Closed set mirrored from product `DerivedDailyMetric`. */
+const DERIVED_DAILY = new Set(["steps", "sleep_minutes", "active_energy"]);
 
 const FLOOR: Record<Domain, IngestEvent["sensitivity"]> = {
   health: "secret",
@@ -143,7 +147,7 @@ function isAllowedDtd(text: string): boolean {
   if (/<!ENTITY/i.test(subset) || /\bSYSTEM\b/i.test(subset) || /\bPUBLIC\b/i.test(subset)) {
     return false;
   }
-  if (subset.includes("%")) return false;
+  if (subset.includes("%") || subset.includes("<?")) return false;
   return true;
 }
 
@@ -201,11 +205,13 @@ export function importAppleHealth(
   vp: VaultPaths,
   source: string,
   file: string,
-  mutations: {
-    skipPersistAppleHealth?: boolean;
-    skipAppleHealthDedupe?: boolean;
-    rankWearablesBelowPhone?: boolean;
-  } = {},
+  mutations: Pick<
+    VaultMutations,
+    | "skipPersistAppleHealth"
+    | "skipAppleHealthDedupe"
+    | "rankWearablesBelowPhone"
+    | "replaceAnyAppleHealthMetric"
+  > = {},
 ): {
   read: number;
   imported: number;
@@ -326,22 +332,22 @@ export function importAppleHealth(
     });
   }
 
-  let cutoff = exportLocalDay;
-  if (cutoff === undefined) {
-    for (const s of samples) {
-      if (cutoff === undefined || s.localDay > cutoff) cutoff = s.localDay;
-    }
-  }
+  const todayUtcDay = new Date().toISOString().slice(0, 10);
+  const cutoff =
+    exportLocalDay !== undefined && exportLocalDay < todayUtcDay
+      ? exportLocalDay
+      : todayUtcDay;
 
-  let partial_day_excluded = 0;
+  const partialDays = new Set<string>();
   let deduped = 0;
   const closed = samples.filter((s) => {
-    if (cutoff !== undefined && s.localDay >= cutoff) {
-      partial_day_excluded += 1;
+    if (s.localDay >= cutoff) {
+      partialDays.add(s.localDay);
       return false;
     }
     return true;
   });
+  const partial_day_excluded = partialDays.size;
 
   const groups = new Map<string, Sample[]>();
   for (const s of closed) {
@@ -416,13 +422,17 @@ export function importAppleHealth(
       }
       const week = isoWeek(Date.parse(point.occurred_at));
       const frozen = store.frozenWeeks.some((f) => f.metric === point.metric && f.week === week);
-      if (!frozen && known.sensitivity === sensitivity) {
+      const mayReplace =
+        !frozen &&
+        known.sensitivity === sensitivity &&
+        (DERIVED_DAILY.has(point.metric) || mutations.replaceAnyAppleHealthMetric === true);
+      if (mayReplace) {
         known.metrics = { [point.metric]: point.value };
         known.occurred_at = point.occurred_at;
         replaced += 1;
         continue;
       }
-      deny("conflicting value for an existing point (frozen week or sensitivity mismatch)");
+      deny("conflicting value for an existing point");
     }
     store.events.push({
       id,

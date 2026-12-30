@@ -37,6 +37,11 @@ export type VaultMutations = {
   /** Rank Garmin/Oura/Whoop below iPhone (targets E2). */
   rankWearablesBelowPhone?: boolean;
   /**
+   * Allow in-place replace for point metrics (e.g. heart_rate) on Apple Health
+   * reimport (targets E1 conflict denial).
+   */
+  replaceAnyAppleHealthMetric?: boolean;
+  /**
    * MQTT: store invalid payloads as zeroed points and skip reject audits
    * (targets scenario F1).
    */

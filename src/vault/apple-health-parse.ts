@@ -247,10 +247,12 @@ export function isAllowedHealthDataDtd(doctypeBody: string): boolean {
 }
 
 /**
- * Scan the full pending window (not a fixed 80-byte tail) for XXE / entity threats.
- * DOCTYPE itself is allowed; validation happens in `isAllowedHealthDataDtd` / sax ondoctype.
+ * Scan the full pending window (not a fixed 80-byte tail) for XXE / entity threats
+ * and processing instructions inside the DOCTYPE subset — including when `<` / `?`
+ * arrive on opposite chunk boundaries. DOCTYPE itself is allowed; ELEMENT/ATTLIST
+ * validation still happens in `isAllowedHealthDataDtd` / sax ondoctype.
  */
-function createMarkupGuard(onThreat: () => void): (chunk: string) => void {
+export function createMarkupGuard(onThreat: () => void): (chunk: string) => void {
   let pending = "";
   return (chunk: string) => {
     pending += chunk;
@@ -261,11 +263,18 @@ function createMarkupGuard(onThreat: () => void): (chunk: string) => void {
       onThreat();
       return;
     }
-    // SYSTEM/PUBLIC/% only matter inside a DOCTYPE we have started buffering.
+    // SYSTEM/PUBLIC/% / <? only matter inside a DOCTYPE we have started buffering.
     const dt = pending.search(/<!DOCTYPE/i);
     if (dt >= 0) {
       const fromDt = pending.slice(dt);
       if (/\bSYSTEM\b/i.test(fromDt) || /\bPUBLIC\b/i.test(fromDt) || fromDt.includes("%")) {
+        onThreat();
+        return;
+      }
+      // Raw window from `<!DOCTYPE` through `]>` (or end of buffer while open).
+      const end = fromDt.indexOf("]>");
+      const window = end >= 0 ? fromDt.slice(0, end + 2) : fromDt;
+      if (window.includes("<?")) {
         onThreat();
       }
     }

@@ -9,6 +9,7 @@ import {
   publishedPointCount,
 } from "../contracts/aggregate.js";
 import type { AuditDecision } from "../contracts/audit.js";
+import { DERIVED_DAILY_METRIC_SET } from "../contracts/derived-daily-metric.js";
 import { CLOSED_DOMAINS, DATA_FILES } from "../contracts/domain.js";
 import { CONTROL_DB_FILE } from "../contracts/keys.js";
 import { AggregatePayloadSchema } from "../contracts/policy.js";
@@ -50,6 +51,7 @@ import {
 } from "./audit.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { AppleHealthDailyRollup } from "./apple-health-daily.js";
+import { utcTodayDay } from "./apple-health-dates.js";
 import {
   MqttConflictError,
   mqttAllowAuditId,
@@ -617,6 +619,11 @@ export function openVault(
     source: string;
     file: string;
     skipDedupe?: boolean;
+    /**
+     * UTC calendar day `YYYY-MM-DD` used as the closed-day ceiling.
+     * Defaults to the vault clock (tests inject a fixed day).
+     */
+    todayUtcDay?: string;
   }) {
     const log = (decision: AuditDecision) => {
       audit.appendNow({
@@ -631,6 +638,7 @@ export function openVault(
       }
       const domain = "health" as const;
       const created_at = new Date().toISOString();
+      const todayUtcDay = opts.todayUtcDay ?? utcTodayDay();
       const toEntry = (
         metric: string,
         value: number,
@@ -660,7 +668,7 @@ export function openVault(
           parsed = await streamAppleHealthExport(opts.file, (row) => {
             rollup.observe(row);
           });
-          rollup.finalize(parsed.exportLocalDay, opts.skipDedupe === true);
+          rollup.finalize(parsed.exportLocalDay, todayUtcDay, opts.skipDedupe === true);
           await streamAppleHealthExport(opts.file, (row) => {
             if (!rollup.keepPoint(row)) return;
             accept(toEntry(row.metric, row.value, row.occurred_at, row.sensitivity));
@@ -669,12 +677,9 @@ export function openVault(
             accept(toEntry(point.metric, point.value, point.occurred_at, point.sensitivity));
           }
         },
-        () =>
-          new AppleHealthImportError(
-            "conflicting value for an existing point (frozen week or sensitivity mismatch)",
-          ),
+        () => new AppleHealthImportError("conflicting value for an existing point"),
         () => log("allow"),
-        { replaceUnfrozen: true },
+        { replaceUnfrozenDerivedDaily: DERIVED_DAILY_METRIC_SET },
       );
       if (!parsed) throw new AppleHealthImportError("import failed");
       return {

@@ -136,6 +136,12 @@ const MUTANTS = [
     reason: "MCP call expected success; got denial",
   },
   {
+    id: "apple-health-replace-point",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-point/cli.js",
+    target: "E1",
+    reason: "expected import-apple-health conflict (conflicting value)",
+  },
+  {
     id: "apple-health-no-dedupe",
     bin: "dist/harness/fixtures/vaults/mutants/apple-health-no-dedupe/cli.js",
     target: "E2",

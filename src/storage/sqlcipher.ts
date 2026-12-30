@@ -2,6 +2,10 @@ import { hkdfSync } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import Database from "better-sqlite3-multiple-ciphers";
 import { isoWeekUtc } from "../contracts/aggregate.js";
+import {
+  isDerivedDailyMetric,
+  type DerivedDailyMetric,
+} from "../contracts/derived-daily-metric.js";
 import type { Domain } from "../contracts/domain.js";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
 import { HKDF, SQLCIPHER } from "../contracts/keys.js";
@@ -73,8 +77,9 @@ export type ImportCounts = {
    */
   excluded_frozen: number;
   /**
-   * Existing import keys whose value was updated because `replaceUnfrozen`
-   * was set and the ISO week is not frozen. Always 0 for CSV.
+   * Existing import keys whose value was updated because the metric is in
+   * `replaceUnfrozenDerivedDaily` and the ISO week is not frozen.
+   * Always 0 for CSV / MQTT / ingest and for point metrics.
    */
   replaced: number;
 };
@@ -84,10 +89,10 @@ export type ImportEntry = {
 };
 export type ImportMetricOptions = {
   /**
-   * When a key exists with a different value: if the metric+week is unfrozen,
-   * update the stored value in place and count `replaced`; if frozen, conflict.
+   * Closed set of derived daily metrics that may replace an unfrozen point on
+   * value mismatch. Point metrics are never in this set; CSV/MQTT omit it.
    */
-  readonly replaceUnfrozen?: boolean;
+  readonly replaceUnfrozenDerivedDaily?: ReadonlySet<DerivedDailyMetric>;
 };
 
 /** Owner-only DB file. SQLite gives new journal/WAL/shm files the same mode. */
@@ -308,7 +313,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     index: number,
     counts: ImportCounts,
     onConflict: (index: number) => Error,
-    replaceUnfrozen: boolean,
+    replaceUnfrozenDerivedDaily: ReadonlySet<DerivedDailyMetric> | undefined,
   ): void => {
     const { row, point } = entry;
     const known = findImportKeyStmt().get(row.source, point.metric, row.occurred_at) as
@@ -321,7 +326,9 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       }
       const week = isoWeekUtc(new Date(point.ts));
       if (
-        replaceUnfrozen &&
+        replaceUnfrozenDerivedDaily !== undefined &&
+        isDerivedDailyMetric(point.metric) &&
+        replaceUnfrozenDerivedDaily.has(point.metric) &&
         known.sensitivity === row.sensitivity &&
         !weekFrozenStmt().get(point.metric, week)
       ) {
@@ -547,7 +554,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
         .transaction(() => {
           const counts = { imported: 0, skipped: 0, excluded_frozen: 0, replaced: 0 };
           entries.forEach((entry, index) => {
-            acceptImportEntry(entry, index, counts, onConflict, false);
+            acceptImportEntry(entry, index, counts, onConflict, undefined);
           });
           beforeCommit();
           return counts;
@@ -558,13 +565,13 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       // Explicit BEGIN so the async sax producer can accept() between ticks.
       raw.exec("BEGIN IMMEDIATE");
       const counts = { imported: 0, skipped: 0, excluded_frozen: 0, replaced: 0 };
-      const replaceUnfrozen = opts?.replaceUnfrozen === true;
+      const replaceUnfrozenDerivedDaily = opts?.replaceUnfrozenDerivedDaily;
       let index = 0;
       try {
         // Bound page cache during large streaming imports (keeps RSS predictable).
         raw.pragma("cache_size=-65536"); // 64 MiB
         await produce((entry) => {
-          acceptImportEntry(entry, index, counts, onConflict, replaceUnfrozen);
+          acceptImportEntry(entry, index, counts, onConflict, replaceUnfrozenDerivedDaily);
           index += 1;
         });
         beforeCommit();
