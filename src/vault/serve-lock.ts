@@ -24,13 +24,14 @@ import { DATA_DIR_NOT_A_DIRECTORY } from "../storage/schema-check.js";
  *
  * The holder exits when its stdin pipe closes — including when this process
  * is SIGKILL'd — so restart cannot race an orphan lock. Release also destroys
- * the pipe and kills the child.
+ * the pipe and kills the child, then waits for exit so the kernel flock drops
+ * before the next tryAcquire.
  */
 export const SERVE_LOCK_FILE = "serve.lock";
 export const SERVE_LOCK_UNAVAILABLE = "serve lock unavailable";
 
 export type HeldServeLock = {
-  release(): void;
+  release(): void | Promise<void>;
 };
 
 function readyPath(): string {
@@ -71,6 +72,17 @@ async function waitReady(
   return existsSync(readyFile);
 }
 
+function waitChildExit(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (child.exitCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(), timeoutMs);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 type HoldResult =
   | { ok: true; lock: HeldServeLock }
   | { ok: false; reason: "busy" | "unavailable" };
@@ -107,12 +119,15 @@ async function hold(
   const stdin = child.stdin as Writable | null;
 
   const ok = await waitReady(child, readyFile, timeoutMs, () => spawnFailed);
+  // Slow hosts may land the ready file on the last poll tick; re-check once.
+  const gotReady = ok || existsSync(readyFile);
   try {
     if (existsSync(readyFile)) unlinkSync(readyFile);
   } catch {
     // ignore
   }
-  if (!ok) {
+  if (!gotReady) {
+    const stillRunning = child.exitCode === null && !spawnFailed;
     stdin?.destroy();
     try {
       child.kill("SIGKILL");
@@ -120,7 +135,7 @@ async function hold(
       // ignore
     }
     // Spawn failure or a hung flock child → unavailable (not "serve is running").
-    if (spawnFailed || child.exitCode === null) {
+    if (spawnFailed || stillRunning) {
       return { ok: false, reason: "unavailable" };
     }
     // Nonblock flock exited without ready → another holder has the lock.
@@ -129,7 +144,7 @@ async function hold(
   return {
     ok: true,
     lock: {
-      release() {
+      async release() {
         try {
           stdin?.destroy();
         } catch {
@@ -142,6 +157,7 @@ async function hold(
             // ignore
           }
         }
+        await waitChildExit(child, 1_000);
       },
     },
   };
@@ -165,7 +181,8 @@ export async function tryAcquireExclusiveServeLock(
   dataDir: string,
 ): Promise<HeldServeLock | undefined> {
   if (resolveFlockBinary() === undefined) throw new Error(SERVE_LOCK_UNAVAILABLE);
-  const held = await hold(dataDir, 2_000, { mkdir: false });
+  // Same budget as acquireServeLock: under load the ready file can take >2s.
+  const held = await hold(dataDir, 5_000, { mkdir: false });
   if (!held.ok) {
     if (held.reason === "unavailable") throw new Error(SERVE_LOCK_UNAVAILABLE);
     return undefined;

@@ -271,8 +271,9 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   life.push({
     name: "flock",
     release: () => {
-      serveLock?.release();
+      const releasing = serveLock?.release();
       serveLock = undefined;
+      return releasing;
     },
   });
 
@@ -392,7 +393,7 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
     if (mutations.serveReleaseFlockFirst) {
       // Mutant: free the flock before MQTT/HTTP teardown.
       const mutantStop = async () => {
-        serveLock?.release();
+        await serveLock?.release();
         serveLock = undefined;
         const wait = mqttStopDelayMs();
         if (wait > 0) await delay(wait);

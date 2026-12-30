@@ -35,8 +35,9 @@ describe("serve lifecycle LIFO stop order", () => {
       name: "flock",
       release: () => {
         order.push("flock");
-        flock.release();
+        const releasing = flock.release();
         locks.pop();
+        return releasing;
       },
     });
     life.push({
@@ -67,7 +68,13 @@ describe("serve lifecycle LIFO stop order", () => {
 
     await stopping;
     expect(order).toEqual(["http", "mqtt", "vault", "flock"]);
-    const after = await tryAcquireExclusiveServeLock(dir);
+    // The flock child has exited; poll briefly for the kernel lock to drop.
+    let after: Awaited<ReturnType<typeof tryAcquireExclusiveServeLock>>;
+    for (let i = 0; i < 40; i++) {
+      after = await tryAcquireExclusiveServeLock(dir);
+      if (after !== undefined) break;
+      await delay(25);
+    }
     expect(after).toBeDefined();
     locks.push(after!);
   });
@@ -79,7 +86,7 @@ describe("serve lifecycle LIFO stop order", () => {
 
     // Mutant stop: flock first, then HTTP / MQTT / vault (wrong order).
     const mutantStop = async () => {
-      flock.release();
+      await flock.release();
       locks.pop();
       await delay(400); // pretend MQTT is still closing
     };

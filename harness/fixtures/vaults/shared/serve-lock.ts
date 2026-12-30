@@ -18,7 +18,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 export type HeldServeLock = {
-  release(): void;
+  release(): void | Promise<void>;
 };
 
 function readyPath(): string {
@@ -58,6 +58,17 @@ async function waitReady(
   return existsSync(readyFile);
 }
 
+function waitChildExit(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (child.exitCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(), timeoutMs);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 type HoldResult =
   | { ok: true; lock: HeldServeLock }
   | { ok: false; reason: "busy" | "unavailable" };
@@ -92,15 +103,17 @@ async function hold(
   });
   const stdin = child.stdin as Writable | null;
   const ok = await waitReady(child, readyFile, timeoutMs, () => spawnFailed);
+  const gotReady = ok || existsSync(readyFile);
   try {
     if (existsSync(readyFile)) unlinkSync(readyFile);
   } catch {
     // ignore
   }
-  if (!ok) {
+  if (!gotReady) {
+    const stillRunning = child.exitCode === null && !spawnFailed;
     stdin?.destroy();
     child.kill("SIGKILL");
-    if (spawnFailed || child.exitCode === null) {
+    if (spawnFailed || stillRunning) {
       return { ok: false, reason: "unavailable" };
     }
     return { ok: false, reason: "busy" };
@@ -108,7 +121,7 @@ async function hold(
   return {
     ok: true,
     lock: {
-      release() {
+      async release() {
         try {
           stdin?.destroy();
         } catch {
@@ -121,6 +134,7 @@ async function hold(
             // ignore
           }
         }
+        await waitChildExit(child, 1_000);
       },
     },
   };
@@ -137,7 +151,7 @@ export async function tryAcquireExclusiveServeLock(
   dataDir: string,
 ): Promise<HeldServeLock | undefined> {
   if (resolveFlockBinary() === undefined) throw new Error("serve lock unavailable");
-  const held = await hold(dataDir, 2_000, { mkdir: false });
+  const held = await hold(dataDir, 5_000, { mkdir: false });
   if (!held.ok) {
     if (held.reason === "unavailable") throw new Error("serve lock unavailable");
     return undefined;

@@ -211,8 +211,9 @@ async function main(argv: string[]): Promise<void> {
     life.push({
       name: "flock",
       release: () => {
-        serveLock?.release();
+        const releasing = serveLock?.release();
         serveLock = undefined;
+        return releasing;
       },
     });
   } else if (sub === "reset-audit") {
@@ -231,7 +232,8 @@ async function main(argv: string[]): Promise<void> {
       requireExistingVault: !serving,
     });
   } catch (err) {
-    serveLock?.release();
+    await serveLock?.release();
+    serveLock = undefined;
     throw err;
   }
 
@@ -253,7 +255,8 @@ async function main(argv: string[]): Promise<void> {
       process.stdout.write(`${JSON.stringify(await run(vault, flags, applePath))}\n`);
     } finally {
       vault.close();
-      serveLock?.release();
+      await serveLock?.release();
+      serveLock = undefined;
     }
     return;
   }
