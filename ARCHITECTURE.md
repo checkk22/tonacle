@@ -68,12 +68,12 @@ flowchart TB
 ## Request flow
 
 - `POST /ingest`: the bearer token is verified, then each entry of `metrics` becomes one `metric` record. The optional `payload` is stored with `raw_notes`, which is never exposed.
-- `tonacle admin import-csv`: local CSV (`occurred_at,metric,value`); domain/source/sensitivity come from flags. Works while `serve` holds the DBs open. All-or-nothing; audited as `admin:import-csv` before commit.
-- `POST /mcp`: stateless. Each request gets its own SDK server and a fresh token verification. `<domain>_aggregate` accepts only `{ "metric": string }`. Granularity (`all` | `week`), metric allowlist, and absolute `not_before` are fixed on the MCP policy at mint. `week` returns a list of closed ISO UTC weeks in `content` (wrapped as `{ buckets }` in `structuredContent`), each frozen after first publish under that policy key. The `allow` audit row is written before the result is returned; any failure becomes the opaque denial.
+- `tonacle admin import-csv`: local CSV (`occurred_at,metric,value`); domain/source/sensitivity come from flags. Works while `serve` holds the DBs open. All-or-nothing; audited as `admin:import-csv` before commit. Prints `{imported,skipped,excluded_frozen}` (`excluded_frozen` = newly stored points whose week is already frozen for that metric).
+- `POST /mcp`: stateless. Each request gets its own SDK server and a fresh token verification. `<domain>_aggregate` accepts only `{ "metric": string }`. Granularity (`all` | `week`), metric allowlist, and absolute `not_before` (Monday 00:00:00.000 UTC) are fixed on the MCP policy at mint. `week` returns a list of closed ISO UTC weeks in `content` (wrapped as `{ buckets }` in `structuredContent`), each frozen after first publish under that policy key (`frozen_weeks` append-only). The `allow` audit row is written before the result is returned; any failure becomes the opaque denial.
 - Ingest tokens expire after 30 days unless `--expires-at` is given. A key file must have mode `0600`.
 
 ## Scope (T1)
 
-- Kind `metric`, mode `aggregate_only` only; policy requires `max_sensitivity`, `granularity`, `allowed_metrics`, and absolute `not_before`
+- Kind `metric`, mode `aggregate_only` only; policy requires `max_sensitivity`, `granularity`, `allowed_metrics`, and absolute Monday-UTC `not_before`
 - Week aggregates: threshold then full-week publish + durable freeze keyed by policy visibility
 - Out of scope: documents, blobs, FTS, MQTT, OS keyring, Argon2id, kill switch, `filtered` policies, brand-specific CSV mappings, sliding time windows

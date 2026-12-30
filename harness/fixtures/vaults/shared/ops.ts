@@ -48,6 +48,15 @@ export function mintMcp(vp: VaultPaths, policy: McpTokenPolicy): McpTokenRecord 
   if (policy.domains.length === 0) throw new Error("invalid policy: empty domains");
   if (policy.allowed_metrics.length === 0) throw new Error("invalid policy: empty allowed_metrics");
   if (!policy.not_before) throw new Error("invalid policy: missing not_before");
+  const notBefore = normalizeInstant(policy.not_before);
+  if (
+    notBefore === undefined ||
+    !/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(notBefore) ||
+    new Date(notBefore).getUTCDay() !== 1
+  ) {
+    // Same wording as product parseAggregatePolicy for harness/conformant parity.
+    throw new Error("invalid MCP policy");
+  }
   const { token, token_id } = newToken("mcp");
   const rec: McpTokenRecord = { kind: "mcp", token, token_id, policy, revoked: false };
   const meta = readMeta(vp);
@@ -214,7 +223,8 @@ export function aggregateHealth(
         min_bucket_size: tok.policy.min_bucket_size,
         not_before: notBefore,
       },
-      store.frozenWeeks,
+      // Mutant still persists freezes (admin excluded_frozen) but never reads them.
+      vp.mutations.skipWeekFreeze ? [] : store.frozenWeeks,
       (row) => {
         store.frozenWeeks.push(row);
         writeDomain(vp, "health", store);

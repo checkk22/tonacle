@@ -16,7 +16,13 @@ import {
   type RecordKind,
 } from "./records.js";
 import { SENSITIVITY_LEVELS, type Sensitivity } from "./sensitivity.js";
-import { iso8601ExpiresAt, normalizeInstant } from "./time.js";
+import { iso8601ExpiresAt, isUtcMondayMidnight, normalizeInstant } from "./time.js";
+
+/**
+ * Default absolute lower bound: Monday UTC midnight of the ISO week that
+ * contains the Unix epoch (1970-01-01 was a Thursday).
+ */
+export const NOT_BEFORE_EPOCH_MONDAY = "1969-12-29T00:00:00.000Z";
 
 /** Aligned with harness McpTokenPolicy.mode — no `raw`. */
 export const POLICY_MODES = ["filtered", "aggregate_only"] as const;
@@ -58,6 +64,7 @@ export type McpPolicyGrammar<
   /**
    * Absolute lower bound on visible points (`ts >= not_before`). Fixed at mint
    * so the window cannot slide and isolate dropped points under `all`.
+   * Must be Monday 00:00:00.000 UTC so week-mode tokens cannot peel mid-week.
    */
   readonly not_before: string;
 };
@@ -74,13 +81,20 @@ const MetricNameSchema = z
   .string()
   .regex(METRIC_NAME_RE, { message: "invalid metric name" });
 
-/** Canonical UTC instant; rejects sliding-window fields via `.strict()` on the policy. */
+/** Canonical Monday 00:00:00.000 UTC; rejects sliding-window fields via `.strict()`. */
 const NotBeforeSchema = z.string().transform((value, ctx) => {
   const canonical = normalizeInstant(value);
   if (canonical === undefined) {
     ctx.addIssue({
       code: "custom",
       message: "not_before must be ISO-8601 with timezone",
+    });
+    return z.NEVER;
+  }
+  if (!isUtcMondayMidnight(canonical)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "not_before must be Monday 00:00:00.000 UTC",
     });
     return z.NEVER;
   }

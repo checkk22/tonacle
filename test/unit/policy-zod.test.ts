@@ -15,7 +15,7 @@ const base = {
   granularity: "all" as const,
   expires_at: "2099-01-01T00:00:00Z",
   allowed_metrics: ["heart_rate"],
-  not_before: "1970-01-01T00:00:00Z",
+  not_before: "1969-12-29T00:00:00Z",
 };
 
 describe("McpPolicySchema strict + harness alignment", () => {
@@ -142,7 +142,7 @@ describe("McpPolicySchema strict + harness alignment", () => {
     ).toBe(false);
     const ok = McpPolicySchema.safeParse(base);
     expect(ok.success).toBe(true);
-    if (ok.success) expect(ok.data.not_before).toBe("1970-01-01T00:00:00.000Z");
+    if (ok.success) expect(ok.data.not_before).toBe("1969-12-29T00:00:00.000Z");
   });
 
   it("requires not_before as a real ISO instant", () => {
@@ -150,6 +150,32 @@ describe("McpPolicySchema strict + harness alignment", () => {
     expect(McpPolicySchema.safeParse(rest).success).toBe(false);
     expect(McpPolicySchema.safeParse({ ...base, not_before: "yesterday" }).success).toBe(false);
     expect(McpPolicySchema.safeParse({ ...base, not_before: "2099-01-01" }).success).toBe(false);
+  });
+
+  it("requires not_before to be Monday 00:00:00.000 UTC", () => {
+    // 2024-11-06 is Wednesday — mid-week bound would peel days under week mode.
+    expect(
+      McpPolicySchema.safeParse({ ...base, not_before: "2024-11-06T00:00:00Z" }).success,
+    ).toBe(false);
+    expect(
+      McpPolicySchema.safeParse({ ...base, not_before: "2024-11-04T12:00:00Z" }).success,
+    ).toBe(false);
+    expect(
+      McpPolicySchema.safeParse({ ...base, not_before: "1970-01-01T00:00:00Z" }).success,
+    ).toBe(false);
+    const monday = McpPolicySchema.safeParse({
+      ...base,
+      not_before: "2024-11-04T00:00:00Z",
+    });
+    expect(monday.success).toBe(true);
+    if (monday.success) expect(monday.data.not_before).toBe("2024-11-04T00:00:00.000Z");
+    // Offset that canonicalizes to Monday midnight is accepted.
+    const offset = McpPolicySchema.safeParse({
+      ...base,
+      not_before: "2024-11-04T01:00:00+01:00",
+    });
+    expect(offset.success).toBe(true);
+    if (offset.success) expect(offset.data.not_before).toBe("2024-11-04T00:00:00.000Z");
   });
 
   it("rejects min_bucket_size below server floor", () => {
