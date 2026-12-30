@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import type { Writable } from "node:stream";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,16 +9,17 @@ import { setTimeout as delay } from "node:timers/promises";
  * Exclusive coordination lock for `serve` / `reset-audit`.
  *
  * Node has no flock API. Rather than a fragile native addon, we hold an
- * exclusive util-linux `flock(1)` on the *data directory*. Directory flock
- * survives deletion of any `serve.lock` marker file, and PID reuse cannot
- * block a legitimate reset. Multiple `serve` processes cannot share one
- * data dir (exclusive).
+ * exclusive util-linux `flock(1)` on the *data directory*. This lock only
+ * works on Linux (util-linux `flock`). Directory flock survives deletion of
+ * any `serve.lock` marker file, and PID reuse cannot block a legitimate reset.
+ * Multiple `serve` processes cannot share one data dir (exclusive).
  *
  * The holder exits when its stdin pipe closes — including when this process
  * is SIGKILL'd — so restart cannot race an orphan lock. Release also destroys
  * the pipe and kills the child.
  */
 export const SERVE_LOCK_FILE = "serve.lock";
+export const SERVE_LOCK_UNAVAILABLE = "serve lock unavailable";
 
 export type HeldServeLock = {
   release(): void;
@@ -31,14 +32,31 @@ function readyPath(): string {
   );
 }
 
+/** Resolve util-linux `flock` on PATH. Missing binary → undefined (ENOENT). */
+export function resolveFlockBinary(): string | undefined {
+  const pathEnv = process.env["PATH"] ?? "";
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (dir === "") continue;
+    const candidate = path.join(dir, "flock");
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // try next PATH entry
+    }
+  }
+  return undefined;
+}
+
 async function waitReady(
   child: ChildProcess,
   readyFile: string,
   timeoutMs: number,
+  spawnFailed: () => boolean,
 ): Promise<boolean> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    if (child.exitCode !== null) return false;
+    if (spawnFailed() || child.exitCode !== null) return false;
     if (existsSync(readyFile)) return true;
     await delay(10);
   }
@@ -48,18 +66,31 @@ async function waitReady(
 async function hold(
   dataDir: string,
   timeoutMs: number,
+  opts: { mkdir: boolean },
 ): Promise<HeldServeLock | undefined> {
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const flockBin = resolveFlockBinary();
+  if (flockBin === undefined) return undefined;
+
+  if (opts.mkdir) {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  } else if (!existsSync(dataDir)) {
+    return undefined;
+  }
+
   const readyFile = readyPath();
   const ready = readyFile.replace(/"/g, "");
   const args = ["--exclusive", "--nonblock", dataDir, "-c", `printf x > "${ready}"; cat >/dev/null`];
   // stdin pipe kept open by this process = lock lifetime.
-  const child = spawn("flock", args, {
+  let spawnFailed = false;
+  const child = spawn(flockBin, args, {
     stdio: ["pipe", "ignore", "ignore"],
+  });
+  child.once("error", () => {
+    spawnFailed = true;
   });
   const stdin = child.stdin as Writable | null;
 
-  const ok = await waitReady(child, readyFile, timeoutMs);
+  const ok = await waitReady(child, readyFile, timeoutMs, () => spawnFailed);
   try {
     if (existsSync(readyFile)) unlinkSync(readyFile);
   } catch {
@@ -67,7 +98,11 @@ async function hold(
   }
   if (!ok) {
     stdin?.destroy();
-    child.kill("SIGKILL");
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // ignore
+    }
     return undefined;
   }
   return {
@@ -90,17 +125,20 @@ async function hold(
 
 /** Take an exclusive flock on the data directory before any vault write. */
 export async function acquireServeLock(dataDir: string): Promise<HeldServeLock> {
-  const locked = await hold(dataDir, 5_000);
-  if (locked === undefined) throw new Error("serve lock unavailable");
+  if (resolveFlockBinary() === undefined) throw new Error(SERVE_LOCK_UNAVAILABLE);
+  const locked = await hold(dataDir, 5_000, { mkdir: true });
+  if (locked === undefined) throw new Error(SERVE_LOCK_UNAVAILABLE);
   return locked;
 }
 
 /**
  * Non-blocking exclusive try for reset-audit. Returns undefined when serve
- * (or another reset) already holds the directory flock.
+ * (or another reset) already holds the directory flock, or when the data
+ * directory does not exist (never mkdirs). Throws when `flock` is missing.
  */
 export async function tryAcquireExclusiveServeLock(
   dataDir: string,
 ): Promise<HeldServeLock | undefined> {
-  return hold(dataDir, 2_000);
+  if (resolveFlockBinary() === undefined) throw new Error(SERVE_LOCK_UNAVAILABLE);
+  return hold(dataDir, 2_000, { mkdir: false });
 }

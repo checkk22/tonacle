@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, readFileSync, writeFileSync, readSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { VaultMutations } from "./types.js";
@@ -293,6 +293,7 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
   const rest = argv.slice(1);
   const dataDir = flag(rest, "--data-dir");
   if (!dataDir) throw new Error("--data-dir required");
+  if (!existsSync(dataDir)) throw new Error("data dir not found");
 
   if (sub === "reset-audit") {
     if (!hasFlag(rest, "--acknowledge-loss")) {

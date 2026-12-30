@@ -1,9 +1,10 @@
 /**
  * Fixture double of product directory flock (util-linux flock(1) + stdin pipe).
  * Same exclusion semantics so product/fixture reset-audit races stay meaningful.
+ * The lock only works on Linux (util-linux `flock`).
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import type { Writable } from "node:stream";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,14 +21,30 @@ function readyPath(): string {
   );
 }
 
+function resolveFlockBinary(): string | undefined {
+  const pathEnv = process.env["PATH"] ?? "";
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (dir === "") continue;
+    const candidate = path.join(dir, "flock");
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // try next PATH entry
+    }
+  }
+  return undefined;
+}
+
 async function waitReady(
   child: ChildProcess,
   readyFile: string,
   timeoutMs: number,
+  spawnFailed: () => boolean,
 ): Promise<boolean> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    if (child.exitCode !== null) return false;
+    if (spawnFailed() || child.exitCode !== null) return false;
     if (existsSync(readyFile)) return true;
     await delay(10);
   }
@@ -37,16 +54,29 @@ async function waitReady(
 async function hold(
   dataDir: string,
   timeoutMs: number,
+  opts: { mkdir: boolean },
 ): Promise<HeldServeLock | undefined> {
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const flockBin = resolveFlockBinary();
+  if (flockBin === undefined) return undefined;
+
+  if (opts.mkdir) {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  } else if (!existsSync(dataDir)) {
+    return undefined;
+  }
+
   const readyFile = readyPath();
   const ready = readyFile.replace(/"/g, "");
   const args = ["--exclusive", "--nonblock", dataDir, "-c", `printf x > "${ready}"; cat >/dev/null`];
-  const child = spawn("flock", args, {
+  let spawnFailed = false;
+  const child = spawn(flockBin, args, {
     stdio: ["pipe", "ignore", "ignore"],
   });
+  child.once("error", () => {
+    spawnFailed = true;
+  });
   const stdin = child.stdin as Writable | null;
-  const ok = await waitReady(child, readyFile, timeoutMs);
+  const ok = await waitReady(child, readyFile, timeoutMs, () => spawnFailed);
   try {
     if (existsSync(readyFile)) unlinkSync(readyFile);
   } catch {
@@ -76,7 +106,8 @@ async function hold(
 }
 
 export async function acquireServeLock(dataDir: string): Promise<HeldServeLock> {
-  const locked = await hold(dataDir, 5_000);
+  if (resolveFlockBinary() === undefined) throw new Error("serve lock unavailable");
+  const locked = await hold(dataDir, 5_000, { mkdir: true });
   if (locked === undefined) throw new Error("serve lock unavailable");
   return locked;
 }
@@ -84,5 +115,6 @@ export async function acquireServeLock(dataDir: string): Promise<HeldServeLock> 
 export async function tryAcquireExclusiveServeLock(
   dataDir: string,
 ): Promise<HeldServeLock | undefined> {
-  return hold(dataDir, 2_000);
+  if (resolveFlockBinary() === undefined) throw new Error("serve lock unavailable");
+  return hold(dataDir, 2_000, { mkdir: false });
 }
