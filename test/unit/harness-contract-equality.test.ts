@@ -18,16 +18,20 @@ import {
   IMPORT_AUDIT_TOKEN_ID as HarnessImportId,
   MAX_ALLOWED_METRICS as HarnessMaxMetrics,
   MQTT_ALLOW_AUDIT_PREFIX as HarnessMqttAllow,
+  MQTT_RATE_LIMITED_AUDIT_PREFIX as HarnessMqttRate,
   MQTT_REJECT_AUDIT_PREFIX as HarnessMqttReject,
   MAX_WEEK_BUCKETS as HarnessMaxWeeks,
   CLOSED_DOMAINS as HarnessDomains,
   CRYPTO,
   OPAQUE_PERMISSION_DENIED as HarnessDeny,
+  auditChainPayload as HarnessAuditPayload,
   type McpTokenPolicy,
 } from "../../harness/lib/contract.js";
 
+import { auditChainPayload as ProductAuditPayload } from "../../src/contracts/audit.js";
 import {
   MQTT_ALLOW_AUDIT_PREFIX as ProductMqttAllow,
+  MQTT_RATE_LIMITED_AUDIT_PREFIX as ProductMqttRate,
   MQTT_REJECT_AUDIT_PREFIX as ProductMqttReject,
 } from "../../src/contracts/mqtt.js";
 import { IMPORT_AUDIT_TOKEN_ID as ProductImportId } from "../../src/vault/csv-import.js";
@@ -53,6 +57,18 @@ describe("product contracts ≡ harness frozen contract", () => {
   it("MQTT audit id prefixes", () => {
     expect(ProductMqttReject).toBe(HarnessMqttReject);
     expect(ProductMqttAllow).toBe(HarnessMqttAllow);
+    expect(ProductMqttRate).toBe(HarnessMqttRate);
+  });
+
+  it("auditChainPayload length-prefix form", () => {
+    const sample = {
+      id: 7,
+      decision: "deny" as const,
+      token_id: "mqtt:reject:retained:sub:hr",
+      ts: "2026-01-01T00:00:00.000Z",
+      prev_hmac: "GENESIS",
+    };
+    expect(ProductAuditPayload(sample)).toBe(HarnessAuditPayload(sample));
   });
 
   it("OPAQUE_PERMISSION_DENIED wire shape", () => {

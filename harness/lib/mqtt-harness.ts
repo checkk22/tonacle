@@ -11,8 +11,10 @@ import { runWithCleanup } from "./lifecycle.js";
 
 export const HARNESS_MQTT_REJECT_PREFIX = "mqtt:reject:";
 export const HARNESS_MQTT_ALLOW_PREFIX = "mqtt:allow:";
+export const HARNESS_MQTT_RATE_LIMITED_PREFIX = "mqtt:rate_limited:";
 export const HARNESS_MQTT_TOPIC = "tonacle/health/heart_rate";
 export const HARNESS_MQTT_SOURCE = "mqtt-harness";
+export const HARNESS_MQTT_SUB_ID = "hr";
 
 export type MqttBrokerHandle = {
   port: number;
@@ -24,16 +26,22 @@ export type MqttBrokerHandle = {
   resume: () => Promise<void>;
   /** Resolves once at least one client has subscribed (vault bridge ready). */
   waitForSubscriber: () => Promise<void>;
+  /** Reset the subscriber counter used by waitForSubscriber. */
+  resetSubscriberCount: () => void;
 };
 
 export type HarnessMqttConfig = {
-  broker: { url: string; username: string; password: string };
+  broker: { url: string; username: string; password: string; ca?: string };
   subscriptions: Array<{
+    id: string;
     topic: string;
     domain: "health";
     metric: string;
     sensitivity: "secret";
     source: string;
+    max_rejects_per_window?: number;
+    max_accepts_per_window?: number;
+    window_ms?: number;
   }>;
 };
 
@@ -41,9 +49,10 @@ export function writeMqttConfigFile(
   dir: string,
   config: HarnessMqttConfig,
   name = "mqtt.json",
+  mode = 0o600,
 ): string {
   const file = path.join(dir, name);
-  writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, { mode });
   return file;
 }
 
@@ -56,6 +65,7 @@ export function healthMqttConfig(brokerUrl: string): HarnessMqttConfig {
     },
     subscriptions: [
       {
+        id: HARNESS_MQTT_SUB_ID,
         topic: HARNESS_MQTT_TOPIC,
         domain: "health",
         metric: "heart_rate",
@@ -118,6 +128,9 @@ export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHan
     url,
     waitForSubscriber: () =>
       waitUntil(() => subscribers > 0, { timeoutMs: 15_000, label: "mqtt subscriber" }),
+    resetSubscriberCount: () => {
+      subscribers = 0;
+    },
     pause: async () => {
       tracked.destroyClients();
       await new Promise<void>((resolve, reject) => {
@@ -150,13 +163,13 @@ export async function publishMqttJson(
   brokerUrl: string,
   topic: string,
   body: unknown,
-  opts: { username: string; password: string },
+  opts: { username: string; password: string; retain?: boolean },
 ): Promise<void> {
   const client = await connectPublisher(brokerUrl, opts);
   await runWithCleanup(
     async () => {
       const payload = Buffer.from(JSON.stringify(body), "utf8");
-      await publishAndFlush(client, topic, payload);
+      await publishAndFlush(client, topic, payload, opts.retain === true);
     },
     () => endClient(client),
   );
@@ -166,12 +179,12 @@ export async function publishMqttRaw(
   brokerUrl: string,
   topic: string,
   payload: Buffer | string,
-  opts: { username: string; password: string },
+  opts: { username: string; password: string; retain?: boolean },
 ): Promise<void> {
   const client = await connectPublisher(brokerUrl, opts);
   await runWithCleanup(
     async () => {
-      await publishAndFlush(client, topic, payload);
+      await publishAndFlush(client, topic, payload, opts.retain === true);
     },
     () => endClient(client),
   );
@@ -205,9 +218,10 @@ function publishAndFlush(
   client: mqtt.MqttClient,
   topic: string,
   payload: Buffer | string,
+  retain = false,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    client.publish(topic, payload, { qos: 0 }, (err) => {
+    client.publish(topic, payload, { qos: 0, retain }, (err) => {
       if (err) reject(err);
       else resolve();
     });
@@ -248,12 +262,16 @@ export function delay(ms: number): Promise<void> {
   });
 }
 
-export function mqttRejectAuditId(reason: string, topic: string): string {
-  return `${HARNESS_MQTT_REJECT_PREFIX}${reason}:${topic}`;
+export function mqttRejectAuditId(reason: string, subId: string): string {
+  return `${HARNESS_MQTT_REJECT_PREFIX}${reason}:sub:${subId}`;
 }
 
-export function mqttAllowAuditId(topic: string): string {
-  return `${HARNESS_MQTT_ALLOW_PREFIX}${topic}`;
+export function mqttAllowAuditId(subId: string): string {
+  return `${HARNESS_MQTT_ALLOW_PREFIX}sub:${subId}`;
+}
+
+export function mqttRateLimitedAuditId(subId: string, count: number): string {
+  return `${HARNESS_MQTT_RATE_LIMITED_PREFIX}sub:${subId}:n=${count}`;
 }
 
 const WITNESS_VALUES = [60, 70, 80, 90, 100] as const;
@@ -281,6 +299,24 @@ export async function publishMqttWitnessSeries(
             "utf8",
           ),
         );
+      }
+    },
+    () => endClient(client),
+  );
+}
+
+/** Publishes many raw payloads on one connection (rate-limit / flood tests). */
+export async function publishMqttRawBurst(
+  brokerUrl: string,
+  topic: string,
+  payloads: readonly (Buffer | string)[],
+  opts: { username: string; password: string },
+): Promise<void> {
+  const client = await connectPublisher(brokerUrl, opts);
+  await runWithCleanup(
+    async () => {
+      for (const payload of payloads) {
+        await publishAndFlush(client, topic, payload);
       }
     },
     () => endClient(client),

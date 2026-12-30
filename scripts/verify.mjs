@@ -138,11 +138,16 @@ const MUTANTS = [
   {
     id: "mqtt-store-invalid",
     bin: "dist/harness/fixtures/vaults/mutants/mqtt-store-invalid/cli.js",
-    target: "E1",
+    target: "F1",
     reason: "mqtt:reject:invalid_json:",
   },
+  {
+    id: "mqtt-accept-retain",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-accept-retain/cli.js",
+    target: "F2",
+    reason: "Opaque denial expected",
+  },
 ];
-
 function collectFailedAssertions(vitestJson) {
   const failed = [];
   const suites = vitestJson?.testResults ?? [];

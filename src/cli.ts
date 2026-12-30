@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import type { MasterKeySource } from "./contracts/keys.js";
 import { MqttConfigSchema, type MqttConfig } from "./contracts/mqtt.js";
@@ -87,6 +87,10 @@ function readPolicy(file: string): unknown {
 }
 
 function readMqttConfig(file: string): MqttConfig {
+  const mode = statSync(file).mode;
+  if ((mode & 0o077) !== 0) {
+    throw new Error("mqtt config file mode must deny group/other (e.g. 0600)");
+  }
   let json: unknown;
   try {
     json = JSON.parse(readFileSync(file, "utf8"));
@@ -167,7 +171,7 @@ async function main(argv: string[]): Promise<void> {
   if (mqttConfigPath !== undefined) {
     const mqttConfig = readMqttConfig(mqttConfigPath);
     mqttBridge = startMqttBridge(mqttConfig, {
-      storePoint: (sub, occurred_at, value) => vault.ingestMqttPoint(sub, occurred_at, value),
+      ingestPoint: (sub, occurred_at, value) => vault.ingestMqttPoint(sub, occurred_at, value),
       audit: (decision, token_id) => {
         vault.audit.appendNow({ decision, token_id, ts: new Date().toISOString() });
       },

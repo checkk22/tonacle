@@ -1,4 +1,4 @@
-import type { AuditEntryView } from "../../../lib/contract.js";
+import { auditChainPayload, type AuditEntryView } from "../../../lib/contract.js";
 import { deriveAuditKey, hmacHex, sha256Hex } from "./crypto.js";
 import {
   appendAuditRow,
@@ -9,7 +9,7 @@ import {
 import type { AuditRow, AuditStore } from "./types.js";
 
 function linkPayload(row: Omit<AuditRow, "hmac">): string {
-  return `${row.id}|${row.decision}|${row.token_id}|${row.ts}|${row.prev_hmac}`;
+  return auditChainPayload(row);
 }
 
 /** Writers may be mutated to SHA-256; verify-audit ALWAYS checks HMAC with the audit key. */

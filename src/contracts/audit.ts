@@ -36,7 +36,10 @@ export type AuditVerifyFail = {
 
 export const AUDIT_GENESIS = "GENESIS" as const;
 
-/** HMAC-SHA256 chain payload format (compatible with harness fixtures). */
+/**
+ * HMAC-SHA256 chain payload — length-prefixed UTF-8 fields.
+ * Unambiguous when `token_id` (or any field) contains `|`.
+ */
 export function auditChainPayload(entry: {
   id: number;
   decision: AuditDecision;
@@ -44,5 +47,7 @@ export function auditChainPayload(entry: {
   ts: string;
   prev_hmac: string;
 }): string {
-  return `${entry.id}|${entry.decision}|${entry.token_id}|${entry.ts}|${entry.prev_hmac}`;
+  return [String(entry.id), entry.decision, entry.token_id, entry.ts, entry.prev_hmac]
+    .map((field) => `${Buffer.byteLength(field, "utf8")}:${field}`)
+    .join("|");
 }

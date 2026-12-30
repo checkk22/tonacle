@@ -87,10 +87,10 @@ Fixture vaults under `harness/fixtures/vaults/` are test doubles only — never 
 
 ## Tranche 2 — MQTT ingest bridge
 
-- Optional `--mqtt-config` on `serve`: client-only (no embedded broker). Credentials required; `mqtts://` mandatory when the broker host is not loopback.
-- Subscriptions: exact topics (no `+`/`#`), domain `health` only, metric names via `METRIC_NAME_RE` (same as CSV / policy / `/ingest`), sensitivity, source. Payload `{occurred_at,value}` ≤ 4 KiB; same UTC/`insertRecord` path as `/ingest`.
-- Invalid / undeclared topics: not stored; audited as `mqtt:reject:<reason>:<topic>` with an in-memory rate limit; broker outages use bounded backoff and never take down `serve`.
-- Late-point counter is out of scope for this slice. Keep week-freeze invariants from the policy PR when present: late points on a frozen week are stored but never published.
+- Optional `--mqtt-config` on `serve`: client-only (no embedded broker). Credentials required in config fields (never in `broker.url`); file mode must deny group/other (`0600`); optional `broker.ca` PEM for private-CA / self-signed LAN `mqtts://`. `mqtts://` mandatory when the broker host is not loopback.
+- Subscriptions: stable `id`, exact topics (no `+`/`#`), domain `health` only, metric names via `METRIC_NAME_RE`, sensitivity, source; optional per-sub `max_rejects_per_window` / `max_accepts_per_window` / `window_ms`. Payload `{occurred_at,value}` ≤ 4 KiB; persist via `import_keys` + allow-audit in one transaction (same durability as import-csv).
+- Subscribe only declared topics (never `#`). Reject `packet.retain` (audited `retained`). Audits reference `sub:<id>` only — never the raw topic. Over-quota drops flush one `mqtt:rate_limited:sub:<id>:n=<count>` at window end.
+- Trust model: QoS 0; broker ACL is the trust boundary; any authorized MQTT client can spoof `source`. Late-point counter out of scope; week-freeze invariants unchanged.
 
 ## Out of scope (later tranches)
 

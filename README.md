@@ -5,8 +5,14 @@
 Coffre de données personnelles souverain et local-first (AGPL-3.0-only).
 
 - **Tranche 1** : binaire `tonacle` (`serve` / `admin`), ingestion HTTP, import CSV et import Apple Health, passerelle MCP Streamable HTTP en lecture agrégée (globale ou hebdomadaire), jetons hachés dans `control.db`, audit chaîné HMAC, révocation.
-- **Tranche 2** : pont MQTT d’ingestion (`serve --mqtt-config`), client vers un broker externe, même chemin de stockage que `/ingest`.
+- **Tranche 2** : pont MQTT d’ingestion (`serve --mqtt-config`), client vers un broker externe, même chemin de stockage que l’import CSV (`import_keys` + audit dans la même transaction).
 - Harnais boîte noire (scénarios A–F) + matrice de mutants.
+
+### Pont MQTT — modèle de confiance
+
+`serve --mqtt-config <fichier>` charge une config JSON en mode `0600` (groupe/autres refusés). Le broker est externe : le coffre s’abonne uniquement aux topics déclarés (jamais `#`), en QoS 0. Les identifiants vont dans `broker.username` / `broker.password` (pas dans `broker.url`) ; hors loopback, `mqtts://` est obligatoire, avec `broker.ca` optionnel (PEM) pour une CA privée / certificat auto-signé en LAN.
+
+Confiance : l’ACL du broker est la frontière. Tout client MQTT autorisé peut usurper le champ `source` d’une souscription. Les messages `retain` sont rejetés et audités ; le dédoublonnage `(source, metric, occurred_at)` suit `import_keys`. L’audit référence l’`id` de souscription, jamais le topic brut.
 
 ```bash
 npm ci

@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, readFileSync, writeFileSync, readSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import type { VaultMutations } from "./types.js";
 import {
@@ -119,6 +119,10 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
 
   let mqttStop: (() => Promise<void>) | undefined;
   if (mqttConfigPath) {
+    const mode = statSync(mqttConfigPath).mode;
+    if ((mode & 0o077) !== 0) {
+      throw new Error("mqtt config file mode must deny group/other (e.g. 0600)");
+    }
     const cfg = parseFixtureMqttConfig(readFileSync(mqttConfigPath, "utf8"));
     const bridge = startFixtureMqttBridge(vp, cfg, mutations);
     mqttStop = () => bridge.stop();

@@ -5,12 +5,13 @@ import { normalizeInstant } from "./time.js";
 
 export const MAX_MQTT_PAYLOAD_BYTES = 4 * 1024;
 
-/** Closed reject reasons recorded in audit `token_id` (no payload values). */
+/** Closed reject reasons recorded in audit `token_id` (no payload values, no raw topic). */
 export const MQTT_REJECT_REASONS = [
-  "undeclared_topic",
+  "retained",
   "payload_too_large",
   "invalid_json",
   "invalid_payload",
+  "conflict",
   "store_failed",
 ] as const;
 export type MqttRejectReason = (typeof MQTT_REJECT_REASONS)[number];
@@ -18,19 +19,27 @@ export type MqttRejectReason = (typeof MQTT_REJECT_REASONS)[number];
 export const MQTT_AUDIT_PREFIX = "mqtt:" as const;
 export const MQTT_REJECT_AUDIT_PREFIX = "mqtt:reject:" as const;
 export const MQTT_ALLOW_AUDIT_PREFIX = "mqtt:allow:" as const;
+export const MQTT_RATE_LIMITED_AUDIT_PREFIX = "mqtt:rate_limited:" as const;
 
-/** Audit token_id for a rate-limited reject (topic + coded reason, never the value). */
-export function mqttRejectAuditId(reason: MqttRejectReason, topic: string): string {
-  return `${MQTT_REJECT_AUDIT_PREFIX}${reason}:${topic}`;
+/** Subscription id grammar — stable audit reference, never a topic string. */
+export const MQTT_SUBSCRIPTION_ID_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+export function mqttRejectAuditId(reason: MqttRejectReason, subId: string): string {
+  return `${MQTT_REJECT_AUDIT_PREFIX}${reason}:sub:${subId}`;
 }
 
-export function mqttAllowAuditId(topic: string): string {
-  return `${MQTT_ALLOW_AUDIT_PREFIX}${topic}`;
+export function mqttAllowAuditId(subId: string): string {
+  return `${MQTT_ALLOW_AUDIT_PREFIX}sub:${subId}`;
 }
 
-/** Reject audits per rolling window — protects audit.db from flood. */
-export const MQTT_REJECT_AUDIT_LIMIT = 32;
-export const MQTT_REJECT_AUDIT_WINDOW_MS = 60_000;
+export function mqttRateLimitedAuditId(subId: string, count: number): string {
+  return `${MQTT_RATE_LIMITED_AUDIT_PREFIX}sub:${subId}:n=${count}`;
+}
+
+/** Defaults for per-subscription rolling windows. */
+export const MQTT_DEFAULT_REJECT_LIMIT = 32;
+export const MQTT_DEFAULT_ACCEPT_LIMIT = 256;
+export const MQTT_DEFAULT_WINDOW_MS = 60_000;
 
 const ExactTopicSchema = z
   .string()
@@ -45,14 +54,24 @@ const MetricNameSchema = z
   .string()
   .regex(METRIC_NAME_RE, { message: "invalid metric name" });
 
+const SubscriptionIdSchema = z
+  .string()
+  .regex(MQTT_SUBSCRIPTION_ID_RE, { message: "invalid subscription id" });
+
+const RateBoundSchema = z.number().int().min(1).max(10_000);
+
 /** T2: health only. */
 export const MqttSubscriptionSchema = z
   .object({
+    id: SubscriptionIdSchema,
     topic: ExactTopicSchema,
     domain: z.literal("health"),
     metric: MetricNameSchema,
     sensitivity: SensitivitySchema,
     source: z.string().min(1).max(128),
+    max_rejects_per_window: RateBoundSchema.optional(),
+    max_accepts_per_window: RateBoundSchema.optional(),
+    window_ms: z.number().int().min(100).max(3_600_000).optional(),
   })
   .strict();
 
@@ -68,13 +87,23 @@ const BrokerUrlSchema = z
     } catch {
       return false;
     }
-  }, { message: "broker.url must be mqtt:// or mqtts://" });
+  }, { message: "broker.url must be mqtt:// or mqtts://" })
+  .refine((url) => {
+    try {
+      const parsed = new URL(url);
+      return parsed.username === "" && parsed.password === "";
+    } catch {
+      return false;
+    }
+  }, { message: "broker.url must not contain credentials" });
 
 export const MqttBrokerSchema = z
   .object({
     url: BrokerUrlSchema,
     username: z.string().min(1),
     password: z.string().min(1),
+    /** PEM file path for a private-CA / self-signed LAN broker (mqtts). */
+    ca: z.string().min(1).optional(),
   })
   .strict();
 
@@ -88,6 +117,7 @@ export const MqttConfigSchema = z
   .strict()
   .superRefine((cfg, ctx) => {
     const topics = new Set<string>();
+    const ids = new Set<string>();
     for (const [i, sub] of cfg.subscriptions.entries()) {
       if (topics.has(sub.topic)) {
         ctx.addIssue({
@@ -97,6 +127,14 @@ export const MqttConfigSchema = z
         });
       }
       topics.add(sub.topic);
+      if (ids.has(sub.id)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `duplicate subscription id: ${sub.id}`,
+          path: ["subscriptions", i, "id"],
+        });
+      }
+      ids.add(sub.id);
     }
     const tlsOk = assertBrokerTlsPolicy(cfg.broker.url);
     if (!tlsOk.ok) {
@@ -122,6 +160,9 @@ export function assertBrokerTlsPolicy(url: string): BrokerTlsCheck {
   }
   if (parsed.protocol !== "mqtt:" && parsed.protocol !== "mqtts:") {
     return { ok: false, message: "broker.url must be mqtt:// or mqtts://" };
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return { ok: false, message: "broker.url must not contain credentials" };
   }
   const host = parsed.hostname.replace(/^\[|\]$/g, "");
   if (!isLoopbackHost(host) && parsed.protocol !== "mqtts:") {
@@ -159,3 +200,11 @@ export const MqttMessagePayloadSchema = z
   .strict();
 
 export type MqttMessagePayload = z.infer<typeof MqttMessagePayloadSchema>;
+
+/** Raised when MQTT import_keys sees a conflicting value/sensitivity. */
+export class MqttConflictError extends Error {
+  readonly code = "conflict" as const;
+  constructor() {
+    super("mqtt import conflict");
+  }
+}

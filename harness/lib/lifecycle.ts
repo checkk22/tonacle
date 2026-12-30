@@ -139,3 +139,19 @@ export async function withTempServer(
   const server = await startServer(opts);
   await runWithCleanup(() => fn(server), () => server.stop());
 }
+
+/** Serve must exit before ready when mqtt-config is refused (mode / schema). */
+export async function assertServeRefusesToStart(opts: {
+  dataDir: string;
+  masterKeyFile: string;
+  readyFile: string;
+  mqttConfigFile: string;
+}): Promise<void> {
+  try {
+    const server = await startServer(opts);
+    await server.stop();
+  } catch {
+    return;
+  }
+  throw new Error("serve started but mqtt-config should have been refused");
+}
