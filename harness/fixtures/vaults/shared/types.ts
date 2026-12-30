@@ -32,6 +32,20 @@ export type VaultMutations = {
   skipWeekFreeze?: boolean;
   /** Report Apple Health import success without persisting (targets E). */
   skipPersistAppleHealth?: boolean;
+  /** Sum every source instead of Watch→other_wearable→Phone (targets E2). */
+  skipAppleHealthDedupe?: boolean;
+  /** Rank Garmin/Oura/Whoop below iPhone (targets E2). */
+  rankWearablesBelowPhone?: boolean;
+  /**
+   * Allow in-place replace for point metrics (e.g. heart_rate) on Apple Health
+   * reimport (targets E1 conflict denial).
+   */
+  replaceAnyAppleHealthMetric?: boolean;
+  /**
+   * Replace derived daily metrics without checking that the existing row was
+   * origin-tagged as Apple Health derived (targets E3).
+   */
+  replaceWithoutDerivedOrigin?: boolean;
   /**
    * MQTT: store invalid payloads as zeroed points and skip reject audits
    * (targets scenario F1).
@@ -49,7 +63,11 @@ export type VaultMutations = {
   serveReleaseFlockFirst?: boolean;
 };
 
-export type StoredEvent = IngestEvent & { id: string };
+export type StoredEvent = IngestEvent & {
+  id: string;
+  /** Canonical UTC ExportDate when this row is an Apple Health derived daily total. */
+  derived_export_at?: string;
+};
 
 export type FrozenWeekRow = {
   metric: string;

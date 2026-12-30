@@ -54,7 +54,7 @@ async function writeExport(file, n) {
     }
   }
   if (buf) await writeChunk(out, buf);
-  await writeChunk(out, `</HealthData>\n`);
+  await writeChunk(out, `  <ExportDate value="2000-01-20 00:00:00 +0000"/>\n</HealthData>\n`);
   out.end();
   await finished(out);
 }

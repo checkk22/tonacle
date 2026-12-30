@@ -20,7 +20,7 @@ export const VAULT_SCHEMA_MISMATCH = [
   "vault schema mismatch; recreate the data directory.",
   "Recreating the data directory erases all data stored in that folder.",
   "Reimport afterwards with: tonacle admin import-csv --data-dir <dir> --master-key-file <key> --domain <domain> --source <source> --sensitivity <level> --file <csv>",
-  "Apple Health import is not available yet; see README.md (Importer un CSV et suivre une tendance).",
+  "or tonacle admin import-apple-health --data-dir <dir> --master-key-file <key> --source <source> <export.xml|export.zip>; see README.md.",
 ].join(" ");
 
 export type SchemaObject = {
@@ -126,6 +126,9 @@ export function assertDomainSchema(db: SealedSqlCipherDb): void {
     "frozen_weeks_no_update",
     "frozen_weeks_no_delete",
     "frozen_weeks_no_replace",
+    "derived_daily_points",
+    "derived_daily_points_no_delete",
+    "derived_daily_points_no_replace",
   ]) {
     if (!names.has(required)) refuse();
   }

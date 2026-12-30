@@ -133,7 +133,35 @@ const MUTANTS = [
     id: "apple-health-no-store",
     bin: "dist/harness/fixtures/vaults/mutants/apple-health-no-store/cli.js",
     target: "E1",
-    reason: "MCP call expected success; got denial",
+    // Skip-persist: conflict import inserts as new (imported:1) instead of denying.
+    reason:
+      'expected import-apple-health conflict (conflicting value); got 0: {"read":1,"imported":1',
+  },
+  {
+    id: "apple-health-replace-point",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-point/cli.js",
+    target: "E1",
+    reason: '"replaced":1,"stale_export_skipped":0,"partial_day_excluded":0}',
+  },
+  {
+    id: "apple-health-replace-without-origin",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-without-origin/cli.js",
+    target: "E3",
+    reason: '"replaced":1,"stale_export_skipped":0,"partial_day_excluded":0}',
+  },
+  {
+    id: "apple-health-no-dedupe",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-no-dedupe/cli.js",
+    target: "E2",
+    reason:
+      'week series mismatch: got [{"count":5,"avg":9400,"bucket":"2024-W45"}] expected [{"count":5,"avg":5200,"bucket":"2024-W45"}]',
+  },
+  {
+    id: "apple-health-wearables-below-phone",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-wearables-below-phone/cli.js",
+    target: "E2",
+    reason:
+      'week series mismatch: got [{"count":5,"avg":4600,"bucket":"2024-W45"}] expected [{"count":5,"avg":5200,"bucket":"2024-W45"}]',
   },
   {
     id: "mqtt-store-invalid",

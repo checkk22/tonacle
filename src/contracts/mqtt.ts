@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RESERVED_APPLE_HEALTH_SOURCE } from "./apple-health-source.js";
 import { METRIC_NAME_RE } from "./metric-name.js";
 import { SensitivitySchema } from "./sensitivity.js";
 import { normalizeInstant } from "./time.js";
@@ -68,7 +69,13 @@ export const MqttSubscriptionSchema = z
     domain: z.literal("health"),
     metric: MetricNameSchema,
     sensitivity: SensitivitySchema,
-    source: z.string().min(1).max(128),
+    source: z
+      .string()
+      .min(1)
+      .max(128)
+      .refine((s) => s !== RESERVED_APPLE_HEALTH_SOURCE, {
+        message: `source "${RESERVED_APPLE_HEALTH_SOURCE}" is reserved`,
+      }),
     max_rejects_per_window: RateBoundSchema.optional(),
     max_accepts_per_window: RateBoundSchema.optional(),
     window_ms: z.number().int().min(100).max(3_600_000).optional(),

@@ -13,9 +13,12 @@ import { finished } from "node:stream/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { APPLE_HEALTH_MAP } from "../../src/vault/apple-health-mapping.js";
 import { parseAppleHealthDate } from "../../src/vault/apple-health-dates.js";
+import { classifySource } from "../../src/vault/apple-health-daily.js";
 import {
   AppleHealthImportError,
+  APPLE_HEALTH_AUDIT_TOKEN_ID,
   BoundedKeyCounter,
+  createMarkupGuard,
   isAllowedHealthDataDtd,
   isAllowedZipExportPath,
   MAX_APPLE_HEALTH_RECORDS,
@@ -46,10 +49,13 @@ const IOS_DTD = `<!DOCTYPE HealthData [
 <!ATTLIST Record type CDATA #REQUIRED unit CDATA #IMPLIED value CDATA #IMPLIED startDate CDATA #REQUIRED>
 ]>`;
 
-function writeXml(body: string, withDtd = false): string {
+function writeXml(body: string, withDtd = false, exportDate = "2024-11-06 12:00:00 +0000"): string {
   const file = path.join(dir, "export.xml");
   const dtd = withDtd ? `${IOS_DTD}\n` : "";
-  writeFileSync(file, `<?xml version="1.0"?>\n${dtd}<HealthData locale="en_US">\n${body}\n</HealthData>\n`);
+  writeFileSync(
+    file,
+    `<?xml version="1.0"?>\n${dtd}<HealthData locale="en_US">\n  <ExportDate value="${exportDate}"/>\n${body}\n</HealthData>\n`,
+  );
   return file;
 }
 
@@ -91,6 +97,10 @@ describe("Apple Health dates and units", () => {
     expect(convert(70, "stone")).toBeUndefined();
     expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierHeartRate.convert(72, "bpm")).toBeUndefined();
     expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierHeartRate.convert(72, "count/min")).toBe(72);
+    expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierVO2Max.convert(42, "ml/kg*min")).toBe(42);
+    expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierActiveEnergyBurned.convert(400, "kcal")).toBe(400);
+    expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierStepCount.kind).toBe("cumulative");
+    expect(APPLE_HEALTH_MAP.HKQuantityTypeIdentifierHeartRate.kind).toBe("point");
   });
 
   it("accepts only strict decimals and rejects hex/exponent/blank", () => {
@@ -124,11 +134,12 @@ describe("Apple Health counters and DTD allowlist", () => {
     expect(Object.keys(obj).length).toBe(MAX_COUNTER_KEYS + 1);
   });
 
-  it("accepts iOS HealthData ELEMENT/ATTLIST DTD and rejects ENTITY/SYSTEM/PUBLIC/%", () => {
+  it("accepts iOS HealthData ELEMENT/ATTLIST DTD and rejects ENTITY/SYSTEM/PUBLIC/%/PI", () => {
     expect(
       isAllowedHealthDataDtd(`HealthData [
 <!ELEMENT HealthData (Record*)>
 <!ATTLIST HealthData locale CDATA #REQUIRED>
+<!-- comment ok -->
 ]`),
     ).toBe(true);
     expect(
@@ -137,6 +148,27 @@ describe("Apple Health counters and DTD allowlist", () => {
 ]`),
     ).toBe(false);
     expect(isAllowedHealthDataDtd(`HealthData SYSTEM "http://evil">`)).toBe(false);
+    expect(
+      isAllowedHealthDataDtd(`HealthData [
+<!ELEMENT HealthData (Record*)>
+<?pi evil?>
+]`),
+    ).toBe(false);
+    expect(
+      isAllowedHealthDataDtd(`HealthData [
+<!ELEMENT HealthData (Record*)>
+<?xml-stylesheet type="text/xsl" href="evil.xsl"?>
+]`),
+    ).toBe(false);
+  });
+
+  it("classifies device model first: watch → other_wearable → phone", () => {
+    expect(classifySource("Garmin Connect", "")).toBe("other_wearable");
+    expect(classifySource("Oura", "")).toBe("other_wearable");
+    expect(classifySource("iPhone", "")).toBe("phone");
+    expect(classifySource("Watch", "")).toBe("watch");
+    expect(classifySource("Garmin Connect", "HKDevice model:Watch")).toBe("watch");
+    expect(classifySource("Watch", "HKDevice model:iPhone")).toBe("phone");
   });
 });
 
@@ -174,6 +206,37 @@ describe("Apple Health streaming parse", () => {
     );
     const report = await parseAppleHealthExport(file);
     expect(report.rows).toHaveLength(1);
+  });
+
+  it("refuses xml-stylesheet PI inside the DTD subset before sax (R3)", async () => {
+    const file = path.join(dir, "stylesheet-pi.xml");
+    writeFileSync(
+      file,
+      `<?xml version="1.0"?>
+<!DOCTYPE HealthData [
+<!ELEMENT HealthData (ExportDate, Record*)>
+<!ATTLIST HealthData locale CDATA #REQUIRED>
+<?xml-stylesheet type="text/xsl" href="evil.xsl"?>
+]>
+<HealthData locale="en_US">
+  <ExportDate value="2024-11-06 12:00:00 +0000"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:00:00 +0100" value="72"/>
+</HealthData>
+`,
+    );
+    await expect(parseAppleHealthExport(file)).rejects.toThrow(/DTD and external entities/);
+    await expect(vault.importAppleHealth({ source: "demo", file })).rejects.toThrow(
+      /DTD and external entities/,
+    );
+
+    let threats = 0;
+    const guard = createMarkupGuard(() => {
+      threats += 1;
+    });
+    guard("<!DOCTYPE HealthData [\n<!ELEMENT HealthData (Record*)>\n<");
+    expect(threats).toBe(0);
+    guard("?xml-stylesheet href='x'?>\n]>");
+    expect(threats).toBe(1);
   });
 
   it("refuses DTD and external entities (XXE / billion laughs)", async () => {
@@ -244,12 +307,14 @@ describe("Apple Health zip paths", () => {
   it("imports apple_health_export/export.xml and refuses decoy-only or multi-match zips", async () => {
     const body = `<?xml version="1.0"?>
 <HealthData>
+  <ExportDate value="2024-12-01 12:00:00 +0000"/>
   <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:00:00 +0100" value="72"/>
 </HealthData>
 `;
     const ok = writeZip({ "apple_health_export/export.xml": body });
     const report = await parseAppleHealthExport(ok);
     expect(report.rows).toHaveLength(1);
+    expect(report.exportAt).toBe("2024-12-01T12:00:00.000Z");
 
     const decoy = writeZip({ "decoy/export.xml": body });
     await expect(parseAppleHealthExport(decoy)).rejects.toThrow(/zip has no export\.xml/);
@@ -274,7 +339,15 @@ describe("Apple Health vault import", () => {
       true,
     );
     const first = await vault.importAppleHealth({ source: "watch", file });
-    expect(first).toMatchObject({ read: 5, imported: 5, duplicates: 0, excluded_frozen: 0 });
+    expect(first).toMatchObject({
+      read: 5,
+      imported: 5,
+      duplicates: 0,
+      excluded_frozen: 0,
+      deduped: 0,
+      replaced: 0,
+      partial_day_excluded: 0,
+    });
     const second = await vault.importAppleHealth({ source: "watch", file });
     expect(second).toMatchObject({ read: 5, imported: 0, duplicates: 5, excluded_frozen: 0 });
     const stats = vault.store.metricStats(
@@ -285,6 +358,496 @@ describe("Apple Health vault import", () => {
     );
     expect(stats.count).toBe(5);
     expect(stats.avg).toBe(80);
+  });
+
+  it("rolls steps to a noon-UTC daily total, prefers Watch, and drops the export day", async () => {
+    const file = writeXml(`
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0100" value="2000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 18:00:00 +0100" value="3000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="iPhone" unit="count" startDate="2024-11-04 12:00:00 +0100" value="3000"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Watch" startDate="2024-11-03 23:00:00 +0100" endDate="2024-11-04 07:00:00 +0100" value="HKCategoryValueSleepAnalysisAsleep"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-06 09:00:00 +0100" value="99999"/>
+`);
+    const report = await vault.importAppleHealth({ source: "demo", file });
+    expect(report).toMatchObject({
+      read: 5,
+      imported: 2,
+      deduped: 1,
+      partial_day_excluded: 1,
+    });
+    const steps = vault.store.listMetricPoints(
+      vault.store.handle("health"),
+      "steps",
+      ["secret"],
+      "1970-01-01T00:00:00.000Z",
+    );
+    expect(steps).toEqual([{ value: 5000, ts: "2024-11-04T12:00:00.000Z" }]);
+    const sleep = vault.store.listMetricPoints(
+      vault.store.handle("health"),
+      "sleep_minutes",
+      ["secret"],
+      "1970-01-01T00:00:00.000Z",
+    );
+    expect(sleep).toEqual([{ value: 480, ts: "2024-11-04T12:00:00.000Z" }]);
+  });
+
+  it("prefers Garmin over iPhone and Apple Watch over Garmin", async () => {
+    const garminPhone = writeXml(`
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Garmin Connect" unit="count" startDate="2024-11-04 10:00:00 +0100" value="6000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="iPhone" device="HKDevice model:iPhone" unit="count" startDate="2024-11-04 12:00:00 +0100" value="3000"/>
+`);
+    expect(await vault.importAppleHealth({ source: "demo", file: garminPhone })).toMatchObject({
+      imported: 1,
+      deduped: 1,
+    });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 6000, ts: "2024-11-04T12:00:00.000Z" }]);
+
+    const watchGarmin = writeXml(
+      `
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Garmin Connect" unit="count" startDate="2024-11-05 10:00:00 +0100" value="9000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" device="HKDevice model:Watch" unit="count" startDate="2024-11-05 12:00:00 +0100" value="5000"/>
+`,
+      false,
+      "2024-11-06 12:00:00 +0000",
+    );
+    expect(await vault.importAppleHealth({ source: "demo", file: watchGarmin })).toMatchObject({
+      imported: 1,
+      deduped: 1,
+    });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([
+      { value: 6000, ts: "2024-11-04T12:00:00.000Z" },
+      { value: 5000, ts: "2024-11-05T12:00:00.000Z" },
+    ]);
+  });
+
+  it("tie-breaks wearables by sourceName independent of XML record order", async () => {
+    const bodyGarminFirst = `
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Garmin Connect" unit="count" startDate="2024-11-04 10:00:00 +0100" value="1000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Oura" unit="count" startDate="2024-11-04 11:00:00 +0100" value="7000"/>
+`;
+    const bodyOuraFirst = `
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Oura" unit="count" startDate="2024-11-04 11:00:00 +0100" value="7000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Garmin Connect" unit="count" startDate="2024-11-04 10:00:00 +0100" value="1000"/>
+`;
+    const aFirst = writeXml(bodyGarminFirst);
+    expect(await vault.importAppleHealth({ source: "ord-a", file: aFirst })).toMatchObject({
+      imported: 1,
+      deduped: 1,
+    });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 1000, ts: "2024-11-04T12:00:00.000Z" }]);
+
+    vault.close();
+    vault = openVault(path.join(dir, "vault-b"), Buffer.from("unit-test-master-apple"));
+    const bFirst = writeXml(bodyOuraFirst, false, "2024-11-06 12:00:00 +0000");
+    // Same tier + same count → lexicographically smaller "Garmin Connect" wins (1000).
+    expect(await vault.importAppleHealth({ source: "ord-b", file: bFirst })).toMatchObject({
+      imported: 1,
+      deduped: 1,
+    });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 1000, ts: "2024-11-04T12:00:00.000Z" }]);
+  });
+
+  it("replaces an unfrozen daily total and conflicts once the week is frozen", async () => {
+    const first = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0100" value="5000"/>`,
+      false,
+      "2024-11-10 12:00:00 +0000",
+    );
+    expect(await vault.importAppleHealth({ source: "demo", file: first })).toMatchObject({
+      imported: 1,
+      replaced: 0,
+    });
+    const richer = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0100" value="2000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 18:00:00 +0100" value="4000"/>`,
+      false,
+      "2024-11-15 12:00:00 +0000",
+    );
+    expect(await vault.importAppleHealth({ source: "demo", file: richer })).toMatchObject({
+      imported: 0,
+      replaced: 1,
+    });
+    const points = vault.store.listMetricPoints(
+      vault.store.handle("health"),
+      "steps",
+      ["secret"],
+      "1970-01-01T00:00:00.000Z",
+    );
+    expect(points).toEqual([{ value: 6000, ts: "2024-11-04T12:00:00.000Z" }]);
+
+    vault.store.freezeWeek(vault.store.handle("health"), {
+      metric: "steps",
+      week: "2024-W45",
+      max_sensitivity: "secret",
+      min_bucket_size: 5,
+      not_before: "2024-11-04T00:00:00.000Z",
+      count: 5,
+      avg: 6000,
+      frozen_at: "2024-12-01T00:00:00.000Z",
+    });
+    const evenRicher = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0100" value="9000"/>`,
+      false,
+      "2024-11-20 12:00:00 +0000",
+    );
+    await expect(vault.importAppleHealth({ source: "demo", file: evenRicher })).rejects.toThrow(
+      /conflicting value/,
+    );
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 6000, ts: "2024-11-04T12:00:00.000Z" }]);
+  });
+
+  it("refuses two heart_rate samples at the same instant in one file", async () => {
+    const file = writeXml(`
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:00:00 +0000" value="60"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2024-11-04 09:00:00 +0000" value="199"/>
+`);
+    await expect(vault.importAppleHealth({ source: "demo", file })).rejects.toThrow(
+      /conflicting value/,
+    );
+    expect(
+      vault.store.metricStats(
+        vault.store.handle("health"),
+        "heart_rate",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ).count,
+    ).toBe(0);
+    const verified = vault.audit.verify();
+    expect(verified.ok).toBe(true);
+    if (!verified.ok) throw new Error("audit broken");
+    expect(
+      verified.entries
+        .filter((e) => e.token_id === APPLE_HEALTH_AUDIT_TOKEN_ID)
+        .map((e) => e.decision)
+        .at(-1),
+    ).toBe("deny");
+  });
+
+  it(
+    "surfaces a conflicting heart_rate reimport as a clean deny (no stack), with no extra rows",
+    async () => {
+      const N = 50_000;
+      const file = path.join(dir, "50k.xml");
+      await writeSyntheticExport(file, N);
+      const first = await vault.importAppleHealth({
+        source: "bench",
+        file,
+        todayUtcDay: "2000-01-20",
+      });
+      expect(first.imported).toBe(N);
+      const before = vault.store.metricStats(
+        vault.store.handle("health"),
+        "heart_rate",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ).count;
+
+      // Rewrite: last Record reuses the first sample's date with a different value.
+      // Point metrics must refuse even when the week is unfrozen (R2 / Sécu QA).
+      const raw = readFileSync(file, "utf8");
+      const marker = "\n  <ExportDate";
+      const cut = raw.lastIndexOf(marker);
+      expect(cut).toBeGreaterThan(0);
+      const head = raw.slice(0, cut);
+      const lastOpen = head.lastIndexOf("<Record ");
+      expect(lastOpen).toBeGreaterThan(0);
+      const conflict =
+        head.slice(0, lastOpen) +
+        `<Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" startDate="2000-01-01 00:00:00 +0000" value="199"/>` +
+        raw.slice(cut);
+      const conflictFile = path.join(dir, "50k-conflict.xml");
+      writeFileSync(conflictFile, conflict);
+
+      let threw: unknown;
+      try {
+        await vault.importAppleHealth({
+          source: "bench",
+          file: conflictFile,
+          todayUtcDay: "2000-01-20",
+        });
+      } catch (err) {
+        threw = err;
+      }
+      expect(threw).toBeInstanceOf(AppleHealthImportError);
+      expect(String(threw)).toMatch(/conflicting value/);
+      expect(String(threw)).not.toMatch(/at Object\.|sax\.js|stack/i);
+
+      const after = vault.store.metricStats(
+        vault.store.handle("health"),
+        "heart_rate",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ).count;
+      expect(after).toBe(before);
+
+      const verified = vault.audit.verify();
+      expect(verified.ok).toBe(true);
+      if (!verified.ok) throw new Error("audit broken");
+      const decisions = verified.entries
+        .filter((e) => e.token_id === APPLE_HEALTH_AUDIT_TOKEN_ID)
+        .map((e) => e.decision);
+      expect(decisions.at(-1)).toBe("deny");
+    },
+    120_000,
+  );
+
+  it("refuses an import without ExportDate and audits deny", async () => {
+    const file = path.join(dir, "no-export-date.xml");
+    writeFileSync(
+      file,
+      `<?xml version="1.0"?>\n<HealthData locale="en_US">
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-05 10:00:00 +0000" value="5000"/>
+</HealthData>\n`,
+    );
+    await expect(
+      vault.importAppleHealth({
+        source: "demo",
+        file,
+        todayUtcDay: "2024-11-06",
+      }),
+    ).rejects.toThrow(/ExportDate is required/);
+    const verified = vault.audit.verify();
+    expect(verified.ok).toBe(true);
+    if (!verified.ok) throw new Error("audit broken");
+    const decisions = verified.entries
+      .filter((e) => e.token_id === APPLE_HEALTH_AUDIT_TOKEN_ID)
+      .map((e) => e.decision);
+    expect(decisions.at(-1)).toBe("deny");
+  });
+
+  it("does not store today when ExportDate is in the future (R4)", async () => {
+    const file = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-05 10:00:00 +0000" value="5000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0000" value="4000"/>`,
+      false,
+      "2027-01-01 12:00:00 +0000",
+    );
+    const report = await vault.importAppleHealth({
+      source: "demo",
+      file,
+      todayUtcDay: "2024-11-05",
+    });
+    // cutoff = min(2027-01-01, 2024-11-05) = today → today itself is not closed.
+    expect(report).toMatchObject({ imported: 1, partial_day_excluded: 1 });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 4000, ts: "2024-11-04T12:00:00.000Z" }]);
+  });
+
+  it("keeps the last local day open when ExportDate is before that day's end in LA", async () => {
+    // ExportDate 2024-12-30 07:30 UTC; LA end of 2024-12-29 is 08:00 UTC → day not closed.
+    const file = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-12-28 10:00:00 -0800" value="4000"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-12-29 10:00:00 -0800" value="5000"/>`,
+      false,
+      "2024-12-30 07:30:00 +0000",
+    );
+    const report = await vault.importAppleHealth({
+      source: "demo",
+      file,
+      todayUtcDay: "2024-12-30",
+    });
+    expect(report).toMatchObject({ imported: 1, partial_day_excluded: 1 });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 4000, ts: "2024-12-28T12:00:00.000Z" }]);
+  });
+
+  it("ignores an older ExportDate for the same derived day (stale_export_skipped)", async () => {
+    const newer = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0000" value="1500"/>`,
+      false,
+      "2024-11-25 12:00:00 +0000",
+    );
+    expect(
+      await vault.importAppleHealth({
+        source: "demo",
+        file: newer,
+        todayUtcDay: "2024-11-26",
+      }),
+    ).toMatchObject({ imported: 1, replaced: 0, stale_export_skipped: 0 });
+
+    const older = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0000" value="1000"/>`,
+      false,
+      "2024-11-20 12:00:00 +0000",
+    );
+    expect(
+      await vault.importAppleHealth({
+        source: "demo",
+        file: older,
+        todayUtcDay: "2024-11-26",
+      }),
+    ).toMatchObject({ imported: 0, replaced: 0, stale_export_skipped: 1 });
+
+    const zeroOlder = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0000" value="0"/>`,
+      false,
+      "2024-11-06 12:00:00 +0000",
+    );
+    expect(
+      await vault.importAppleHealth({
+        source: "demo",
+        file: zeroOlder,
+        todayUtcDay: "2024-11-26",
+      }),
+    ).toMatchObject({ imported: 0, replaced: 0, stale_export_skipped: 1 });
+
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 1500, ts: "2024-11-04T12:00:00.000Z" }]);
+  });
+
+  it("replaces a derived day from a newer ExportDate and audits replaced=N separately", async () => {
+    const first = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0000" value="1000"/>`,
+      false,
+      "2024-11-10 12:00:00 +0000",
+    );
+    await vault.importAppleHealth({
+      source: "demo",
+      file: first,
+      todayUtcDay: "2024-11-20",
+    });
+    const second = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0000" value="2500"/>`,
+      false,
+      "2024-11-15 12:00:00 +0000",
+    );
+    expect(
+      await vault.importAppleHealth({
+        source: "demo",
+        file: second,
+        todayUtcDay: "2024-11-20",
+      }),
+    ).toMatchObject({ imported: 0, replaced: 1, stale_export_skipped: 0 });
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 2500, ts: "2024-11-04T12:00:00.000Z" }]);
+    const verified = vault.audit.verify();
+    expect(verified.ok).toBe(true);
+    if (!verified.ok) throw new Error("audit broken");
+    const ids = verified.entries.map((e) => e.token_id);
+    expect(ids.filter((id) => id === APPLE_HEALTH_AUDIT_TOKEN_ID).length).toBeGreaterThanOrEqual(2);
+    expect(ids).toContain(`${APPLE_HEALTH_AUDIT_TOKEN_ID}:replaced=1`);
+  });
+
+  it("never replaces a raw CSV point that shares the Apple Health import key", async () => {
+    const csv = path.join(dir, "raw-steps.csv");
+    writeFileSync(csv, "occurred_at,metric,value\n2024-11-04T12:00:00.000Z,steps,777\n");
+    vault.importCsv({
+      domain: "health",
+      source: "montre",
+      sensitivity: "secret",
+      file: csv,
+    });
+    const file = writeXml(
+      `<Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" unit="count" startDate="2024-11-04 10:00:00 +0000" value="5000"/>`,
+      false,
+      "2024-11-10 12:00:00 +0000",
+    );
+    await expect(
+      vault.importAppleHealth({
+        source: "montre",
+        file,
+        todayUtcDay: "2024-11-11",
+      }),
+    ).rejects.toThrow(/conflicting value/);
+    expect(
+      vault.store.listMetricPoints(
+        vault.store.handle("health"),
+        "steps",
+        ["secret"],
+        "1970-01-01T00:00:00.000Z",
+      ),
+    ).toEqual([{ value: 777, ts: "2024-11-04T12:00:00.000Z" }]);
+  });
+
+  it("refuses reserved source apple-health for CSV", () => {
+    const csv = path.join(dir, "reserved.csv");
+    writeFileSync(csv, "occurred_at,metric,value\n2024-11-04T12:00:00.000Z,steps,1\n");
+    expect(() =>
+      vault.importCsv({
+        domain: "health",
+        source: "apple-health",
+        sensitivity: "secret",
+        file: csv,
+      }),
+    ).toThrow(/reserved/);
+  });
+
+  it("refuses reserved source apple-health for mint-ingest and /ingest body", async () => {
+    expect(() => vault.tokens.mintIngest("health", "apple-health", "2099-01-01T00:00:00Z")).toThrow(
+      /reserved/,
+    );
+    const { token } = vault.tokens.mintIngest("health", "watch", "2099-01-01T00:00:00Z");
+    expect(
+      await vault.ingestEvent(
+        token,
+        JSON.stringify({
+          domain: "health",
+          source: "apple-health",
+          sensitivity: "secret",
+          occurred_at: "2024-11-04T12:00:00.000Z",
+          metrics: { steps: 1 },
+        }),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -314,7 +877,7 @@ async function writeSyntheticExport(file: string, n: number): Promise<void> {
     }
   }
   if (buf.length > 0) await writeChunk(out, buf);
-  await writeChunk(out, `</HealthData>\n`);
+  await writeChunk(out, `  <ExportDate value="2000-01-20 00:00:00 +0000"/>\n</HealthData>\n`);
   out.end();
   await finished(out);
 }
@@ -352,14 +915,13 @@ describe("Apple Health memory budget (1M retained rows)", () => {
       const importPeakDelta = peak - baseline;
       expect(importPeakDelta).toBeLessThan(BUDGET_BYTES);
       expect(importMs).toBeLessThan(5 * 60_000);
-      // eslint-disable-next-line no-console
-      console.log(
-        JSON.stringify({
+      process.stdout.write(
+        `${JSON.stringify({
           n: N,
           importMs,
           importPeakDeltaMiB: Math.round(importPeakDelta / 1024 / 1024),
           budgetMiB: 512,
-        }),
+        })}\n`,
       );
     },
     6 * 60_000,
