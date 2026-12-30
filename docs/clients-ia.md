@@ -1,12 +1,60 @@
 # Brancher un client IA sur le coffre (10 minutes)
 
-Guide pour **Thomas**, sur sa machine. Objectif : un jeton MCP **lecture seule**, agrégats seulement, dans Cursor (HTTP) et Claude Desktop (`mcp-remote`), sans jamais donner au client IA la clé maître, le volume `/data`, ni l’accès Docker.
+Guide pour **Thomas**, sur sa machine. Objectif : un jeton MCP **lecture seule**, agrégats seulement, dans Cursor (HTTP) — et éventuellement Claude Desktop via `mcp-remote` quand le couple OS + machine le permet — sans jamais donner au client IA la clé maître, le volume `/data`, ni l’accès Docker.
 
 Prérequis : coffre déjà lancé via Docker (`docker compose up --build -d`), port `127.0.0.1:8787`. Voir le [README Installation](../README.md#docker-recommandé-pour-lauto-hébergement) et [isoler-coffre-client-ia.md](./isoler-coffre-client-ia.md).
 
+## Parcours A ou B
+
+### A — Essai rapide depuis le compte de Thomas (DONNÉES DE DÉMO UNIQUEMENT)
+
+Utilisez **uniquement** le CSV fictif `examples/heart-rate-weeks.csv` (étape 0). Aucune vraie donnée personnelle.
+
+Ce compte est **probablement membre du groupe `docker`**. Un membre de `docker` peut `docker exec` / `docker cp` / monter le volume du coffre : c’est **équivalent root**. L’isolation n’existe pas dans ce parcours — c’est acceptable uniquement pour découvrir Cursor contre la démo, jamais pour un coffre réel.
+
+### B — Mise en place isolée (obligatoire avant toute vraie donnée)
+
+Créez un compte client dédié **hors** du groupe `docker`, distinct du compte admin du coffre, et lancez Cursor (ou Claude Desktop, si applicable) **uniquement** depuis ce compte.
+
+```bash
+# Création (Linux) — adaptez le login si besoin
+sudo adduser --disabled-password --gecos 'tonacle MCP client' tonacle-client
+
+# Vérifications : pas de groupe docker, pas l’uid 10001 (USER de l’image)
+id tonacle-client
+groups tonacle-client
+# attendu : pas de « docker » dans la liste ; uid ≠ 10001
+
+# Doit échouer (pas d’accès au daemon)
+sudo -u tonacle-client docker ps
+sudo -u tonacle-client docker compose exec tonacle true
+```
+
+Le socket Docker hôte reste en `660` root:docker (pas world-writable). Détails : [isoler-coffre-client-ia.md](./isoler-coffre-client-ia.md).
+
+## 0. Importer la démo CSV (sinon la lecture est vide)
+
+Sans cet import, un jeton avec `not_before: "2024-11-04T00:00:00.000Z"` et `health_aggregate` sur `heart_rate` ne renvoie **aucune** semaine. L’image Docker n’embarque pas `examples/` : on pousse le fichier dans le conteneur, puis on importe.
+
+Ces commandes sont celles exécutées par `npm run docker:prove-mcp` (`scripts/prove-mcp-clients.mjs` : pipe CSV puis `admin import-csv` sans `-u`, l’image est déjà `USER 10001`) :
+
+```bash
+# Étape 0 — import démo (identique à docker:prove-mcp)
+docker compose exec -T -u 10001 tonacle sh -c 'cat > /tmp/heart-rate-weeks.csv' \
+  < examples/heart-rate-weeks.csv
+
+docker compose exec -T tonacle node dist/src/cli.js admin import-csv \
+  --data-dir /data --master-key-file /run/secrets/master_key \
+  --domain health --source export-montre --sensitivity secret \
+  --file /tmp/heart-rate-weeks.csv
+# attendu : {"imported":17,"skipped":0,"excluded_frozen":0}
+```
+
+Semaines attendues ensuite : `2024-W45`, `2024-W46`, `2024-W47` (la `W48` sous le palier est omise).
+
 ## 1. Mint d’un jeton minimal (compte admin du coffre)
 
-Depuis le compte qui administre le coffre — **pas** le compte du client IA.
+Depuis le compte qui administre le coffre — **pas** le compte du client IA (parcours B).
 
 Règles :
 
@@ -14,7 +62,7 @@ Règles :
 - `max_sensitivity` au plancher du domaine (`secret` pour `health`)
 - `granularity: "week"` (ou `"all"` si vous acceptez le total, sans min/max)
 - `allowed_metrics` minimal (ex. seulement `heart_rate`)
-- `not_before` = lundi `00:00:00.000` UTC
+- `not_before` = lundi `00:00:00.000` UTC — pour la démo : **`2024-11-04T00:00:00.000Z`** (lundi de `2024-W45`)
 - `expires_at` **court** : quelques heures à quelques jours ; **jamais plus de 90 jours**. Renouveler avec `rotate-token`.
 
 ```bash
@@ -45,7 +93,10 @@ Notez `token` et `token_id`. Le secret brut ne doit **jamais** entrer dans un d�
 
 ## 2. Cursor — `mcp.json` **global** seulement
 
-Fichier : `~/.cursor/mcp.json` (utilisateur du client IA).
+Parcours A (démo) : fichier sous le home de Thomas.  
+Parcours B : fichier sous le home de `tonacle-client` (ou équivalent), pas sous le compte admin.
+
+Fichier : `~/.cursor/mcp.json`.
 
 ```bash
 umask 077
@@ -68,9 +119,13 @@ chmod 0600 ~/.cursor/mcp.json
 - **Non** : `.cursor/mcp.json` **dans un projet** (souvent versionné, partagé, ou lu par d’autres outils).
 - Redémarrer Cursor / recharger les serveurs MCP après écriture.
 
+L’essai **v0.1** se fait avec **Cursor sous Linux** (loopback uniquement).
+
 ## 3. Claude Desktop — pont `mcp-remote` (stdio → HTTP)
 
-Claude Desktop parle MCP en **stdio**. Le pont officiel de la communauté est `mcp-remote` (version épinglée côté dépôt : **0.21.1** ; en local vous pouvez `npx -y mcp-remote@0.21.1 …`).
+Claude Desktop n’existe officiellement que sur **macOS** et **Windows**. tonacle **v0.1** est **Linux + loopback seulement** : l’essai v0.1 se fait avec Cursor sous Linux (section 2). Claude Desktop ne se teste que **depuis la même machine que le coffre** ; depuis un autre poste, la connexion quitte le loopback — **non supporté en v0.1** (accès LAN plus tard, derrière un reverse proxy TLS). La CI prouve le pont `mcp-remote` en stdio contre Docker, **pas** l’application Claude Desktop elle-même.
+
+Quand le coffre tourne sur la même machine macOS/Windows que Claude Desktop : Claude parle MCP en **stdio**. Le pont est `mcp-remote` (version épinglée côté dépôt : **0.21.1** ; en local : `npx -y mcp-remote@0.21.1 …`).
 
 Fichier typique (macOS) : `~/Library/Application Support/Claude/claude_desktop_config.json`
 
@@ -96,27 +151,16 @@ Fichier typique (macOS) : `~/Library/Application Support/Claude/claude_desktop_c
 - Préférez un fichier d’en-têtes `0600` + `--header-file` si vous voulez éviter le jeton dans la ligne de commande (`ps`).
 - Redémarrer Claude Desktop après modification.
 
-### Host / Origin (prouvé en CI)
+### Host / Origin (prouvé en CI sur `mcp-remote`, pas sur l’UI Claude)
 
 Contre `http://127.0.0.1:8787/mcp`, `mcp-remote@0.21.1` :
 
 - **ne réécrit pas** `Host` : il envoie l’autorité de l’URL (`127.0.0.1:8787`), acceptée par le coffre ;
 - **n’ajoute pas** d’en-tête `Origin` (l’absence d’`Origin` est acceptée ; un `Origin` étranger est refusé).
 
-Ne pointez donc **pas** Claude vers un hostname non loopback, un mauvais port, ou une URL qui ferait émettre un autre `Host`.
+Ne pointez donc **pas** vers un hostname non loopback, un mauvais port, ou une URL qui ferait émettre un autre `Host`.
 
-## 4. Compte shell du client IA ≠ groupe `docker`
-
-Un membre du groupe `docker` peut `docker exec` / `docker cp` / monter le volume : **équivalent root** sur le coffre.
-
-- Le client IA (Cursor, Claude) **ne doit jamais** tourner depuis un compte membre de `docker`.
-- Ce compte doit **échouer** à `docker exec`, `docker cp` et `docker run -v` sur le volume du coffre.
-- Socket Docker hôte en `660` root:docker (pas world-writable).
-- Ne jamais attribuer l’uid `10001` (USER de l’image) au compte client IA.
-
-Détails : [isoler-coffre-client-ia.md](./isoler-coffre-client-ia.md).
-
-## 5. Rotation et révocation
+## 4. Rotation et révocation
 
 **Expiration / fuite suspectée**
 
@@ -132,39 +176,46 @@ docker compose exec -T -u 10001 tonacle node dist/src/cli.js admin rotate-token 
   --token-id <token_id> --policy-file /tmp/policy.json
 ```
 
-Puis remplacer le Bearer dans `~/.cursor/mcp.json` (et la config Claude), toujours en `0600`.
+Puis remplacer le Bearer dans `~/.cursor/mcp.json` (et la config Claude si utilisée), toujours en `0600`.
 
 Si la **clé maître** a pu fuir : nouvelle clé + nouveau volume (l’ancien volume reste chiffré avec l’ancienne clé).
 
-## 6. Checklist « ça marche si… »
+## 5. Checklist « ça marche si… »
 
-Cochez sur votre machine :
+### Parcours A (démo uniquement)
 
+- [ ] Étape 0 : import → `{"imported":17,...}` (ou `skipped:17` au rejeu)
 - [ ] `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/ingest` → `405`
-- [ ] Jeton minté avec `aggregate_only`, `allowed_metrics` minimal, `expires_at` ≤ 90 jours
-- [ ] `~/.cursor/mcp.json` existe, mode `0600`, **pas** de `.cursor/mcp.json` de projet avec le jeton
-- [ ] Cursor : outil `health_aggregate` visible ; appel `heart_rate` → semaines ; `steps` → refus opaque
-- [ ] Claude Desktop : même comportement via `mcp-remote@0.21.1` + `--no-oauth`
-- [ ] Compte du client IA : `groups` **sans** `docker` ; `docker exec` échoue
-- [ ] `docker compose exec … admin verify-audit` → `"ok":true` avec des `allow` et des `deny`
+- [ ] Jeton minté avec `aggregate_only`, `not_before` démo, `expires_at` ≤ 90 jours
+- [ ] `~/.cursor/mcp.json` mode `0600`, **pas** de `.cursor/mcp.json` de projet avec le jeton
+- [ ] Cursor : `health_aggregate` ; `heart_rate` → semaines W45–W47 ; `steps` → refus opaque
+- [ ] Conscience : ce compte est probablement dans `docker` (= root) — **pas** pour de vraies données
 
-Données de démo : `examples/heart-rate-weeks.csv` (import admin), semaines attendues `2024-W45` / `W46` / `W47`.
+### Parcours B (avant vraies données)
 
-## 7. Ce qui est prouvé en CI vs ce qui reste à vous
+- [ ] Compte client dédié créé ; `id` / `groups` **sans** `docker` ; uid ≠ `10001`
+- [ ] `docker ps` / `docker compose exec` échouent sous ce compte
+- [ ] Cursor lancé **uniquement** depuis ce compte ; `mcp.json` global `0600` sous son home
+- [ ] Même checklist fonctionnelle que A (ingest 405, agrégats, deny opaque)
+- [ ] (Optionnel) Claude Desktop **seulement** si coffre + appli sur la **même** machine macOS/Windows — hors essai Linux v0.1
+
+## 6. Ce qui est prouvé en CI vs ce qui reste à vous
 
 **Prouvé automatiquement** (`scripts/prove-mcp-clients.sh` / `npm run docker:prove-mcp`, job GitHub `docker`) contre l’image Docker locale, CSV fictif, jeton court :
 
 | Client | Transport | Appels |
 | --- | --- | --- |
 | SDK officiel | Streamable HTTP + `Authorization: Bearer` | `initialize`, `tools/list`, `health_aggregate(heart_rate)` → 3 semaines, `steps` → `PERMISSION_DENIED` |
-| `mcp-remote@0.21.1` | stdio → HTTP (comme Claude Desktop) | mêmes appels ; Host = autorité URL, pas d’`Origin` |
+| `mcp-remote@0.21.1` | stdio → HTTP (pont utilisé par Claude Desktop) | mêmes appels ; Host = autorité URL, pas d’`Origin` |
 | Audit | `verify-audit` | `"ok":true` avec `allow` et `deny` |
 
 **Pas prouvé en CI** (à cocher sur votre poste) :
 
-- l’UI Cursor / Claude Desktop elles-mêmes (reload MCP, boîte de dialogue outils) ;
-- que votre compte OS n’est pas dans `docker` ;
+- l’UI Cursor elle-même (reload MCP, boîte de dialogue outils) ;
+- l’application Claude Desktop (hors Linux v0.1 ; la CI ne couvre que le pont `mcp-remote`) ;
+- qu’un compte client hors `docker` est bien utilisé pour de vraies données (parcours B) ;
 - que le fichier global est bien `0600` et qu’aucun `mcp.json` de projet ne fuit le jeton ;
-- un vrai export Apple Health (hors périmètre de cette preuve).
+- un vrai export Apple Health (hors périmètre de cette preuve) ;
+- l’accès depuis une autre machine / le LAN (hors v0.1).
 
-Ne mergez / ne déployez un jeton longue durée que si la checklist ci-dessus est verte.
+Ne mergez / ne déployez un jeton longue durée que si le parcours B et la checklist sont verts.
