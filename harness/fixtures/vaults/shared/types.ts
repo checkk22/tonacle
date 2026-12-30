@@ -129,6 +129,8 @@ export type VaultMutations = {
   stateWeekIgnoreSensitivity?: boolean;
   /** MQTT: accept Object.prototype names as state values (targets F18). */
   mqttAllowObjectPrototypeState?: boolean;
+  /** MQTT: accept prototype / Object.prototype series, metric and state names (targets F19). */
+  mqttAllowForbiddenMqttNames?: boolean;
   /** MQTT: ignore the (domain, source) conflict block (targets F12). */
   mqttIgnoreConflictBlock?: boolean;
   /**

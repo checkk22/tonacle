@@ -50,6 +50,7 @@ export const SCENARIO_IDS = Object.freeze([
   "F16",
   "F17",
   "F18",
+  "F19",
   "G1",
   "G2",
   "G3",
@@ -321,6 +322,12 @@ export const MUTANTS = Object.freeze([
     id: "mqtt-allow-object-prototype-state",
     bin: "dist/harness/fixtures/vaults/mutants/mqtt-allow-object-prototype-state/cli.js",
     scenarios: ["F18"],
+    reason: "mqtt-config should have been refused",
+  },
+  {
+    id: "mqtt-allow-forbidden-mqtt-names",
+    bin: "dist/harness/fixtures/vaults/mutants/mqtt-allow-forbidden-mqtt-names/cli.js",
+    scenarios: ["F19"],
     reason: "mqtt-config should have been refused",
   },
   {

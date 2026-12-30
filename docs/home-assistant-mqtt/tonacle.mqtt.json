@@ -1,0 +1,29 @@
+{
+  "broker": {
+    "url": "mqtt://127.0.0.1:1883",
+    "username": "tonacle",
+    "password": "CHANGE_ME_GENERATE_WITH_OPENSSL"
+  },
+  "subscriptions": [
+    {
+      "kind": "state",
+      "id": "door",
+      "topic": "tonacle/home/front_door",
+      "domain": "home",
+      "state": "front_door",
+      "values": ["on", "off"],
+      "sensitivity": "internal",
+      "source": "homeassistant"
+    },
+    {
+      "kind": "state",
+      "id": "presence",
+      "topic": "tonacle/home/presence",
+      "domain": "home",
+      "state": "person_alice",
+      "values": ["home", "not_home"],
+      "sensitivity": "internal",
+      "source": "homeassistant"
+    }
+  ]
+}
