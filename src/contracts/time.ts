@@ -28,7 +28,10 @@ export function normalizeInstant(value: string): string | undefined {
   // Date.parse rolls 02-30 and 24:00 over; a round trip catches that.
   if (Number.isNaN(local) || new Date(local).toISOString().slice(0, 19) !== m[1]) return undefined;
   const utc = new Date(Date.parse(value)).toISOString();
-  return /^\d{4}-/.test(utc) ? utc : undefined;
+  if (!/^\d{4}-/.test(utc)) return undefined;
+  const year = Number(utc.slice(0, 4));
+  if (year < 1 || year > 9999) return undefined;
+  return utc;
 }
 
 /**
@@ -43,11 +46,21 @@ export function isUtcMondayMidnight(iso: string): boolean {
 /**
  * Strictly later Monday 00:00:00.000 UTC. Never the previous Monday: that would
  * widen access. A Monday that is not midnight maps to the following week.
+ * Years outside 0001–9999, or a next Monday past 9999, yield undefined.
  */
-export function nextUtcMondayMidnight(isoCanonical: string): string {
-  const d = new Date(isoCanonical);
-  const utcMidnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-  const day = new Date(utcMidnight).getUTCDay();
+export function nextUtcMondayMidnight(isoCanonical: string): string | undefined {
+  const src = new Date(isoCanonical);
+  const year = src.getUTCFullYear();
+  if (year < 1 || year > 9999) return undefined;
+  const midnight = new Date(0);
+  midnight.setUTCFullYear(year, src.getUTCMonth(), src.getUTCDate());
+  midnight.setUTCHours(0, 0, 0, 0);
+  const day = midnight.getUTCDay();
   const addDays = day === 1 ? 7 : day === 0 ? 1 : 8 - day;
-  return new Date(utcMidnight + addDays * 86_400_000).toISOString();
+  const next = new Date(midnight.getTime());
+  next.setUTCDate(midnight.getUTCDate() + addDays);
+  const nextYear = next.getUTCFullYear();
+  if (nextYear < 1 || nextYear > 9999) return undefined;
+  const iso = next.toISOString();
+  return /^\d{4}-/.test(iso) ? iso : undefined;
 }

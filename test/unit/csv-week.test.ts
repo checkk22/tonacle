@@ -45,7 +45,9 @@ const stored = () =>
 describe("CSV import", () => {
   it("accepts only real instants with a timezone", () => {
     expect(normalizeInstant("2024-03-01T00:30:00.5+01:00")).toBe("2024-02-29T23:30:00.500Z");
-    for (const bad of ["2023-02-29T00:00:00Z", "2024-01-01T24:00:00Z", "2024-01-01", "2024-01-01T00:00:00", "2024-01-01T00:00:00+24:00", "0000-01-01T00:00:00+01:00"]) {
+    expect(normalizeInstant("0001-01-01T00:00:00Z")).toBe("0001-01-01T00:00:00.000Z");
+    expect(normalizeInstant("9999-12-31T23:59:59.999Z")).toBe("9999-12-31T23:59:59.999Z");
+    for (const bad of ["2023-02-29T00:00:00Z", "2024-01-01T24:00:00Z", "2024-01-01", "2024-01-01T00:00:00", "2024-01-01T00:00:00+24:00", "0000-01-01T00:00:00+01:00", "0000-12-31T00:00:00Z"]) {
       expect(normalizeInstant(bad), bad).toBeUndefined();
     }
   });

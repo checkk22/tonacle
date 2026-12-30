@@ -163,6 +163,10 @@ export type SealedSqlCipherDb = {
   findTokenByHash(tokenHash: string): TokenRow | undefined;
   revokeToken(tokenId: string): boolean;
   tableInfo(table: string): { name: string }[];
+  /** User objects from sqlite_schema (tables, indexes, triggers, views). */
+  schemaObjects(): { type: string; name: string; tbl_name: string; sql: string | null }[];
+  /** `pragma_table_list.wr`: 1 when the table is WITHOUT ROWID. */
+  tableWithoutRowid(table: string): boolean;
   close(): void;
 };
 
@@ -565,6 +569,29 @@ function seal(raw: RawDb): SealedSqlCipherDb {
       return raw.prepare(`PRAGMA table_info(${table})`).all() as {
         name: string;
       }[];
+    },
+    schemaObjects() {
+      return raw
+        .prepare(
+          `SELECT type, name, tbl_name, sql FROM sqlite_schema
+           WHERE name NOT LIKE 'sqlite_%'
+           ORDER BY type, name`,
+        )
+        .all() as {
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: string | null;
+      }[];
+    },
+    tableWithoutRowid(table): boolean {
+      if (!/^[a-z_][a-z0-9_]*$/i.test(table)) {
+        throw new Error("invalid table name");
+      }
+      const row = raw
+        .prepare(`SELECT wr FROM pragma_table_list WHERE name = ?`)
+        .get(table) as { wr: number } | undefined;
+      return row?.wr === 1;
     },
     close(): void {
       raw.close();
