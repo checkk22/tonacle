@@ -191,16 +191,8 @@ async function listenDisconnectDelayProxy(
       if (closing) return;
       closing = true;
       setTimeout(() => {
-        try {
-          clientSock.end();
-        } catch {
-          // ignore
-        }
-        try {
-          upstream.end();
-        } catch {
-          // ignore
-        }
+        clientSock.end();
+        upstream.end();
         setTimeout(() => {
           clientSock.destroy();
           upstream.destroy();
