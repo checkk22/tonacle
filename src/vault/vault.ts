@@ -336,9 +336,21 @@ export function openVault(
     const previous = controlDb.readAuditAnchor();
     if (previous === undefined) throw new Error("audit anchor missing");
     const reset_at = new Date().toISOString();
+    let previous_audit_reset_id: number | null = null;
+    if (!schemaIsEmpty(activeAuditDb)) {
+      const { rows } = activeAuditDb.readAuditSnapshot();
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i];
+        if (row && String(row.token_id).startsWith("audit_reset:")) {
+          previous_audit_reset_id = row.id;
+          break;
+        }
+      }
+    }
     const token_id = `audit_reset:${JSON.stringify({
       previous_entry_count: previous.entry_count,
       previous_tip_hmac: previous.tip_hmac,
+      previous_audit_reset_id,
       reset_at,
     })}`;
     activeAuditDb.close();

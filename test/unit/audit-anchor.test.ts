@@ -477,16 +477,55 @@ describe("audit chain anchor in control.db", () => {
     ) as {
       previous_entry_count: number;
       previous_tip_hmac: string;
+      previous_audit_reset_id: number | null;
       reset_at: string;
     };
     expect(payload.previous_entry_count).toBe(2);
     expect(payload.previous_tip_hmac).toBe(result.previous_tip_hmac);
+    expect(payload.previous_audit_reset_id).toBeNull();
     expect(payload.reset_at).toMatch(/^\d{4}-/);
     vault.close();
 
     const undeclared = opened();
     unlinkSync(path.join(undeclared, "audit.db"));
     expect(() => openVault(undeclared, MASTER)).toThrow(AUDIT_ANCHOR_MISMATCH);
+  });
+
+  it("chains successive audit_reset entries by previous tip and index", () => {
+    const vaultDir = opened();
+    const first = openVault(vaultDir, MASTER, { allowAuditReset: true });
+    const firstResult = first.resetAudit();
+    const firstVerify = first.audit.verify();
+    expect(firstVerify).toMatchObject({ ok: true, resets: 1 });
+    if (!firstVerify.ok) throw new Error("expected ok");
+    const firstPayload = JSON.parse(
+      firstVerify.entries[0]!.token_id.slice("audit_reset:".length),
+    ) as {
+      previous_tip_hmac: string;
+      previous_audit_reset_id: number | null;
+    };
+    expect(firstPayload.previous_audit_reset_id).toBeNull();
+    expect(firstPayload.previous_tip_hmac).toBe(firstResult.previous_tip_hmac);
+    const firstResetId = 1;
+    first.close();
+
+    const second = openVault(vaultDir, MASTER, { allowAuditReset: true });
+    const secondResult = second.resetAudit();
+    expect(secondResult.resets).toBe(2);
+    const secondVerify = second.audit.verify();
+    expect(secondVerify).toMatchObject({ ok: true, resets: 2 });
+    if (!secondVerify.ok) throw new Error("expected ok");
+    expect(secondVerify.entries).toHaveLength(1);
+    const secondPayload = JSON.parse(
+      secondVerify.entries[0]!.token_id.slice("audit_reset:".length),
+    ) as {
+      previous_tip_hmac: string;
+      previous_audit_reset_id: number | null;
+    };
+    expect(secondPayload.previous_audit_reset_id).toBe(firstResetId);
+    expect(secondPayload.previous_tip_hmac).toBe(secondResult.previous_tip_hmac);
+    expect(secondPayload.previous_tip_hmac).not.toBe(firstPayload.previous_tip_hmac);
+    second.close();
   });
 
   it("reopens a cold coherent full-folder restore", () => {
