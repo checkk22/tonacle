@@ -62,15 +62,19 @@ function compose(args, opts = {}) {
 }
 
 function ensureClientUser() {
-  const id = sh(["id", "-u", CLIENT_USER]);
+  const id = sh(["id", "-u", CLIENT_USER], { allowFail: true });
   if (id.status !== 0) {
     const add = sh(["sudo", "-n", "useradd", "--create-home", "--shell", "/bin/bash", CLIENT_USER]);
     if (add.status !== 0) {
       throw new Error(`useradd ${CLIENT_USER} failed: ${add.stderr}`);
     }
     log(`created user ${CLIENT_USER}`);
-  } else {
-    log(`user ${CLIENT_USER} uid=${id.stdout.trim()}`);
+  }
+  const clientUid = sh(["id", "-u", CLIENT_USER]).stdout.trim();
+  log(`user ${CLIENT_USER} uid=${clientUid}`);
+  // R2: never assign the image USER uid to the AI-client host account.
+  if (clientUid === UID) {
+    throw new Error(`${CLIENT_USER} must not use uid ${UID} (reserved for the container image)`);
   }
   const groups = sh(["id", "-nG", CLIENT_USER]).stdout.trim().split(/\s+/);
   if (groups.includes("docker")) {

@@ -5,7 +5,7 @@ Objectif : le client IA (Cursor, Claude Desktop, etc.) ne doit pouvoir **que** a
 ## Architecture recommandée
 
 1. **Docker** — image locale (`docker compose up --build -d`), volume nommé, secret Docker pour la clé maître, publication `127.0.0.1:8787` uniquement. Voir le README Installation.
-2. **Utilisateur hôte distinct** — le compte qui lance le client IA n’est **pas** celui qui possède `secrets/master.key`.
+2. **Utilisateur hôte distinct** — le compte qui lance le client IA n’est **pas** celui qui possède `secrets/master.key`, et **n’utilise jamais** l’uid `10001` (réservé à l’image Docker).
 3. **Jeton MCP dédié** — agrégats seuls (`mode: aggregate_only`), `max_sensitivity` au plancher du domaine (health → `secret`), `not_before` récent (lundi UTC), `expires_at` court (heures), `allowed_metrics` minimal.
 4. **Config MCP globale 0600** — le jeton va dans le `mcp.json` **global** de l’utilisateur client (mode `0600`), **jamais** dans un `.cursor/mcp.json` de projet (souvent versionné ou partagé).
 
@@ -70,4 +70,4 @@ Le serveur refuse tout `Host` hors `127.0.0.1:8787` / `localhost:8787` et tout `
 
 ## Rappel DNS rebinding (Docker)
 
-Dans le conteneur uniquement : `--http-bind 0.0.0.0 --public-port <port publié> --container-bind-any`, avec `TONACLE_IN_CONTAINER=1` (image) ou `/.dockerenv`. L’allowlist reste exacte sur le **port publié côté hôte**, jamais sur une adresse non loopback, jamais « accepter tout Host ». Le binaire natif hors conteneur refuse `0.0.0.0` ; `::` est toujours refusé.
+Dans le conteneur uniquement : `--http-bind 0.0.0.0 --public-port <port publié> --container-bind-any`, avec un marqueur `/.dockerenv` ou `/run/.containerenv` (fichier régulier appartenant à root). Pas de variable d’environnement de confiance. L’allowlist reste exacte sur le **port publié côté hôte**, jamais sur une adresse non loopback, jamais « accepter tout Host ». Le binaire natif hors conteneur refuse `0.0.0.0` (une variable d’environnement ne suffit pas) ; `::` est toujours refusé.

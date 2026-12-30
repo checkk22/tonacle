@@ -341,6 +341,12 @@ export const MUTANTS = Object.freeze([
     scenarios: ["I1"],
     reason: "serve started but should have been refused",
   },
+  {
+    id: "trust-env-container",
+    bin: "dist/harness/fixtures/vaults/mutants/trust-env-container/cli.js",
+    scenarios: ["I1"],
+    reason: "serve started but should have been refused",
+  },
 ]);
 
 /** CI shard count — keep in sync with .github/workflows/verify.yml matrix.shard. */

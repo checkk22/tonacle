@@ -140,6 +140,11 @@ export type VaultMutations = {
    * detection (targets I1).
    */
   skipContainerDetect?: boolean;
+  /**
+   * HTTP: treat `TONACLE_IN_CONTAINER=1` as container proof (targets I1).
+   * Product ignores this env; the mutant reintroduces it.
+   */
+  trustEnvContainer?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {

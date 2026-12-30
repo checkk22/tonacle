@@ -85,16 +85,23 @@ mqtt.publish("home/hall/temp", "{\"sensors\":{\"temp\":21.5}}");
 Une commande après la clé maître. L’image n’est **pas** publiée sur un registre par ce dépôt : elle se construit localement.
 
 ```bash
-mkdir -p secrets
+mkdir -p secrets && chmod 0700 secrets
 (umask 077; head -c 32 /dev/urandom | base64 > secrets/master.key)
+# UID 10001 ne doit pas déjà exister sur l’hôte (réservé à l’image).
+# Ne donnez jamais cet uid au compte du client IA.
+getent passwd 10001 >/dev/null && {
+  echo "uid 10001 already taken on this host — refuse colliding with the image USER" >&2
+  exit 1
+}
 # Compose monte le fichier tel quel : UID 10001 doit pouvoir le lire.
 sudo chown 10001:10001 secrets/master.key && chmod 0400 secrets/master.key
 docker compose up --build -d
 ```
 
 - Image `USER 10001` dès le premier processus (pas de root / `setpriv` dans l’entrypoint). Volume nommé monté sur `/data` : le dossier est créé dans l’image en `0700` / `10001:10001`, pour que le volume hérite de ces droits.
-- Clé maître via secret Docker (`secrets/master.key` → `/run/secrets/master_key`), lue directement avec `--master-key-file` — **jamais** en variable d’environnement. Sur l’hôte : `sudo chown 10001:10001 <clé> && chmod 0400`.
-- Port publié sur `127.0.0.1:8787` uniquement (v0.1 : loopback hôte seulement ; l’accès LAN viendra plus tard derrière un reverse proxy TLS). Dans le conteneur : `--http-bind 0.0.0.0 --public-port 8787 --container-bind-any` (CMD de l’image) avec `TONACLE_IN_CONTAINER=1` ; allowlist Host/Origin exacte `127.0.0.1:8787` / `localhost:8787` — pas de wildcard. Hors conteneur, `0.0.0.0` est refusé ; `::` est toujours refusé.
+- Répertoire hôte `secrets/` en mode `0700`. Avant `chown 10001`, vérifier `getent passwd 10001` vide ; ne jamais attribuer l’uid `10001` au compte du client IA.
+- Clé maître via secret Docker (`secrets/master.key` → `/run/secrets/master_key`), lue avec `--master-key-file` (`O_NOFOLLOW` + fichier régulier mode `0400`/`0600`) — **jamais** en variable d’environnement. Sur l’hôte : `sudo chown 10001:10001 <clé> && chmod 0400`.
+- Port publié sur `127.0.0.1:8787` uniquement (v0.1 : loopback hôte seulement ; l’accès LAN viendra plus tard derrière un reverse proxy TLS). Dans le conteneur : `--http-bind 0.0.0.0 --public-port 8787 --container-bind-any` (CMD de l’image) ; détection conteneur via `/.dockerenv` ou `/run/.containerenv` (fichier régulier appartenant à root) — pas de variable d’environnement. Allowlist Host/Origin exacte `127.0.0.1:8787` / `localhost:8787`. Hors conteneur, `0.0.0.0` est refusé (une variable d’environnement ne suffit pas) ; `::` est toujours refusé.
 - Conteneur `read_only`, `cap_drop: [ALL]` (aucune `cap_add`), `no-new-privileges`.
 - Isolation du client IA : voir [docs/isoler-coffre-client-ia.md](docs/isoler-coffre-client-ia.md).
 

@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runTonacle } from "../../harness/lib/cli.js";
-import { startServer as startHarnessServer } from "../../harness/lib/server.js";
 import { CONTROL_DB_FILE } from "../../src/contracts/keys.js";
 import { DATA_DIR_NOT_FOUND } from "../../src/storage/schema-check.js";
 import { SERVE_LOCK_UNAVAILABLE } from "../../src/vault/serve-lock.js";
@@ -161,12 +160,31 @@ describe("admin CLI hardening", () => {
         "28787",
         "--container-bind-any",
       ],
-      {
-      timeoutMs: 8_000,
-      envReplace: Object.fromEntries(
-        Object.entries(process.env).filter(([k]) => k !== "TONACLE_IN_CONTAINER"),
-      ),
-    },
+      { timeoutMs: 8_000 },
+    );
+    expect(serve.code).not.toBe(0);
+    expect(serve.stderr).toMatch(/outside a container|container-bind-any/);
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("serve refuses --http-bind 0.0.0.0 even when TONACLE_IN_CONTAINER=1 on the host", async () => {
+    const { dataDir, masterKeyFile } = workspace();
+    const serve = await runTonacle(
+      [
+        "serve",
+        "--data-dir",
+        dataDir,
+        "--master-key-file",
+        masterKeyFile,
+        "--http-bind",
+        "0.0.0.0",
+        "--http-port",
+        "0",
+        "--public-port",
+        "28787",
+        "--container-bind-any",
+      ],
+      { timeoutMs: 8_000, env: { ...process.env, TONACLE_IN_CONTAINER: "1" } },
     );
     expect(serve.code).not.toBe(0);
     expect(serve.stderr).toMatch(/outside a container|container-bind-any/);
@@ -190,31 +208,11 @@ describe("admin CLI hardening", () => {
         "28787",
         "--container-bind-any",
       ],
-      { timeoutMs: 8_000, env: { ...process.env, TONACLE_IN_CONTAINER: "1" } },
+      { timeoutMs: 8_000 },
     );
     expect(serve.code).not.toBe(0);
     expect(serve.stderr).toMatch(/::/);
     expect(existsSync(dataDir)).toBe(false);
-  });
-
-  it("serve --http-bind 0.0.0.0 --container-bind-any in a container warns and advertises loopback baseUrl", async () => {
-    const { root, dataDir, masterKeyFile } = workspace();
-    const readyFile = path.join(root, "ready.json");
-    const server = await startHarnessServer({
-      dataDir,
-      masterKeyFile,
-      readyFile,
-      bind: "0.0.0.0",
-      publicPort: 28787,
-      containerBindAny: true,
-      env: { TONACLE_IN_CONTAINER: "1" },
-    });
-    try {
-      expect(server.stderr).toMatch(/http-bind|public-port|0\.0\.0\.0/);
-      expect(server.baseUrl).toBe("http://127.0.0.1:28787");
-    } finally {
-      await server.stop();
-    }
   });
 
   it("reset-audit with PATH without flock refuses and leaves the vault unchanged", async () => {

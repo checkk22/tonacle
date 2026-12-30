@@ -4,6 +4,7 @@ import {
   constants,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -36,10 +37,24 @@ import { TEST_MASTER_PASSPHRASE } from "../../../lib/contract.js";
 
 type LifeResource = { name: string; release: () => void | Promise<void> };
 
-function detectInContainer(): boolean {
-  const flag = process.env["TONACLE_IN_CONTAINER"];
-  if (flag === "1" || flag === "true") return true;
-  return existsSync("/.dockerenv");
+function isTrustedContainerMarker(markerPath: string): boolean {
+  try {
+    const st = lstatSync(markerPath);
+    return st.isFile() && st.uid === 0;
+  } catch {
+    return false;
+  }
+}
+
+function detectInContainer(mutations: VaultMutations): boolean {
+  if (mutations.trustEnvContainer) {
+    const flag = process.env["TONACLE_IN_CONTAINER"];
+    if (flag === "1" || flag === "true") return true;
+  }
+  return (
+    isTrustedContainerMarker("/.dockerenv") ||
+    isTrustedContainerMarker("/run/.containerenv")
+  );
 }
 
 function assertFixtureHttpBind(
@@ -64,7 +79,7 @@ function assertFixtureHttpBind(
       "--http-bind 0.0.0.0 requires --container-bind-any (container image CMD only)",
     );
   }
-  if (!mutations.skipContainerDetect && !detectInContainer()) {
+  if (!mutations.skipContainerDetect && !detectInContainer(mutations)) {
     throw new Error(
       "--http-bind 0.0.0.0 with --container-bind-any is refused outside a container",
     );

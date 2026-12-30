@@ -593,6 +593,22 @@ function runIsolation() {
 
 async function main() {
   mkdirSync(secretsDir, { recursive: true });
+  chmodSync(secretsDir, 0o700);
+  const secretsMode = sh(["stat", "-c", "%a", secretsDir]).stdout.trim();
+  log(`secrets/ mode=${secretsMode}`);
+  if (secretsMode !== "700") {
+    throw new Error(`secrets/ must be mode 0700, got ${secretsMode}`);
+  }
+
+  // Doc R2: uid 10001 must not already be a host passwd entry (image USER).
+  const getent = sh(["getent", "passwd", UID], { allowFail: true });
+  if (getent.status === 0) {
+    throw new Error(
+      `getent passwd ${UID} is non-empty on the host — refuse colliding with image USER:\n${getent.stdout}`,
+    );
+  }
+  log(`getent passwd ${UID}: empty (ok)`);
+
   // Mode before chown: after UID 10001 owns the file, this process cannot chmod it.
   writeFileSync(keyFile, `${MASTER_KEY}\n`, { mode: 0o400 });
   chmodSync(keyFile, 0o400);

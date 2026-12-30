@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { denialReply, handleMcp, type GatewayReply } from "./gateway.js";
@@ -13,6 +13,11 @@ const httpError = (status: number, code: string): GatewayReply => ({
 
 const LOOPBACK_BINDS = new Set(["127.0.0.1", "::1"]);
 
+/** Docker / Podman markers — never an env var (env is forgeable on the host). */
+export const CONTAINER_MARKERS = ["/.dockerenv", "/run/.containerenv"] as const;
+
+export type MarkerLstat = (path: string) => Pick<Stats, "uid"> & { isFile(): boolean };
+
 export function isLoopbackBind(bind: string): boolean {
   return LOOPBACK_BINDS.has(bind);
 }
@@ -23,16 +28,30 @@ export function isContainerBind(bind: string): boolean {
 }
 
 /**
- * True when running inside a container image that opted in via env, or when
- * Docker's `/.dockerenv` marker is present.
+ * True only when a container runtime marker is a regular file owned by root.
+ * Uses `lstat` (no symlink follow). Forgeable host environment flags are
+ * intentionally ignored — they are not a trust boundary.
  */
-export function detectInContainer(
-  env: NodeJS.ProcessEnv = process.env,
-  dockerenvPath = "/.dockerenv",
+export function isTrustedContainerMarker(
+  markerPath: string,
+  lstat: MarkerLstat = (p) => lstatSync(p),
 ): boolean {
-  const flag = env["TONACLE_IN_CONTAINER"];
-  if (flag === "1" || flag === "true") return true;
-  return existsSync(dockerenvPath);
+  try {
+    const st = lstat(markerPath);
+    return st.isFile() && st.uid === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function detectInContainer(
+  markers: readonly string[] = CONTAINER_MARKERS,
+  lstat: MarkerLstat = (p) => lstatSync(p),
+): boolean {
+  for (const marker of markers) {
+    if (isTrustedContainerMarker(marker, lstat)) return true;
+  }
+  return false;
 }
 
 /** @deprecated Prefer {@link assertHttpBind}; kept for call sites that only need loopback. */

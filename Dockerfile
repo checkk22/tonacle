@@ -34,8 +34,7 @@ FROM node:22-bookworm-slim@${NODE_BOOKWORM_SLIM_DIGEST}
 ENV NODE_ENV=production \
     TONACLE_UID=10001 \
     TONACLE_GID=10001 \
-    TONACLE_DATA_DIR=/data \
-    TONACLE_IN_CONTAINER=1
+    TONACLE_DATA_DIR=/data
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends util-linux libstdc++6 \
@@ -62,8 +61,9 @@ EXPOSE 8787
 # Master key compose secret must be host-owned by UID 10001 mode 0400 (see README).
 USER 10001
 ENTRYPOINT ["/entrypoint.sh"]
-# --http-bind 0.0.0.0 is allowed only with --container-bind-any inside a container
-# (TONACLE_IN_CONTAINER=1 / /.dockerenv). Host publish stays 127.0.0.1:<port>.
+# --http-bind 0.0.0.0 needs --container-bind-any + a root-owned /.dockerenv
+# (or /run/.containerenv). Host env flags are not trusted.
+# Host publish stays 127.0.0.1:<port>.
 CMD ["node", "dist/src/cli.js", "serve", \
      "--data-dir", "/data", \
      "--master-key-file", "/run/secrets/master_key", \

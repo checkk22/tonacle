@@ -11,8 +11,10 @@ import {
 /**
  * Scenario I — container all-interfaces bind.
  * Native binary: only 127.0.0.1 / ::1 by default. `0.0.0.0` needs
- * `--container-bind-any` AND container detection. `::` is always refused.
- * Mutant skip-container-detect must die when the flag is set outside a container.
+ * `--container-bind-any` AND a root-owned `/.dockerenv` or
+ * `/run/.containerenv` (`lstat`). `TONACLE_IN_CONTAINER` is ignored.
+ * `::` is always refused.
+ * Mutants: skip-container-detect, trust-env-container.
  */
 describe("Scenario I — container bind", () => {
   scenarioTest(
@@ -66,7 +68,8 @@ describe("Scenario I — container bind", () => {
         assertNotEqual(v6.code, 0, ":: must always be refused");
         assertEqual(v6.stderr.includes("::"), true, "refusal must mention ::");
 
-        // Override (startServer merges onto process.env): force "outside container".
+        // Env is not a trust boundary: TONACLE_IN_CONTAINER=1 on the host
+        // must still refuse (kills trust-env-container; also skip-container-detect).
         await assertServeRefusesToStart({
           dataDir: ws.dataDir,
           masterKeyFile: ws.masterKeyFile,
@@ -74,7 +77,7 @@ describe("Scenario I — container bind", () => {
           bind: "0.0.0.0",
           publicPort: 18787,
           containerBindAny: true,
-          env: { TONACLE_IN_CONTAINER: "0" },
+          env: { TONACLE_IN_CONTAINER: "1" },
         });
       });
     },
