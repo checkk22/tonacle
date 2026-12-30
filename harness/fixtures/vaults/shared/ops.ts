@@ -23,6 +23,11 @@ import {
   writeMeta,
   type VaultPaths,
 } from "./persist.js";
+import {
+  isReservedAppleHealthSource,
+  normalizeSourceName,
+  sourceIsCanonical,
+} from "./source.js";
 import type {
   IngestTokenRecord,
   McpTokenRecord,
@@ -92,6 +97,24 @@ const SENSITIVITY_RANK: Record<string, number> = {
   top_secret: 3,
 };
 
+const PRE_NORMALIZATION_VAULT =
+  "coffre créé avant la normalisation des sources, à recréer";
+
+function assertFixtureCanonicalSources(vp: VaultPaths): void {
+  const meta = readMeta(vp);
+  for (const token of meta.tokens) {
+    if (token.kind === "ingest" && !sourceIsCanonical(token.source)) {
+      throw new Error(PRE_NORMALIZATION_VAULT);
+    }
+  }
+  for (const domain of CLOSED_DOMAINS) {
+    const store = readDomain(vp, domain);
+    for (const event of store.events) {
+      if (!sourceIsCanonical(event.source)) throw new Error(PRE_NORMALIZATION_VAULT);
+    }
+  }
+}
+
 export function loadVault(
   dataDir: string,
   master: string,
@@ -99,6 +122,7 @@ export function loadVault(
 ): VaultPaths {
   const vp: VaultPaths = { dataDir, master, mutations };
   ensureLayout(vp);
+  if (mutations.skipCanonicalSourceCheck !== true) assertFixtureCanonicalSources(vp);
   return vp;
 }
 
@@ -260,13 +284,18 @@ export function mintIngest(
   if (!(CLOSED_DOMAINS as readonly string[]).includes(domain)) {
     throw new Error(`invalid domain ${domain}`);
   }
+  const canonical = normalizeSourceName(source);
+  if (canonical === undefined) throw new Error("invalid source");
+  if (isReservedAppleHealthSource(canonical)) {
+    throw new Error('source "apple-health" is reserved');
+  }
   const { token, token_id } = newToken("ingest");
   const rec: IngestTokenRecord = {
     kind: "ingest",
     token,
     token_id,
     domain: domain as Domain,
-    source,
+    source: canonical,
     revoked: false,
   };
   const meta = readMeta(vp);
@@ -298,22 +327,34 @@ export function ingest(
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
   }
   const now = Date.now();
-  const boundSource = tok.source;
+  const boundSource = normalizeSourceName(tok.source);
+  if (boundSource === undefined || isReservedAppleHealthSource(boundSource)) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+  }
   const boundDomain = tok.domain;
-  const limitKey = fixtureBucketKey(vp, boundDomain, boundSource, tok.token_id);
+  if (!vp.mutations.skipDomainCheck && event.domain !== tok.domain) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+  }
+  const eventSource = normalizeSourceName(event.source);
+  if (
+    eventSource === undefined ||
+    isReservedAppleHealthSource(eventSource) ||
+    eventSource !== boundSource
+  ) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+  }
+  // Mutant: build keys/budget from the raw wire source instead of the canonical form.
+  const keySource =
+    vp.mutations.ingestRawSourceKey === true ? event.source : boundSource;
+  const limitKey = fixtureBucketKey(vp, boundDomain, keySource, tok.token_id);
   if (
     !vp.mutations.skipIngestConflictRateLimit &&
     fixtureConflictRateLimited(limitKey, now)
   ) {
     return { status: 429, body: { error: { code: "TOO_MANY_REQUESTS" } } };
-  }
-  if (!vp.mutations.skipDomainCheck && event.domain !== tok.domain) {
-    appendAudit(vp, "deny", tok.token_id);
-    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
-  }
-  if (event.source !== tok.source) {
-    appendAudit(vp, "deny", tok.token_id);
-    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
   }
   const occurred_at = normalizeInstant(event.occurred_at);
   if (occurred_at === undefined) {
@@ -342,7 +383,7 @@ export function ingest(
       if (metric === undefined) continue;
       const value = metrics[metric];
       if (value === undefined) continue;
-      const known = findStoredMetric(store.events, boundSource, metric, occurred_at);
+      const known = findStoredMetric(store.events, keySource, metric, occurred_at);
       if (known) {
         existingHits += 1;
         if (known.value !== value || known.sensitivity !== sensitivity) {
@@ -355,7 +396,7 @@ export function ingest(
             appendAudit(
               vp,
               "deny",
-              ingestConflictRateLimitedAuditId(boundDomain, boundSource, noted.count),
+              ingestConflictRateLimitedAuditId(boundDomain, keySource, noted.count),
             );
           }
           if (noted.limited) {
@@ -376,7 +417,7 @@ export function ingest(
       const stored: StoredEvent = {
         ...event,
         domain: boundDomain,
-        source: boundSource,
+        source: keySource,
         occurred_at,
         sensitivity,
         metrics: fresh,

@@ -16,7 +16,11 @@ import {
   type AppleHealthType,
   type MetricKind,
 } from "./apple-health-mapping.js";
-import { parseAppleHealthInstant } from "./apple-health-dates.js";
+import {
+  formatOffsetClock,
+  parseAppleHealthExportDate,
+  parseAppleHealthInstant,
+} from "./apple-health-dates.js";
 
 /** 2 GiB — real watch exports commonly land between 0.5–2 GiB. */
 export const MAX_APPLE_HEALTH_BYTES = 2 * 1024 * 1024 * 1024;
@@ -62,6 +66,8 @@ export type AppleHealthParseReport = {
   readonly retained: number;
   /** Canonical UTC instant of ExportDate (required). */
   readonly exportAt: string;
+  /** Export wall clock with its own offset, for refusal messages. */
+  readonly exportClock: string;
   /** Local calendar day of ExportDate. */
   readonly exportLocalDay: string;
   readonly ignored_by_type: Readonly<Record<string, number>>;
@@ -374,7 +380,9 @@ export async function streamAppleHealthExport(
   let retained = 0;
   let bytes = 0;
   let exportAt: string | undefined;
+  let exportClock: string | undefined;
   let exportLocalDay: string | undefined;
+  let exportDateCount = 0;
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -386,7 +394,7 @@ export async function streamAppleHealthExport(
     };
     const ok = () => {
       if (settled) return;
-      if (exportAt === undefined || exportLocalDay === undefined) {
+      if (exportAt === undefined || exportLocalDay === undefined || exportClock === undefined) {
         fail(new AppleHealthImportError("ExportDate is required"));
         return;
       }
@@ -395,6 +403,7 @@ export async function streamAppleHealthExport(
         read,
         retained,
         exportAt,
+        exportClock,
         exportLocalDay,
         ignored_by_type: Object.freeze(ignored.toObject()),
         rejected_by_reason: Object.freeze(rejected.toObject()),
@@ -412,20 +421,35 @@ export async function streamAppleHealthExport(
       if (!isAllowedHealthDataDtd(doctype)) forbidHostile();
     };
     saxParser.onopentag = (node) => {
+      if (node.name.toLowerCase() === "exportdate" && node.name !== "ExportDate") {
+        fail(new AppleHealthImportError("ExportDate tag case is invalid"));
+        return;
+      }
       if (node.name === "ExportDate") {
+        exportDateCount += 1;
+        if (exportDateCount > 1) {
+          fail(new AppleHealthImportError("multiple ExportDate"));
+          return;
+        }
         const raw = node.attributes["value"];
         const value = typeof raw === "string" ? raw : raw !== undefined ? String((raw as { value: string }).value) : undefined;
         if (value === undefined) {
           fail(new AppleHealthImportError("ExportDate is required"));
           return;
         }
-        const parsed = parseAppleHealthInstant(value);
-        if (!parsed) {
+        const instant = parseAppleHealthInstant(value);
+        if (!instant) {
           fail(new AppleHealthImportError("ExportDate is required"));
+          return;
+        }
+        const parsed = parseAppleHealthExportDate(value);
+        if (!parsed) {
+          fail(new AppleHealthImportError("ExportDate offset out of range"));
           return;
         }
         exportAt = parsed.utc;
         exportLocalDay = parsed.localDay;
+        exportClock = formatOffsetClock(new Date(parsed.utc), parsed.utcOffsetMinutes);
         return;
       }
       if (node.name !== "Record") return;

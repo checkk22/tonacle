@@ -30,6 +30,8 @@ export const SCENARIO_IDS = Object.freeze([
   "E1",
   "E2",
   "E3",
+  "E4",
+  "E5",
   "F1",
   "F2",
   "F3",
@@ -149,13 +151,53 @@ export const MUTANTS = Object.freeze([
     id: "apple-health-replace-point",
     bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-point/cli.js",
     scenarios: ["E1"],
-    reason: "\"replaced\":1,\"stale_export_skipped\":0,\"partial_day_excluded\":0}",
+    reason:
+      '"replaced":1,"stale_export_skipped":0,"manual_point_kept":0,"forced_older":0,"partial_day_excluded":0',
   },
   {
     id: "apple-health-replace-without-origin",
     bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-without-origin/cli.js",
     scenarios: ["E3"],
-    reason: "\"replaced\":1,\"stale_export_skipped\":0,\"partial_day_excluded\":0}",
+    reason:
+      'week series mismatch: got [{"count":5,"avg":1000,"bucket":"2024-W45"}] expected [{"count":5,"avg":999,"bucket":"2024-W45"}]',
+  },
+  {
+    id: "apple-health-accept-reserved-source",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-accept-reserved-source/cli.js",
+    scenarios: ["E3"],
+    reason: 'expected CSV source rejection (source "apple-health" is reserved)',
+  },
+  {
+    id: "skip-canonical-source-check",
+    bin: "dist/harness/fixtures/vaults/mutants/skip-canonical-source-check/cli.js",
+    scenarios: ["E5"],
+    reason: "expected pre-normalization vault refusal",
+  },
+  {
+    id: "apple-health-replace-audit-after-commit",
+    bin: "dist/harness/fixtures/vaults/mutants/apple-health-replace-audit-after-commit/cli.js",
+    scenarios: ["E4"],
+    reason: "apple-health duplicates mismatch: got 0 expected 1",
+  },
+  {
+    id: "ignore-export-date-tag-case",
+    bin: "dist/harness/fixtures/vaults/mutants/ignore-export-date-tag-case/cli.js",
+    scenarios: ["E4"],
+    reason: "expected import-apple-health rejection (ExportDate tag case is invalid)",
+  },
+  {
+    id: "plain-future-export-date-message",
+    bin: "dist/harness/fixtures/vaults/mutants/plain-future-export-date-message/cli.js",
+    scenarios: ["E4"],
+    reason:
+      "expected import-apple-health rejection (ExportDate is in the future: export 2099-01-01 00:00:00 +0000, server )",
+  },
+  {
+    id: "ingest-raw-source-key",
+    bin: "dist/harness/fixtures/vaults/mutants/ingest-raw-source-key/cli.js",
+    scenarios: ["F10"],
+    reason:
+      "assertEqual failed: actual=200 expected=409 (canonical source conflict (wire casing) is 409)",
   },
   {
     id: "apple-health-no-dedupe",

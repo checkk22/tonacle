@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   RESERVED_APPLE_HEALTH_SOURCE,
   isReservedAppleHealthSource,
+  normalizeSourceName,
 } from "../contracts/apple-health-source.js";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
 import { McpPolicySchema, type AggregateOnlyPolicy } from "../contracts/policy.js";
@@ -165,12 +166,16 @@ export function createTokenService(db: SealedSqlCipherDb): TokenService {
       return mintRow("mcp", policy, policy.expires_at);
     },
     mintIngest(domain, source, expiresAt) {
-      if (isReservedAppleHealthSource(source)) {
+      const canonical = normalizeSourceName(source);
+      if (canonical === undefined) {
+        throw new Error("invalid ingest token parameters");
+      }
+      if (isReservedAppleHealthSource(canonical)) {
         throw new Error(`source "${RESERVED_APPLE_HEALTH_SOURCE}" is reserved`);
       }
       const grant = IngestGrantSchema.safeParse({
         domain,
-        source,
+        source: canonical,
         allowed_kinds: ["metric"],
         allowed_tags: [],
       });

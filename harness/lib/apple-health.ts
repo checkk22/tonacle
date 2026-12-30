@@ -15,7 +15,16 @@ export type AppleHealthReport = {
   deduped: number;
   replaced: number;
   stale_export_skipped: number;
+  manual_point_kept: number;
+  forced_older: number;
   partial_day_excluded: number;
+  excluded_days: {
+    stale_export_skipped: number;
+    manual_point_kept: number;
+    partial_day_excluded: number;
+    excluded_frozen: number;
+    forced_older: number;
+  };
 };
 
 const IOS_HEADER = `<?xml version="1.0" encoding="UTF-8"?>
@@ -163,19 +172,19 @@ export function writeSyntheticAppleHealthDedupe(session: VaultSession): string {
 export function importAppleHealthExport(
   session: VaultSession,
   file: string,
-  source = "apple-health",
+  opts: { allowOlderExport?: boolean } = {},
 ): Promise<CliResult> {
-  return runTonacle([
+  const args = [
     "admin",
     "import-apple-health",
     "--data-dir",
     session.ws.dataDir,
     "--master-key-file",
     session.ws.masterKeyFile,
-    "--source",
-    source,
-    file,
-  ]);
+  ];
+  if (opts.allowOlderExport === true) args.push("--allow-older-export");
+  args.push(file);
+  return runTonacle(args);
 }
 
 export function assertAppleHealthImported(res: CliResult): void {
@@ -218,4 +227,118 @@ export function assertAppleHealthImportConflict(res: CliResult, reason = "confli
       `expected import-apple-health conflict (${reason}); got ${res.code}: ${res.stdout}${res.stderr}`,
     );
   }
+}
+
+/** Non-zero exit from import-apple-health (audit lock, parse refuse, etc.). */
+export function assertAppleHealthImportFailed(res: CliResult): void {
+  if (res.code === 0 || res.code === null) {
+    throw new Error(
+      `expected import-apple-health failure; got ${res.code}: ${res.stdout}${res.stderr}`,
+    );
+  }
+}
+
+/** Vault open refused because a stored source is not canonical. */
+export function assertPreNormalizationVaultRefused(res: CliResult): void {
+  const reason = "coffre créé avant la normalisation des sources, à recréer";
+  if (res.code === 0 || res.code === null || !res.stderr.includes(reason)) {
+    throw new Error(
+      `expected pre-normalization vault refusal; got ${res.code}: ${res.stdout}${res.stderr}`,
+    );
+  }
+}
+
+/** Non-zero exit; stderr must contain `reason`. */
+export function assertAppleHealthImportRejected(res: CliResult, reason: string): void {
+  if (res.code === 0 || res.code === null || !res.stderr.includes(reason)) {
+    throw new Error(
+      `expected import-apple-health rejection (${reason}); got ${res.code}: ${res.stdout}${res.stderr}`,
+    );
+  }
+}
+
+function parseReport(res: CliResult): AppleHealthReport {
+  assertAppleHealthImported(res);
+  return JSON.parse(res.stdout) as AppleHealthReport;
+}
+
+export function assertAppleHealthDuplicates(res: CliResult, duplicates: number): void {
+  const report = parseReport(res);
+  if (report.duplicates !== duplicates) {
+    throw new Error(
+      `apple-health duplicates mismatch: got ${report.duplicates} expected ${duplicates}`,
+    );
+  }
+}
+
+export function assertAppleHealthReplaced(res: CliResult, replaced: number): void {
+  const report = parseReport(res);
+  if (report.replaced !== replaced) {
+    throw new Error(`apple-health replaced mismatch: got ${report.replaced} expected ${replaced}`);
+  }
+}
+
+export function assertAppleHealthStaleSkipped(res: CliResult, skipped: number): void {
+  const report = parseReport(res);
+  if (report.stale_export_skipped !== skipped) {
+    throw new Error(
+      `apple-health stale_export_skipped mismatch: got ${report.stale_export_skipped} expected ${skipped}`,
+    );
+  }
+}
+
+export function assertLastAppleHealthAuditDecision(
+  entries: readonly { token_id: string; decision: string }[],
+  decision: "allow" | "deny",
+): void {
+  const apple = entries.filter((e) => e.token_id === "admin:import-apple-health");
+  const last = apple.at(-1);
+  if (last === undefined || last.decision !== decision) {
+    throw new Error(
+      `expected last apple-health audit decision ${decision}; got ${last?.decision ?? "none"}`,
+    );
+  }
+}
+
+export function emptyExcludedDays(): AppleHealthReport["excluded_days"] {
+  return {
+    stale_export_skipped: 0,
+    manual_point_kept: 0,
+    partial_day_excluded: 0,
+    excluded_frozen: 0,
+    forced_older: 0,
+  };
+}
+
+/** One closed local day of Watch steps, with a caller-chosen ExportDate. */
+export function writeAppleHealthDailySteps(
+  session: VaultSession,
+  opts: { fileName: string; localDay: string; value: number; exportDate: string },
+): string {
+  const file = path.join(session.ws.root, opts.fileName);
+  writeFileSync(
+    file,
+    `${IOS_HEADER}
+<HealthData locale="en_US">
+  <ExportDate value="${opts.exportDate}"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Watch" ${WATCH_DEV} unit="count" startDate="${opts.localDay} 10:00:00 +0000" endDate="${opts.localDay} 10:00:00 +0000" value="${opts.value}"/>
+</HealthData>
+`,
+    { mode: 0o600 },
+  );
+  return file;
+}
+
+export function writeAppleHealthRawXml(
+  session: VaultSession,
+  fileName: string,
+  xml: string,
+): string {
+  const file = path.join(session.ws.root, fileName);
+  writeFileSync(file, xml, { mode: 0o600 });
+  return file;
+}
+
+export function appleHealthXmlHeader(): string {
+  return IOS_HEADER;
 }

@@ -409,23 +409,34 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
     return;
   }
   if (sub === "import-apple-health") {
-    const source = flag(rest, "--source") ?? "apple-health";
+    if (flag(rest, "--source") !== undefined || rest.includes("--source")) {
+      throw new Error("import-apple-health does not accept --source");
+    }
     const fileFlag = flag(rest, "--file");
     const taken = new Set<string>();
-    for (const name of ["--data-dir", "--master-key-file", "--master-key-fd", "--source", "--file"]) {
+    for (const name of ["--data-dir", "--master-key-file", "--master-key-fd", "--file"]) {
       const v = flag(rest, name);
       if (v !== undefined) taken.add(v);
     }
     const positional = [...rest].reverse().find((a) => !a.startsWith("--") && !taken.has(a));
     const file = positional ?? fileFlag;
     if (!file) throw new Error("import-apple-health requires an export path");
-    const result = importAppleHealth(vp, source, file, {
-      skipPersistAppleHealth: vp.mutations.skipPersistAppleHealth === true,
-      skipAppleHealthDedupe: vp.mutations.skipAppleHealthDedupe === true,
-      rankWearablesBelowPhone: vp.mutations.rankWearablesBelowPhone === true,
-      replaceAnyAppleHealthMetric: vp.mutations.replaceAnyAppleHealthMetric === true,
-      replaceWithoutDerivedOrigin: vp.mutations.replaceWithoutDerivedOrigin === true,
-    });
+    const result = importAppleHealth(
+      vp,
+      file,
+      {
+        skipPersistAppleHealth: vp.mutations.skipPersistAppleHealth === true,
+        skipAppleHealthDedupe: vp.mutations.skipAppleHealthDedupe === true,
+        rankWearablesBelowPhone: vp.mutations.rankWearablesBelowPhone === true,
+        replaceAnyAppleHealthMetric: vp.mutations.replaceAnyAppleHealthMetric === true,
+        replaceWithoutDerivedOrigin: vp.mutations.replaceWithoutDerivedOrigin === true,
+        appleHealthReplaceAuditAfterCommit:
+          vp.mutations.appleHealthReplaceAuditAfterCommit === true,
+        ignoreExportDateTagCase: vp.mutations.ignoreExportDateTagCase === true,
+        plainFutureExportDateMessage: vp.mutations.plainFutureExportDateMessage === true,
+      },
+      { allowOlderExport: rest.includes("--allow-older-export") },
+    );
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
