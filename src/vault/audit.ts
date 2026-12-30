@@ -65,16 +65,29 @@ export type AuditAnchor = {
  */
 export const MAX_ANCHOR_RECOVER = 2;
 
+export type AuditChainDiagnosis =
+  | { authentic: true; entry_count: number }
+  | {
+      authentic: false;
+      reason: "chain_broken";
+      first_broken_index: number;
+      entry_count: number;
+    }
+  | {
+      authentic: false;
+      reason: "tip_mismatch";
+      first_broken_index: null;
+      entry_count: number;
+    };
+
 /**
- * Compare the log to the control-db witness.
- * Always requires the HMAC of entry `anchor.entry_count` (or GENESIS when
- * count is 0) to equal `anchor.tip_hmac`. Catch-up is allowed only when the
- * chain is authentic and the gap is in 1..MAX_ANCHOR_RECOVER.
+ * Walk the audit log and report the first broken link (1-based index) when a
+ * middle entry was altered without recomputing HMACs.
  */
-export function auditChainAuthentic(
+export function diagnoseAuditChain(
   db: SealedSqlCipherDb,
   macKey: Uint8Array,
-): boolean {
+): AuditChainDiagnosis {
   const mac = (entry: Omit<AuditEntry, "hmac">) =>
     createHmac("sha256", macKey).update(auditChainPayload(entry)).digest("hex");
   const { rows, tip } = db.readAuditSnapshot();
@@ -88,12 +101,38 @@ export function auditChainAuthentic(
       actual.length !== expected.length ||
       !timingSafeEqual(actual, expected)
     ) {
-      return false;
+      return {
+        authentic: false,
+        reason: "chain_broken",
+        first_broken_index: i + 1,
+        entry_count: rows.length,
+      };
     }
     prev = row.hmac;
   }
   // A freshly migrated log may not have seeded tip yet; treat missing as GENESIS.
-  return (tip ?? AUDIT_GENESIS) === prev;
+  if ((tip ?? AUDIT_GENESIS) !== prev) {
+    return {
+      authentic: false,
+      reason: "tip_mismatch",
+      first_broken_index: null,
+      entry_count: rows.length,
+    };
+  }
+  return { authentic: true, entry_count: rows.length };
+}
+
+/**
+ * Compare the log to the control-db witness.
+ * Always requires the HMAC of entry `anchor.entry_count` (or GENESIS when
+ * count is 0) to equal `anchor.tip_hmac`. Catch-up is allowed only when the
+ * chain is authentic and the gap is in 1..MAX_ANCHOR_RECOVER.
+ */
+export function auditChainAuthentic(
+  db: SealedSqlCipherDb,
+  macKey: Uint8Array,
+): boolean {
+  return diagnoseAuditChain(db, macKey).authentic;
 }
 
 export function anchoredPrefixMatches(

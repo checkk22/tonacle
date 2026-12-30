@@ -155,6 +155,16 @@ export type VaultMutations = {
    * (targets scenario B10). Product refuses; only serve creates.
    */
   adminCreatesMissingVault?: boolean;
+  /**
+   * reset-audit deletes the broken journal instead of archiving it
+   * (targets scenario B11).
+   */
+  resetAuditDeletesBroken?: boolean;
+  /**
+   * reset-audit archives the journal but omits archived_audit_sha256
+   * from the audit_reset payload (targets scenario B11).
+   */
+  resetAuditSkipsArchiveHash?: boolean;
 };
 
 export type StoredEvent = IngestEvent & {

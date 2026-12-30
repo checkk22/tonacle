@@ -1,5 +1,12 @@
-import { createHmac, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync } from "node:fs";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
 import {
   type AggregatePayload,
@@ -54,7 +61,7 @@ import {
   assertControlSchema,
   assertDomainSchema,
   AUDIT_ANCHOR_MISMATCH,
-  AUDIT_CHAIN_NOT_AUTHENTIC,
+  auditChainNotAuthenticMessage,
   DATA_DIR_NOT_A_DIRECTORY,
   DATA_DIR_NOT_FOUND,
   precheckExistingSchema,
@@ -63,9 +70,10 @@ import {
 } from "../storage/schema-check.js";
 import { AUDIT_GENESIS, auditChainPayload } from "../contracts/audit.js";
 import {
-  auditChainAuthentic,
   auditMatchesAnchor,
+  diagnoseAuditChain,
   openAuditLog,
+  type AuditChainDiagnosis,
 } from "./audit.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { AppleHealthDailyRollup } from "./apple-health-daily.js";
@@ -509,14 +517,20 @@ export function openVault(
       if (readOnly) assertAuditSchemaForChainVerify(auditDb);
       else assertAuditSchema(auditDb);
     }
-    const authentic = schemaIsEmpty(auditDb)
-      ? false
-      : auditChainAuthentic(auditDb, keys.auditChainHmacKey);
+    const diagnosis: AuditChainDiagnosis | { authentic: false; reason: "missing"; first_broken_index: null; entry_count: number } =
+      schemaIsEmpty(auditDb)
+        ? { authentic: false, reason: "missing", first_broken_index: null, entry_count: 0 }
+        : diagnoseAuditChain(auditDb, keys.auditChainHmacKey);
+    const authentic = diagnosis.authentic;
     const relation = schemaIsEmpty(auditDb)
       ? "broken"
       : auditMatchesAnchor(auditDb, anchor, authentic);
     if (!schemaIsEmpty(auditDb) && !authentic && !readOnly && !allowReset) {
-      throw new Error(AUDIT_CHAIN_NOT_AUTHENTIC);
+      const firstBroken =
+        diagnosis.authentic === false && diagnosis.reason === "chain_broken"
+          ? diagnosis.first_broken_index
+          : null;
+      throw new Error(auditChainNotAuthenticMessage(dataDir, firstBroken));
     }
     if (relation === "broken" && !readOnly && !allowReset) {
       throw new Error(AUDIT_ANCHOR_MISMATCH);
@@ -556,13 +570,36 @@ export function openVault(
     previous_entry_count: number;
     previous_tip_hmac: string;
     resets: number;
+    archived_as: string | null;
+    archived_audit_sha256: string | null;
   } {
     if (!allowReset) throw new Error("reset-audit requires --acknowledge-loss");
     const previous = controlDb.readAuditAnchor();
     if (previous === undefined) throw new Error("audit anchor missing");
     const reset_at = new Date().toISOString();
+    const auditExisted = existsSync(auditPath);
     let previous_audit_reset_hmac: string | null = null;
+    let archived_entry_count = 0;
+    let first_broken_index: number | null = null;
+    let reason:
+      | "chain_broken"
+      | "tip_mismatch"
+      | "anchor_mismatch"
+      | "missing"
+      | "acknowledged" = "missing";
+
     if (!schemaIsEmpty(activeAuditDb)) {
+      const diagnosis = diagnoseAuditChain(activeAuditDb, keys.auditChainHmacKey);
+      archived_entry_count = diagnosis.entry_count;
+      if (diagnosis.authentic) {
+        const relation = auditMatchesAnchor(activeAuditDb, previous, true);
+        reason = relation === "broken" ? "anchor_mismatch" : "acknowledged";
+      } else if (diagnosis.reason === "chain_broken") {
+        reason = "chain_broken";
+        first_broken_index = diagnosis.first_broken_index;
+      } else {
+        reason = "tip_mismatch";
+      }
       const { rows } = activeAuditDb.readAuditSnapshot();
       for (let i = rows.length - 1; i >= 0; i--) {
         const row = rows[i];
@@ -571,18 +608,67 @@ export function openVault(
           break;
         }
       }
+    } else if (!auditExisted) {
+      reason = "missing";
+    } else {
+      reason = "missing";
     }
+
+    activeAuditDb.close();
+
+    let archived_as: string | null = null;
+    let archived_audit_sha256: string | null = null;
+    if (auditExisted) {
+      const stamp = reset_at.replace(/:/g, "-");
+      const archiveBase = path.join(dataDir, `audit.db.broken-${stamp}`);
+      const moves: Array<{ from: string; to: string }> = [
+        { from: auditPath, to: archiveBase },
+        { from: `${auditPath}-wal`, to: `${archiveBase}-wal` },
+        { from: `${auditPath}-shm`, to: `${archiveBase}-shm` },
+      ];
+      for (const m of moves) {
+        if (existsSync(m.to)) {
+          throw new Error(`audit archive target exists: ${path.basename(m.to)}`);
+        }
+      }
+      const done: Array<{ from: string; to: string }> = [];
+      try {
+        for (const m of moves) {
+          if (!existsSync(m.from)) continue;
+          renameSync(m.from, m.to);
+          chmodSync(m.to, 0o600);
+          done.push(m);
+        }
+      } catch (err) {
+        for (const m of done.reverse()) {
+          try {
+            renameSync(m.to, m.from);
+          } catch {
+            // best-effort rollback
+          }
+        }
+        throw err;
+      }
+      archived_as = path.basename(archiveBase);
+      archived_audit_sha256 = createHash("sha256")
+        .update(readFileSync(archiveBase))
+        .digest("hex");
+    }
+
     const token_id = `audit_reset:${JSON.stringify({
       previous_entry_count: previous.entry_count,
       previous_tip_hmac: previous.tip_hmac,
       previous_audit_reset_hmac,
       reset_at,
+      archived_as,
+      archived_audit_sha256,
+      archived_entry_count,
+      first_broken_index,
+      reason,
+      expected_anchor_entry_count: previous.entry_count,
+      expected_anchor_tip_hmac: previous.tip_hmac,
     })}`;
-    activeAuditDb.close();
-    for (const suffix of ["", "-wal", "-shm"] as const) {
-      const file = `${auditPath}${suffix}`;
-      if (existsSync(file)) unlinkSync(file);
-    }
+
     const fresh = openSqlCipher(auditPath, keys.auditDbKey);
     applyAuditMigration(fresh);
     assertAuditSchema(fresh);
@@ -619,6 +705,8 @@ export function openVault(
       previous_entry_count: previous.entry_count,
       previous_tip_hmac: previous.tip_hmac,
       resets: after?.reset_count ?? 0,
+      archived_as,
+      archived_audit_sha256,
     };
   }
 

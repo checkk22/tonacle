@@ -117,15 +117,25 @@ export {
 export { callToolCaptured, listToolNames, rawOpaqueErrorCanonical } from "./mcp.js";
 export { ingestEvent } from "./ingest.js";
 export { assertMcpAuthorityTable, postWithAuthority } from "./http-authority.js";
-export { mintIngestToken } from "./cli.js";
 export {
+  assertBrokenAuditArchive,
   countDecisions,
   countTokenId,
   dropAuditInsertAbort,
+  expectArchivedAuditChainInvalid,
   installAuditInsertAbort,
+  listBrokenAuditArchives,
   mutateAuditViaFile,
+  assertAuditResetArchiveFields,
+  parseAuditResetPayload,
 } from "./audit.js";
-export { mintMcpToken, revokeToken, rotateToken, runTonacle } from "./cli.js";
+export {
+  mintIngestToken,
+  mintMcpToken,
+  revokeToken,
+  rotateToken,
+  runTonacle,
+} from "./cli.js";
 export { dbPath, readDbBytes } from "./disk.js";
 
 // Fixtures and contract constants

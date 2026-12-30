@@ -1,5 +1,17 @@
-import { readFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { verifyAudit } from "./cli.js";
 import type { AuditEntryView, AuditVerifyFail, AuditVerifyOk } from "./contract.js";
 import { deriveAuditKey } from "./crypto-probe.js";
@@ -229,4 +241,81 @@ export function countDecisions(
 
 export function countTokenId(entries: AuditEntryView[], tokenId: string): number {
   return entries.filter((e) => e.token_id === tokenId).length;
+}
+
+/** List `audit.db.broken-*` archives in a data directory (main file only). */
+export function listBrokenAuditArchives(dataDir: string): string[] {
+  if (!existsSync(dataDir)) return [];
+  return readdirSync(dataDir)
+    .filter((name) => name.startsWith("audit.db.broken-") && !name.endsWith("-wal") && !name.endsWith("-shm"))
+    .map((name) => path.join(dataDir, name))
+    .sort();
+}
+
+export function assertBrokenAuditArchive(opts: {
+  dataDir: string;
+  expectedSha256: string;
+}): string {
+  const archives = listBrokenAuditArchives(opts.dataDir);
+  if (archives.length === 0) {
+    throw new Error("broken audit archive missing");
+  }
+  if (archives.length !== 1) {
+    throw new Error(`expected one broken audit archive, got ${archives.length}`);
+  }
+  const archive = archives[0];
+  if (archive === undefined) throw new Error("broken audit archive missing");
+  const mode = statSync(archive).mode & 0o777;
+  if (mode !== 0o600) {
+    throw new Error(`broken audit archive mode ${mode.toString(8)} !== 0600`);
+  }
+  const sha = createHash("sha256").update(readFileSync(archive)).digest("hex");
+  if (sha !== opts.expectedSha256) {
+    throw new Error(
+      `archived_audit_sha256 mismatch: file=${sha} entry=${opts.expectedSha256}`,
+    );
+  }
+  return archive;
+}
+
+/**
+ * Run verify-audit against an archived audit.db by copying the vault into a
+ * temp data-dir and replacing audit.db with the archive. Expects chain_broken.
+ */
+export async function expectArchivedAuditChainInvalid(opts: {
+  dataDir: string;
+  masterKeyFile: string;
+  archiveFile: string;
+}): Promise<AuditVerifyFail> {
+  const root = mkdtempSync(path.join(tmpdir(), "tonacle-archive-verify-"));
+  const tempData = path.join(root, "data");
+  try {
+    cpSync(opts.dataDir, tempData, { recursive: true });
+    for (const name of readdirSync(tempData)) {
+      if (name === "audit.db" || name.startsWith("audit.db")) {
+        rmSync(path.join(tempData, name), { force: true });
+      }
+    }
+    writeFileSync(path.join(tempData, "audit.db"), readFileSync(opts.archiveFile), {
+      mode: 0o600,
+    });
+    chmodSync(path.join(tempData, "audit.db"), 0o600);
+    return await expectAuditChainInvalid({
+      dataDir: tempData,
+      masterKeyFile: opts.masterKeyFile,
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export function parseAuditResetPayload(tokenId: string): Record<string, unknown> {
+  if (!tokenId.startsWith("audit_reset:")) {
+    throw new Error(`expected audit_reset token_id, got ${tokenId}`);
+  }
+  const parsed: unknown = JSON.parse(tokenId.slice("audit_reset:".length));
+  if (parsed === null || typeof parsed !== "object") {
+    throw new Error("audit_reset payload is not an object");
+  }
+  return parsed as Record<string, unknown>;
 }

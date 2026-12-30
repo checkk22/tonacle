@@ -21,6 +21,31 @@ export const DATA_DIR_NOT_A_DIRECTORY = "data dir is not a directory";
 /** Open refuses when a middle audit link was altered without recomputing HMACs. */
 export const AUDIT_CHAIN_NOT_AUTHENTIC = "audit chain is not authentic";
 
+/**
+ * Full refuse message for an inauthentic audit chain. Keeps
+ * {@link AUDIT_CHAIN_NOT_AUTHENTIC} as a stable prefix, names the first broken
+ * index when known, insists on copying the data directory before any action,
+ * then lists recovery options in order: cold backup, else declared
+ * `reset-audit` (archives the broken journal; domain DBs are left untouched).
+ */
+export function auditChainNotAuthenticMessage(
+  dataDir: string,
+  firstBrokenIndex?: number | null,
+): string {
+  const indexPart =
+    typeof firstBrokenIndex === "number"
+      ? ` (first broken index: ${firstBrokenIndex})`
+      : "";
+  return [
+    `${AUDIT_CHAIN_NOT_AUTHENTIC}${indexPart}.`,
+    "Copy the data directory before any recovery action.",
+    "Restore a cold backup of the data directory.",
+    "If none is available, run:",
+    `tonacle admin reset-audit --acknowledge-loss --data-dir ${dataDir} --master-key-file <key>.`,
+    "That command archives the broken audit journal as audit.db.broken-<timestamp> and starts a new chain; domain data is preserved.",
+  ].join(" ");
+}
+
 /** Admin/import refuse an existing empty (or non-vault) data-dir; only serve creates. */
 export function vaultNotInitializedMessage(dataDir: string): string {
   return `no vault in ${dataDir}; create one with tonacle serve --data-dir ${dataDir}`;

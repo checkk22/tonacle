@@ -38,6 +38,10 @@ export function sha256Hex(payload: string): string {
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
+export function sha256FileHex(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
 export function newToken(prefix: string): { token: string; token_id: string } {
   const token_id = `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const token = `${prefix}_${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "")}`;

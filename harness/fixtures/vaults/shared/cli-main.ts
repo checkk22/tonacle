@@ -15,6 +15,11 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { VaultMutations } from "./types.js";
 import {
+  diagnoseFixtureAuditChain,
+  resetAuditWithArchive,
+  verifyAuditChain,
+} from "./audit-log.js";
+import {
   ingest,
   loadVault,
   mintIngest,
@@ -280,8 +285,23 @@ async function cmdServe(argv: string[], mutations: VaultMutations): Promise<void
   const master = readMasterKey(argv);
   const vp = loadVault(dataDir, master, mutations);
   if (!mutations.skipAuditOpenAuthenticCheck) {
-    const chain = verifyAuditChain(vp);
-    if (!chain.ok) throw new Error("audit chain is not authentic");
+    const diagnosis = diagnoseFixtureAuditChain(vp);
+    if (!diagnosis.ok) {
+      const indexPart =
+        diagnosis.reason === "chain_broken"
+          ? ` (first broken index: ${diagnosis.first_broken_index})`
+          : "";
+      throw new Error(
+        [
+          `audit chain is not authentic${indexPart}.`,
+          "Copy the data directory before any recovery action.",
+          "Restore a cold backup of the data directory.",
+          "If none is available, run:",
+          `tonacle admin reset-audit --acknowledge-loss --data-dir ${dataDir} --master-key-file <key>.`,
+          "That command archives the broken audit journal as audit.db.broken-<timestamp> and starts a new chain; domain data is preserved.",
+        ].join(" "),
+      );
+    }
   }
   life.push({
     name: "vault",
@@ -455,8 +475,9 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
     }
     try {
       const master = readMasterKey(rest);
-      loadVault(dataDir, master, mutations);
-      process.stdout.write(`${JSON.stringify({ ok: true, resets: 1 })}\n`);
+      const vp = loadVault(dataDir, master, mutations);
+      const result = resetAuditWithArchive(vp);
+      process.stdout.write(`${JSON.stringify(result)}\n`);
     } finally {
       await lock.release();
     }

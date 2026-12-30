@@ -4,12 +4,16 @@ import {
   HEALTH_TOOL,
   OPAQUE_PERMISSION_DENIED,
   TEST_MASTER_PASSPHRASE,
+  WITNESS_EXPECTED_AGGREGATE,
   assertAtLeast,
+  assertBrokenAuditArchive,
+  assertCallOk,
   assertCannotOpenPlain,
   assertDefined,
   assertDistinctDomainKeys,
   assertEncryptedAtRest,
   assertEqual,
+  assertExactAggregate,
   assertLessThan,
   assertNoRawTokensOnDisk,
   assertNoVaultDatabases,
@@ -24,6 +28,7 @@ import {
   describe,
   emptyDomainsPolicy,
   ensureEmptyDataDir,
+  expectArchivedAuditChainInvalid,
   expectAuditChainInvalid,
   expectAuditChainValid,
   expectOpaqueDenial,
@@ -35,9 +40,11 @@ import {
   mintHealthAggregateToken,
   mintMcpToken,
   mutateAuditViaFile,
+  parseAuditResetPayload,
   positiveWitnessHealthRead,
   rawOpaqueErrorCanonical,
   readDbBytes,
+  restartVaultServer,
   revokeToken,
   runTonacle,
   scenarioTest,
@@ -621,6 +628,100 @@ describe("Scenario B — merge-blocking invariants", () => {
           "import-csv message names the path",
         );
         assertNoVaultDatabases(ws.dataDir);
+      });
+    },
+  );
+
+  scenarioTest(
+    "B11 inauthentic audit: refuse with index, archive via reset-audit, serve recovers",
+    async () => {
+      await withVaultSession(async (session) => {
+        const witness = await positiveWitnessHealthRead(session);
+        await withOpenMcp(witness, async () => {
+          await callToolCaptured(witness, "finance_aggregate", { metric: "x" });
+          await expectAuditChainValid({
+            dataDir: session.ws.dataDir,
+            masterKeyFile: session.ws.masterKeyFile,
+          });
+        });
+        await session.server.stop();
+        mutateAuditViaFile(
+          {
+            dataDir: session.ws.dataDir,
+            masterKeyFile: session.ws.masterKeyFile,
+          },
+          "flip-decision",
+        );
+        await expectAuditChainInvalid({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+        });
+        await assertServeRefusesToStart({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+          readyFile: session.ws.readyFile + ".b11-refuse",
+          stderrIncludes: [
+            "audit chain is not authentic",
+            "first broken index:",
+            "Copy the data directory before any recovery action",
+            "Restore a cold backup of the data directory",
+            "tonacle admin reset-audit --acknowledge-loss --data-dir " +
+              session.ws.dataDir +
+              " --master-key-file <key>",
+            "archives the broken audit journal",
+            "domain data is preserved",
+          ],
+        });
+        const reset = await runTonacle([
+          "admin",
+          "reset-audit",
+          "--acknowledge-loss",
+          "--data-dir",
+          session.ws.dataDir,
+          "--master-key-file",
+          session.ws.masterKeyFile,
+        ]);
+        assertEqual(reset.code, 0, "reset-audit on inauthentic chain");
+        const afterReset = await expectAuditChainValid({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+        });
+        assertEqual(afterReset.entries.length >= 1, true, "audit_reset row present");
+        assertDefined(afterReset.entries[0], "audit_reset entry");
+        const resetPayload = parseAuditResetPayload(afterReset.entries[0].token_id);
+        assertEqual(
+          typeof resetPayload["archived_audit_sha256"],
+          "string",
+          "archived_audit_sha256 recorded",
+        );
+        assertEqual(resetPayload["reason"], "chain_broken", "reset reason");
+        assertEqual(
+          typeof resetPayload["first_broken_index"],
+          "number",
+          "first_broken_index recorded",
+        );
+        const archive = assertBrokenAuditArchive({
+          dataDir: session.ws.dataDir,
+          expectedSha256: String(resetPayload["archived_audit_sha256"]),
+        });
+        await expectArchivedAuditChainInvalid({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+          archiveFile: archive,
+        });
+        await restartVaultServer(session);
+        await expectAuditChainValid({
+          dataDir: session.ws.dataDir,
+          masterKeyFile: session.ws.masterKeyFile,
+        });
+        const mcpTok = await mintHealthAggregateToken(session);
+        await withMcpSession(session, mcpTok.token, async (mcp) => {
+          const call = await callToolCaptured(mcp, HEALTH_TOOL, {
+            metric: "heart_rate",
+          });
+          assertCallOk(call);
+          assertExactAggregate(call.result, WITNESS_EXPECTED_AGGREGATE);
+        });
       });
     },
   );

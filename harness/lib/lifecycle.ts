@@ -150,7 +150,7 @@ export async function withTempServer(
 
 /**
  * Serve must exit before ready (mqtt-config refused, inauthentic audit, …).
- * When `stderrIncludes` is set, the refusal stderr must contain that text.
+ * When `stderrIncludes` is set, every listed substring must appear in stderr.
  */
 export async function assertServeRefusesToStart(opts: {
   dataDir: string;
@@ -161,20 +161,25 @@ export async function assertServeRefusesToStart(opts: {
   publicPort?: number;
   containerBindAny?: boolean;
   env?: NodeJS.ProcessEnv;
-  stderrIncludes?: string;
+  stderrIncludes?: string | readonly string[];
 }): Promise<void> {
   try {
     const server = await startServer(opts);
     await server.stop();
   } catch (err) {
     if (err instanceof ServeStartRefusedError) {
-      if (
-        opts.stderrIncludes !== undefined &&
-        !err.stderr.includes(opts.stderrIncludes)
-      ) {
-        throw new Error(
-          `serve refused but stderr missing ${JSON.stringify(opts.stderrIncludes)}: ${err.stderr}`,
-        );
+      const needles =
+        opts.stderrIncludes === undefined
+          ? []
+          : typeof opts.stderrIncludes === "string"
+            ? [opts.stderrIncludes]
+            : opts.stderrIncludes;
+      for (const needle of needles) {
+        if (!err.stderr.includes(needle)) {
+          throw new Error(
+            `serve refused but stderr missing ${JSON.stringify(needle)}: ${err.stderr}`,
+          );
+        }
       }
       return;
     }
