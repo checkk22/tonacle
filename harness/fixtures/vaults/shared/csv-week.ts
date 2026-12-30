@@ -11,6 +11,10 @@ import {
 } from "../../../lib/contract.js";
 import { appendAudit } from "./audit-log.js";
 import { readDomain, writeDomain, type VaultPaths } from "./persist.js";
+import {
+  isReservedAppleHealthSource,
+  normalizeSourceName,
+} from "./source.js";
 import type { FrozenWeekRow, StoredEvent } from "./types.js";
 
 const FLOOR: Record<Domain, IngestEvent["sensitivity"]> = {
@@ -110,10 +114,19 @@ export function importCsv(vp: VaultPaths, domain: Domain, source: string, reques
     appendAudit(vp, "deny", IMPORT_AUDIT_TOKEN_ID);
     throw new Error(`line ${line}: ${reason}`);
   };
-  if (source === "apple-health") {
+  const canonical = normalizeSourceName(source);
+  if (canonical === undefined) {
+    appendAudit(vp, "deny", IMPORT_AUDIT_TOKEN_ID);
+    throw new Error("invalid --source");
+  }
+  if (
+    isReservedAppleHealthSource(canonical) &&
+    vp.mutations.acceptReservedAppleHealthSource !== true
+  ) {
     appendAudit(vp, "deny", IMPORT_AUDIT_TOKEN_ID);
     throw new Error('source "apple-health" is reserved');
   }
+  source = canonical;
   const floor = FLOOR[domain];
   const sensitivity = (RANK.indexOf(requested) > RANK.indexOf(floor) ? requested : floor) as IngestEvent["sensitivity"];
   const store = readDomain(vp, domain);

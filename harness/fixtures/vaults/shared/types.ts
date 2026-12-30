@@ -46,6 +46,13 @@ export type VaultMutations = {
    * origin-tagged as Apple Health derived (targets E3).
    */
   replaceWithoutDerivedOrigin?: boolean;
+  /** Accept reserved source `apple-health` on CSV import (targets E3). */
+  acceptReservedAppleHealthSource?: boolean;
+  /**
+   * Write the `replaced=N` Apple Health audit entry after the domain commit
+   * instead of before (targets E4).
+   */
+  appleHealthReplaceAuditAfterCommit?: boolean;
   /**
    * MQTT: store invalid payloads as zeroed points and skip reject audits
    * (targets scenario F1).

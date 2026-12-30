@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { RESERVED_APPLE_HEALTH_SOURCE } from "./apple-health-source.js";
+import {
+  RESERVED_APPLE_HEALTH_SOURCE,
+  normalizeSourceName,
+} from "./apple-health-source.js";
 import { METRIC_NAME_RE } from "./metric-name.js";
 import { SensitivitySchema } from "./sensitivity.js";
 import { normalizeInstant } from "./time.js";
@@ -77,8 +80,20 @@ export const MqttSubscriptionSchema = z
       .string()
       .min(1)
       .max(128)
-      .refine((s) => s !== RESERVED_APPLE_HEALTH_SOURCE, {
-        message: `source "${RESERVED_APPLE_HEALTH_SOURCE}" is reserved`,
+      .transform((s, ctx) => {
+        const canonical = normalizeSourceName(s);
+        if (canonical === undefined) {
+          ctx.addIssue({ code: "custom", message: "invalid source" });
+          return z.NEVER;
+        }
+        if (canonical === RESERVED_APPLE_HEALTH_SOURCE) {
+          ctx.addIssue({
+            code: "custom",
+            message: `source "${RESERVED_APPLE_HEALTH_SOURCE}" is reserved`,
+          });
+          return z.NEVER;
+        }
+        return canonical;
       }),
     max_rejects_per_window: RateBoundSchema.optional(),
     max_accepts_per_window: RateBoundSchema.optional(),

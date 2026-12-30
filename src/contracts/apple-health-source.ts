@@ -5,6 +5,26 @@
  */
 export const RESERVED_APPLE_HEALTH_SOURCE = "apple-health" as const;
 
+/** Allowed source alphabet after NFKC + trim + lowercase. */
+export const SOURCE_NAME_RE = /^[a-z0-9._-]+$/;
+
+export const MAX_SOURCE_NAME_LENGTH = 128;
+
+/**
+ * Canonical source form: Unicode NFKC, trim, lowercase.
+ * Returns undefined when the result is empty, too long, or outside
+ * `[a-z0-9._-]`.
+ */
+export function normalizeSourceName(source: string): string | undefined {
+  const normalized = source.normalize("NFKC").trim().toLowerCase();
+  if (normalized.length === 0 || normalized.length > MAX_SOURCE_NAME_LENGTH) {
+    return undefined;
+  }
+  if (!SOURCE_NAME_RE.test(normalized)) return undefined;
+  return normalized;
+}
+
+/** True when the canonical form is the reserved Apple Health source. */
 export function isReservedAppleHealthSource(source: string): boolean {
-  return source === RESERVED_APPLE_HEALTH_SOURCE;
+  return normalizeSourceName(source) === RESERVED_APPLE_HEALTH_SOURCE;
 }

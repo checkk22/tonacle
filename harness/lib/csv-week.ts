@@ -75,6 +75,13 @@ export function assertImportRejected(res: CliResult, line: number, reason: strin
   }
 }
 
+/** CSV import refused before any row (reserved / invalid source). */
+export function assertImportSourceRejected(res: CliResult, reason: string): void {
+  if (res.code === 0 || res.code === null || res.stdout !== "" || res.stderr !== `${reason}\n`) {
+    throw new Error(`expected CSV source rejection (${reason}); got ${res.code}: ${res.stdout}${res.stderr}`);
+  }
+}
+
 export function assertNoCsvLeak(session: VaultSession, extra: string, needles: readonly string[]): void {
   const blob = [session.server.stdout, session.server.stderr, ...session.rawMcpBodies, extra].join("\n");
   for (const needle of needles) {

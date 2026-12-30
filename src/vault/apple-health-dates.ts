@@ -16,6 +16,12 @@ export type AppleInstant = {
   readonly utcOffsetMinutes: number;
 };
 
+/** ±14:00 — ExportDate offsets outside this range are refused. */
+export const MAX_EXPORT_DATE_OFFSET_MINUTES = 14 * 60;
+
+/** Clock skew allowed when accepting an ExportDate (`now + 5 min`). */
+export const EXPORT_DATE_FUTURE_SLACK_MS = 5 * 60 * 1000;
+
 /** Parse an Apple Health `startDate` / `endDate` / `ExportDate`. */
 export function parseAppleHealthInstant(value: string): AppleInstant | undefined {
   const m = APPLE_DATE.exec(value);
@@ -39,6 +45,24 @@ export function parseAppleHealthInstant(value: string): AppleInstant | undefined
   const utcOffsetMinutes =
     (sign === "-" ? -1 : 1) * (Number(hh) * 60 + Number(mm));
   return { utc, localDay: day, utcOffsetMinutes };
+}
+
+/**
+ * Parse ExportDate and refuse offsets outside ±14:00.
+ * Sample `startDate` / `endDate` keep the generic parser.
+ */
+export function parseAppleHealthExportDate(value: string): AppleInstant | undefined {
+  const parsed = parseAppleHealthInstant(value);
+  if (parsed === undefined) return undefined;
+  if (Math.abs(parsed.utcOffsetMinutes) > MAX_EXPORT_DATE_OFFSET_MINUTES) {
+    return undefined;
+  }
+  return parsed;
+}
+
+/** True when ExportDate is strictly after `now + 5 min`. */
+export function exportDateIsFuture(exportAt: string, now: Date): boolean {
+  return Date.parse(exportAt) > now.getTime() + EXPORT_DATE_FUTURE_SLACK_MS;
 }
 
 /** Parse to canonical UTC only (legacy helper). */

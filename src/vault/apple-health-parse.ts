@@ -16,7 +16,10 @@ import {
   type AppleHealthType,
   type MetricKind,
 } from "./apple-health-mapping.js";
-import { parseAppleHealthInstant } from "./apple-health-dates.js";
+import {
+  parseAppleHealthExportDate,
+  parseAppleHealthInstant,
+} from "./apple-health-dates.js";
 
 /** 2 GiB — real watch exports commonly land between 0.5–2 GiB. */
 export const MAX_APPLE_HEALTH_BYTES = 2 * 1024 * 1024 * 1024;
@@ -375,6 +378,7 @@ export async function streamAppleHealthExport(
   let bytes = 0;
   let exportAt: string | undefined;
   let exportLocalDay: string | undefined;
+  let exportDateCount = 0;
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -413,15 +417,25 @@ export async function streamAppleHealthExport(
     };
     saxParser.onopentag = (node) => {
       if (node.name === "ExportDate") {
+        exportDateCount += 1;
+        if (exportDateCount > 1) {
+          fail(new AppleHealthImportError("multiple ExportDate"));
+          return;
+        }
         const raw = node.attributes["value"];
         const value = typeof raw === "string" ? raw : raw !== undefined ? String((raw as { value: string }).value) : undefined;
         if (value === undefined) {
           fail(new AppleHealthImportError("ExportDate is required"));
           return;
         }
-        const parsed = parseAppleHealthInstant(value);
-        if (!parsed) {
+        const instant = parseAppleHealthInstant(value);
+        if (!instant) {
           fail(new AppleHealthImportError("ExportDate is required"));
+          return;
+        }
+        const parsed = parseAppleHealthExportDate(value);
+        if (!parsed) {
+          fail(new AppleHealthImportError("ExportDate offset out of range"));
           return;
         }
         exportAt = parsed.utc;

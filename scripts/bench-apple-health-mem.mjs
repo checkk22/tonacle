@@ -88,8 +88,6 @@ async function runOne(n) {
       dataDir,
       "--master-key-file",
       keyFile,
-      "--source",
-      "bench",
       exportFile,
     ];
     process.stderr.write(`importing n=${n}…\n`);

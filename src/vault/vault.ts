@@ -9,7 +9,11 @@ import {
   publishedPointCount,
 } from "../contracts/aggregate.js";
 import type { AuditDecision } from "../contracts/audit.js";
-import { RESERVED_APPLE_HEALTH_SOURCE, isReservedAppleHealthSource } from "../contracts/apple-health-source.js";
+import {
+  RESERVED_APPLE_HEALTH_SOURCE,
+  isReservedAppleHealthSource,
+  normalizeSourceName,
+} from "../contracts/apple-health-source.js";
 import { CLOSED_DOMAINS, DATA_FILES } from "../contracts/domain.js";
 import { CONTROL_DB_FILE } from "../contracts/keys.js";
 import { AggregatePayloadSchema, policyVisibleBounds } from "../contracts/policy.js";
@@ -51,7 +55,7 @@ import {
 } from "./audit.js";
 import { deriveControlKey, openSqlCipher } from "../storage/sqlcipher.js";
 import { AppleHealthDailyRollup } from "./apple-health-daily.js";
-import { utcTodayDay } from "./apple-health-dates.js";
+import { exportDateIsFuture, utcTodayDay } from "./apple-health-dates.js";
 import {
   ingestConflictAuditId,
   ingestConflictRateLimitedAuditId,
@@ -593,8 +597,14 @@ export function openVault(
     const token = verified.token;
     const { token_id } = token;
 
+    // Canonical token source before the (domain, source) budget lookup.
+    const earlySource = normalizeSourceName(token.source);
+    if (earlySource === undefined || isReservedAppleHealthSource(earlySource)) {
+      return deny403(token_id);
+    }
+
     // Bound before body parse: rate limit is per (domain, source), shared by tokens.
-    if (isIngestConflictRateLimited(token.domain, token.source)) {
+    if (isIngestConflictRateLimited(token.domain, earlySource)) {
       return { ok: false, status: 429 };
     }
 
@@ -606,18 +616,28 @@ export function openVault(
     }
     const parsed = IngestEventSchema.safeParse(json);
     if (!parsed.success) return deny403(token_id);
-    const { domain, source, occurred_at, metrics, raw_notes, payload } = parsed.data;
-    if (isReservedAppleHealthSource(source)) return deny403(token_id);
+    const { domain, source: rawSource, occurred_at, metrics, raw_notes, payload } = parsed.data;
+    // Canonical form before import-key and conflict-budget construction.
+    const source = normalizeSourceName(rawSource);
+    const tokenSource = normalizeSourceName(token.source);
+    if (
+      source === undefined ||
+      tokenSource === undefined ||
+      isReservedAppleHealthSource(source) ||
+      isReservedAppleHealthSource(tokenSource)
+    ) {
+      return deny403(token_id);
+    }
     if (
       !isBoundToRequest(verified, requestId) ||
       token.kind !== "ingest" ||
       token.domain !== domain ||
-      token.source !== source
+      tokenSource !== source
     ) {
       return deny403(token_id);
     }
     // Key material comes from the verified token, not the wire `source` alone.
-    const boundSource = token.source;
+    const boundSource = tokenSource;
     const boundDomain = token.domain;
     const sensitivity = applySensitivityFloor(
       boundDomain,
@@ -761,7 +781,9 @@ export function openVault(
       audit.appendNow({ decision, token_id: IMPORT_AUDIT_TOKEN_ID, ts: new Date().toISOString() });
     };
     try {
-      if (isReservedAppleHealthSource(opts.source)) {
+      const source = normalizeSourceName(opts.source);
+      if (source === undefined) throw new CsvImportError("invalid --source");
+      if (isReservedAppleHealthSource(source)) {
         throw new CsvImportError(`source "${RESERVED_APPLE_HEALTH_SOURCE}" is reserved`);
       }
       const domain = CLOSED_DOMAINS.find((d) => d === opts.domain);
@@ -776,7 +798,7 @@ export function openVault(
           kind: "metric",
           id: randomUUID(),
           sensitivity,
-          source: opts.source,
+          source,
           occurred_at,
           fields: { metric, value, ts: occurred_at },
         })),
@@ -802,7 +824,6 @@ export function openVault(
    * unfrozen day may replace (`replaced`). A frozen week never changes (conflict).
    */
   async function importAppleHealth(opts: {
-    source: string;
     file: string;
     skipDedupe?: boolean;
     /**
@@ -810,6 +831,10 @@ export function openVault(
      * Defaults to the vault clock (tests inject a fixed day).
      */
     todayUtcDay?: string;
+    /** Injected clock for ExportDate future checks (tests). */
+    now?: Date;
+    /** Allow an older/equal ExportDate to rewrite derived days. */
+    allowOlderExport?: boolean;
   }) {
     const log = (decision: AuditDecision, token_id = APPLE_HEALTH_AUDIT_TOKEN_ID) => {
       audit.appendNow({
@@ -819,18 +844,18 @@ export function openVault(
       });
     };
     try {
-      if (opts.source.length === 0 || opts.source.length > 128) {
-        throw new AppleHealthImportError("invalid --source");
-      }
       const domain = "health" as const;
+      const source = RESERVED_APPLE_HEALTH_SOURCE;
       const created_at = new Date().toISOString();
-      const todayUtcDay = opts.todayUtcDay ?? utcTodayDay();
+      const now = opts.now ?? new Date();
+      const todayUtcDay = opts.todayUtcDay ?? utcTodayDay(now);
+      const allowOlder = opts.allowOlderExport === true;
       const toEntry = (
         metric: string,
         value: number,
         occurred_at: string,
         sensitivityIn: AppleHealthRow["sensitivity"],
-        derivedDaily?: { localDay: string; exportAt: string },
+        derivedDaily?: { localDay: string; exportAt: string; allowOlder?: boolean },
       ) => {
         const sensitivity = applySensitivityFloor(domain, "metric", sensitivityIn).value;
         return {
@@ -838,7 +863,7 @@ export function openVault(
             id: randomUUID(),
             kind: "metric" as const,
             sensitivity,
-            source: opts.source,
+            source,
             occurred_at,
             payload_json: JSON.stringify({ metric, value, ts: occurred_at }),
             created_at,
@@ -856,6 +881,9 @@ export function openVault(
           parsed = await streamAppleHealthExport(opts.file, (row) => {
             rollup.observe(row);
           });
+          if (exportDateIsFuture(parsed.exportAt, now)) {
+            throw new AppleHealthImportError("ExportDate is in the future");
+          }
           rollup.finalize(
             parsed.exportAt,
             parsed.exportLocalDay,
@@ -871,17 +899,26 @@ export function openVault(
               toEntry(point.metric, point.value, point.occurred_at, point.sensitivity, {
                 localDay: point.localDay,
                 exportAt: parsed!.exportAt,
+                ...(allowOlder ? { allowOlder: true } : {}),
               }),
             );
           }
         },
         () => new AppleHealthImportError("conflicting value for an existing point"),
-        () => log("allow"),
+        (live) => {
+          log("allow");
+          if (live.replaced > 0) {
+            log("allow", `${APPLE_HEALTH_AUDIT_TOKEN_ID}:replaced=${live.replaced}`);
+          }
+          if (live.forced_older > 0) {
+            log(
+              "allow",
+              `${APPLE_HEALTH_AUDIT_TOKEN_ID}:allow-older-export:forced=${live.forced_older}`,
+            );
+          }
+        },
       );
       if (!parsed) throw new AppleHealthImportError("import failed");
-      if (counts.replaced > 0) {
-        log("allow", `${APPLE_HEALTH_AUDIT_TOKEN_ID}:replaced=${counts.replaced}`);
-      }
       return {
         read: parsed.read,
         imported: counts.imported,
@@ -892,7 +929,16 @@ export function openVault(
         deduped: rollup.deduped,
         replaced: counts.replaced,
         stale_export_skipped: counts.stale_export_skipped,
+        manual_point_kept: counts.manual_point_kept,
+        forced_older: counts.forced_older,
         partial_day_excluded: rollup.partial_day_excluded,
+        excluded_days: {
+          stale_export_skipped: counts.stale_export_skipped,
+          manual_point_kept: counts.manual_point_kept,
+          partial_day_excluded: rollup.partial_day_excluded,
+          excluded_frozen: counts.excluded_frozen,
+          forced_older: counts.forced_older,
+        },
       };
     } catch (err) {
       log("deny");

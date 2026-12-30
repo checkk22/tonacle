@@ -77,6 +77,30 @@ describe("admin CLI hardening", () => {
     expect(existsSync(dataDir)).toBe(false);
   });
 
+  it("import-apple-health refuses --source", async () => {
+    const { root, dataDir, masterKeyFile } = workspace();
+    const vault = openVault(dataDir, MASTER);
+    vault.close();
+    const file = path.join(root, "export.xml");
+    writeFileSync(
+      file,
+      `<?xml version="1.0"?>\n<HealthData locale="en_US">\n  <ExportDate value="2024-11-06 12:00:00 +0000"/>\n</HealthData>\n`,
+    );
+    const refused = await runTonacle([
+      "admin",
+      "import-apple-health",
+      "--data-dir",
+      dataDir,
+      "--master-key-file",
+      masterKeyFile,
+      "--source",
+      "montre",
+      file,
+    ]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.stderr).toContain("import-apple-health does not accept --source");
+  });
+
   it("serve with PATH without flock refuses and creates nothing", async () => {
     const { dataDir, masterKeyFile } = workspace();
     const serve = await runTonacle(

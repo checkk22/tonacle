@@ -6,6 +6,10 @@ import mqtt, { type MqttClient } from "mqtt";
 import { normalizeInstant } from "../../../lib/contract.js";
 import { appendAudit } from "./audit-log.js";
 import { readDomain, writeDomain, type VaultPaths } from "./persist.js";
+import {
+  isReservedAppleHealthSource,
+  normalizeSourceName,
+} from "./source.js";
 import type { StoredEvent, VaultMutations } from "./types.js";
 
 const MAX_BYTES = 4 * 1024;
@@ -376,6 +380,12 @@ export function parseFixtureMqttConfig(raw: string): FixtureMqttConfig {
     if (sub.window_ms !== undefined && sub.window_ms < 1_000) {
       throw new Error("window_ms must be at least 1000");
     }
+    const canonical = typeof sub.source === "string" ? normalizeSourceName(sub.source) : undefined;
+    if (canonical === undefined) throw new Error("invalid source");
+    if (isReservedAppleHealthSource(canonical)) {
+      throw new Error('source "apple-health" is reserved');
+    }
+    sub.source = canonical;
   }
   const host = new URL(json.broker.url).hostname.replace(/^\[|\]$/g, "");
   const loopback = host === "127.0.0.1" || host === "::1" || host === "localhost";

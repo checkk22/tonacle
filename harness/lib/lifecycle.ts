@@ -2,9 +2,12 @@
  * Cleanup helpers for harness scenarios.
  * Scenarios must not use try/catch; lifecycle lives here.
  */
-import { closeSync, openSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import { assertExactAggregate } from "./aggregate.js";
-import { WITNESS_EXPECTED_AGGREGATE } from "./contract.js";
+import { CRYPTO, WITNESS_EXPECTED_AGGREGATE } from "./contract.js";
+import { deriveAuditKey } from "./crypto-probe.js";
+import { dbPath } from "./disk.js";
 import { connectMcp, type McpSession } from "./mcp.js";
 import { startServer, type MasterKeyMode } from "./server.js";
 import {
@@ -155,4 +158,59 @@ export async function assertServeRefusesToStart(opts: {
     return;
   }
   throw new Error("serve started but mqtt-config should have been refused");
+}
+
+/**
+ * Hold an exclusive SQLCipher lock on audit.db so the next audit INSERT fails
+ * after busy_timeout. Used to prove domain rollback when audit cannot commit.
+ */
+export async function withAuditWritesBlocked(
+  session: VaultSession,
+  fn: () => Promise<void>,
+): Promise<void> {
+  const master = readFileSync(session.ws.masterKeyFile, "utf8").trim();
+  const keyHex = deriveAuditKey(master).toString("hex");
+  const auditFile = dbPath(session.ws.dataDir, "audit");
+  const script = `
+    import Database from "better-sqlite3-multiple-ciphers";
+    const db = new Database(process.env.TONACLE_AUDIT_LOCK_PATH);
+    db.pragma("cipher='" + process.env.TONACLE_AUDIT_LOCK_CIPHER + "'");
+    db.pragma("key=\\"x'" + process.env.TONACLE_AUDIT_LOCK_KEY + "'\\"");
+    db.pragma("busy_timeout=15000");
+    db.exec("BEGIN IMMEDIATE");
+    process.stdout.write("READY\\n");
+    setInterval(() => {}, 1 << 30);
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      TONACLE_AUDIT_LOCK_PATH: auditFile,
+      TONACLE_AUDIT_LOCK_CIPHER: CRYPTO.cipher,
+      TONACLE_AUDIT_LOCK_KEY: keyHex,
+    },
+  });
+  await new Promise<void>((resolve, reject) => {
+    let buf = "";
+    let ready = false;
+    const timer = setTimeout(() => {
+      reject(new Error("audit lock helper did not become ready"));
+    }, 10_000);
+    child.stdout.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      if (!ready && buf.includes("READY")) {
+        ready = true;
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    child.on("exit", (code) => {
+      if (ready) return;
+      clearTimeout(timer);
+      reject(new Error(`audit lock helper exited before READY (${code})`));
+    });
+  });
+  await runWithCleanup(fn, () => {
+    child.kill("SIGKILL");
+  });
 }

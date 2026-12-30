@@ -23,6 +23,10 @@ import {
   writeMeta,
   type VaultPaths,
 } from "./persist.js";
+import {
+  isReservedAppleHealthSource,
+  normalizeSourceName,
+} from "./source.js";
 import type {
   IngestTokenRecord,
   McpTokenRecord,
@@ -260,13 +264,18 @@ export function mintIngest(
   if (!(CLOSED_DOMAINS as readonly string[]).includes(domain)) {
     throw new Error(`invalid domain ${domain}`);
   }
+  const canonical = normalizeSourceName(source);
+  if (canonical === undefined) throw new Error("invalid source");
+  if (isReservedAppleHealthSource(canonical)) {
+    throw new Error('source "apple-health" is reserved');
+  }
   const { token, token_id } = newToken("ingest");
   const rec: IngestTokenRecord = {
     kind: "ingest",
     token,
     token_id,
     domain: domain as Domain,
-    source,
+    source: canonical,
     revoked: false,
   };
   const meta = readMeta(vp);
@@ -298,7 +307,11 @@ export function ingest(
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
   }
   const now = Date.now();
-  const boundSource = tok.source;
+  const boundSource = normalizeSourceName(tok.source);
+  if (boundSource === undefined || isReservedAppleHealthSource(boundSource)) {
+    appendAudit(vp, "deny", tok.token_id);
+    return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
+  }
   const boundDomain = tok.domain;
   const limitKey = fixtureBucketKey(vp, boundDomain, boundSource, tok.token_id);
   if (
@@ -311,7 +324,12 @@ export function ingest(
     appendAudit(vp, "deny", tok.token_id);
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
   }
-  if (event.source !== tok.source) {
+  const eventSource = normalizeSourceName(event.source);
+  if (
+    eventSource === undefined ||
+    isReservedAppleHealthSource(eventSource) ||
+    eventSource !== boundSource
+  ) {
     appendAudit(vp, "deny", tok.token_id);
     return { status: 403, body: { error: { code: "PERMISSION_DENIED" } } };
   }
