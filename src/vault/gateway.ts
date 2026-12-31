@@ -6,6 +6,7 @@ import type { AuditDecision } from "../contracts/audit.js";
 import { permissionDenied, toWireDenial } from "../contracts/denial.js";
 import { CLOSED_DOMAINS } from "../contracts/domain.js";
 import { AuditStateDesyncError } from "./audit.js";
+import { noteExpiredMcpToken } from "./expired-stderr.js";
 import { freshRequestId, policyEvaluator, type Vault } from "./vault.js";
 
 const toolName = (domain: string) => `${domain}_aggregate`;
@@ -35,6 +36,10 @@ async function dispatch(
   const now = new Date();
   const requestId = freshRequestId();
   const verified = await vault.tokens.verifyMcpToken(rawToken, now, requestId);
+  if (!verified) {
+    const expired = vault.tokens.expiredMcp(rawToken, now);
+    if (expired) noteExpiredMcpToken(expired.token_id, expired.expires_at);
+  }
   const policy = verified?.token.policy;
 
   if (request.method === "tools/list") {

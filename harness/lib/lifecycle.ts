@@ -87,8 +87,9 @@ export async function positiveWitnessHealthRead(session: VaultSession): Promise<
 
 export async function withVaultSession(
   fn: (session: VaultSession) => Promise<void>,
+  env?: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const session = await bootVaultSession();
+  const session = await bootVaultSession(env);
   await runWithCleanup(async () => {
     await fn(session);
     // After the scenario's own assertions, scan every complete raw MCP body.
@@ -142,6 +143,7 @@ export async function withTempServer(
     masterKeyMode?: MasterKeyMode;
     mqttConfigFile?: string;
     env?: NodeJS.ProcessEnv;
+    bin?: string;
   },
   fn: (server: Awaited<ReturnType<typeof startServer>>) => Promise<void>,
 ): Promise<void> {

@@ -206,6 +206,21 @@ export type VaultMutations = {
    * (targets scenario B9 / finding D1).
    */
   unquotedAuditChainDataDir?: boolean;
+  /** rotate-token accepts a wider policy without --allow-widen (targets G7). */
+  allowWidenWithoutFlag?: boolean;
+  /** Aggregate/expiry clock reads TONACLE_TEST_NOW (targets G8). */
+  honorTestNow?: boolean;
+  /** rotate-token ignores a lowered min_bucket_size (targets G7 R1). */
+  ignoreMinBucketWiden?: boolean;
+  /** rotate-token ignores expiry beyond origin duration (targets G9). */
+  ignoreExpiresWiden?: boolean;
+  /**
+   * --allow-widen always audits allow_widen:true without a widen payload
+   * even when the policy did not widen (targets G7 D1).
+   */
+  auditWidenWithoutDiff?: boolean;
+  /** Mint/rotate skips the 90-day expires_at ceiling (targets G10). */
+  ignoreMaxMcpTtl?: boolean;
 };
 
 export type RuntimeAuditExpect = {
@@ -257,6 +272,8 @@ export type McpTokenRecord = {
   token: string;
   token_id: string;
   policy: McpTokenPolicy;
+  /** Server wall clock at mint; never a policy field. */
+  issued_at: string;
   revoked: boolean;
 };
 
@@ -266,6 +283,7 @@ export type IngestTokenRecord = {
   token_id: string;
   domain: Domain;
   source: string;
+  issued_at: string;
   revoked: boolean;
 };
 

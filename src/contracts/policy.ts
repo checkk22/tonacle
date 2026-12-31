@@ -33,6 +33,16 @@ import {
  */
 export const NOT_BEFORE_EPOCH_MONDAY = "1969-12-29T00:00:00.000Z";
 
+/**
+ * Absolute ceiling on MCP token lifetime at mint and rotate.
+ * Renewable with `rotate-token` (each successor gets a fresh server issued_at).
+ */
+export const MAX_MCP_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
+/** Mint/rotate refusal when `expires_at` is beyond {@link MAX_MCP_TOKEN_TTL_MS}. */
+export const MCP_TOKEN_TTL_EXCEEDED =
+  "MCP token expires_at exceeds 90 days; renew with rotate-token";
+
 /** Aligned with harness McpTokenPolicy.mode — no `raw`. */
 export const POLICY_MODES = ["filtered", "aggregate_only"] as const;
 export type PolicyMode = (typeof POLICY_MODES)[number];

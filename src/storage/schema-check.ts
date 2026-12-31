@@ -272,6 +272,7 @@ export function assertControlSchema(db: SealedSqlCipherDb): void {
   if (
     !names.has("tokens") ||
     !names.has("tokens_no_unrevoke") ||
+    !names.has("tokens_issued_at_immutable") ||
     !names.has("audit_anchor")
   ) {
     refuse();

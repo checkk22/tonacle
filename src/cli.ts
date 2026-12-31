@@ -70,6 +70,7 @@ function parse(argv: string[]) {
         "token-id": str,
         "acknowledge-loss": bool,
         "allow-older-export": bool,
+        "allow-widen": bool,
         json: bool,
       },
     });
@@ -122,7 +123,11 @@ const admin: Record<string, AdminFn> = {
   "mint-ingest-token": (v, f) =>
     v.tokens.mintIngest(need(f, "domain"), need(f, "source"), f["expires-at"]),
   "rotate-token": (v, f) =>
-    v.rotateMcpToken(need(f, "token-id"), readPolicy(need(f, "policy-file"))),
+    v.rotateMcpToken(
+      need(f, "token-id"),
+      readPolicy(need(f, "policy-file")),
+      f["allow-widen"] === true,
+    ),
   "revoke-token": (v, f) => {
     v.tokens.revoke(need(f, "token-id"));
     return { ok: true };

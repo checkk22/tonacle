@@ -946,14 +946,21 @@ export function openVault(
   };
 
   /** Atomic mint+revoke with one audit row linking both token ids. */
-  function rotateMcpToken(tokenId: string, policyInput: unknown) {
-    return tokens.rotateMcp(tokenId, policyInput, new Date(), (fromId, toId) => {
-      audit.appendNow({
-        decision: "allow",
-        token_id: rotateAuditTokenId(fromId, toId),
-        ts: new Date().toISOString(),
-      });
-    });
+  function rotateMcpToken(tokenId: string, policyInput: unknown, allowWiden = false) {
+    const now = new Date();
+    return tokens.rotateMcp(
+      tokenId,
+      policyInput,
+      now,
+      (fromId, toId, widen) => {
+        audit.appendNow({
+          decision: "allow",
+          token_id: rotateAuditTokenId(fromId, toId, widen),
+          ts: now.toISOString(),
+        });
+      },
+      allowWiden,
+    );
   }
 
   /**
@@ -1332,7 +1339,7 @@ export function openVault(
     skipDedupe?: boolean;
     /**
      * UTC calendar day `YYYY-MM-DD` used as the closed-day ceiling.
-     * Defaults to the vault clock (tests inject a fixed day).
+     * Defaults to today's UTC calendar day.
      */
     todayUtcDay?: string;
     /** Injected clock for ExportDate future checks (tests). */

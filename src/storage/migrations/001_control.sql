@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS tokens (
   kind TEXT NOT NULL CHECK (kind IN ('mcp', 'ingest')),
   grant_json TEXT NOT NULL,
   expires_at TEXT NOT NULL,
+  issued_at TEXT NOT NULL,
   revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1))
 );
 
@@ -14,6 +15,13 @@ BEFORE UPDATE OF revoked ON tokens
 WHEN OLD.revoked = 1 AND NEW.revoked = 0
 BEGIN
   SELECT RAISE(ABORT, 'revocation is final');
+END;
+
+-- Server mint time; never taken from policy JSON. Rotation duration uses this.
+CREATE TRIGGER IF NOT EXISTS tokens_issued_at_immutable
+BEFORE UPDATE OF issued_at ON tokens
+BEGIN
+  SELECT RAISE(ABORT, 'issued_at is immutable');
 END;
 
 -- Witness of the audit chain tip. Lives in control.db so deleting or rolling

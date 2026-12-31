@@ -24,6 +24,7 @@ import {
   restartVaultServer,
   runTonacle,
   scenarioTest,
+  soonMcpExpiresAt,
   withMcpSession,
   withVaultSession,
   writePolicyFile,
@@ -238,7 +239,7 @@ describe("Scenario D — CSV import and week aggregates", () => {
           min_bucket_size: 5,
           max_sensitivity: "secret",
           granularity: "week",
-          expires_at: "2099-01-01T00:00:00Z",
+          expires_at: soonMcpExpiresAt(),
           allowed_metrics: ["heart_rate"],
           // Wednesday of 2024-W45 — would peel Mon/Tue under a 5-point threshold.
           not_before: "2024-11-06T00:00:00Z",

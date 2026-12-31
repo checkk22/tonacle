@@ -66,6 +66,10 @@ export const SCENARIO_IDS = Object.freeze([
   "G4",
   "G5",
   "G6",
+  "G7",
+  "G8",
+  "G9",
+  "G10",
   "H1",
   "I1",
 ]);
@@ -302,6 +306,42 @@ export const MUTANTS = Object.freeze([
     bin: "dist/harness/fixtures/vaults/mutants/rotate-revoke-outside-txn/cli.js",
     scenarios: ["G5"],
     reason: "MCP call expected success; got denial",
+  },
+  {
+    id: "rotate-widen-without-flag",
+    bin: "dist/harness/fixtures/vaults/mutants/rotate-widen-without-flag/cli.js",
+    scenarios: ["G7"],
+    reason: "rotate-token widen without --allow-widen must be refused",
+  },
+  {
+    id: "honor-test-now",
+    bin: "dist/harness/fixtures/vaults/mutants/honor-test-now/cli.js",
+    scenarios: ["G8"],
+    reason: "Opaque denial expected",
+  },
+  {
+    id: "ignore-min-bucket-widen",
+    bin: "dist/harness/fixtures/vaults/mutants/ignore-min-bucket-widen/cli.js",
+    scenarios: ["G7"],
+    reason: "lowered min_bucket_size without --allow-widen must be refused",
+  },
+  {
+    id: "ignore-expires-widen",
+    bin: "dist/harness/fixtures/vaults/mutants/ignore-expires-widen/cli.js",
+    scenarios: ["G9"],
+    reason: "rotate-token expiry beyond origin duration must be refused",
+  },
+  {
+    id: "audit-widen-without-diff",
+    bin: "dist/harness/fixtures/vaults/mutants/audit-widen-without-diff/cli.js",
+    scenarios: ["G7"],
+    reason: "widen rotate audit records allow_widen and the widen diff",
+  },
+  {
+    id: "ignore-max-mcp-ttl",
+    bin: "dist/harness/fixtures/vaults/mutants/ignore-max-mcp-ttl/cli.js",
+    scenarios: ["G10"],
+    reason: "MCP token expires_at exceeds 90 days must be refused",
   },
   {
     id: "mqtt-store-unknown-state",

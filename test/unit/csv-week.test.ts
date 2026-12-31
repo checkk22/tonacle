@@ -35,7 +35,7 @@ const weekPolicy = {
   min_bucket_size: 5,
   max_sensitivity: "secret" as const,
   granularity: "week" as const,
-  expires_at: "2099-01-01T00:00:00Z",
+  expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
   allowed_metrics: ["m"],
   not_before: "1969-12-29T00:00:00Z",
 };

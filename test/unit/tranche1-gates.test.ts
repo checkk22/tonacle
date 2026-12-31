@@ -19,7 +19,7 @@ const policy = {
   min_bucket_size: 5,
   max_sensitivity: "top_secret" as const,
   granularity: "all" as const,
-  expires_at: "2099-01-01T00:00:00Z",
+  expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
   allowed_metrics: ["steps"],
   not_before: "1969-12-29T00:00:00Z",
 };
@@ -73,10 +73,11 @@ const call = (token: string) =>
 
 describe("tokens", () => {
   it("rejects a token once it expires, including one verified earlier", async () => {
-    const { token } = vault.tokens.mintMcp(policy);
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const { token } = vault.tokens.mintMcp({ ...policy, expires_at: expiresAt });
     const at = (iso: string) => vault.tokens.verifyMcpToken(token, new Date(iso), freshRequestId());
-    expect(await at("2098-12-31T23:59:59Z")).not.toBeNull();
-    expect(await at("2099-01-01T00:00:00Z")).toBeNull();
+    expect(await at(new Date(Date.parse(expiresAt) - 1_000).toISOString())).not.toBeNull();
+    expect(await at(expiresAt)).toBeNull();
 
     const ingest = vault.tokens.mintIngest("health", "s", "2099-01-01T00:00:00Z");
     const later = new Date("2099-01-02T00:00:00Z");

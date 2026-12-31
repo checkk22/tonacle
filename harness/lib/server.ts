@@ -31,8 +31,14 @@ export async function startServer(opts: {
   containerBindAny?: boolean;
   masterKeyMode?: MasterKeyMode;
   mqttConfigFile?: string;
-  /** Extra env for the serve child (e.g. forbidden master-key refusal tests). */
+  /**
+   * Extra env for the serve child (e.g. LD_PRELOAD/FAKETIME, forbidden
+   * master-key refusal tests, or fixture-only TONACLE_TEST_DELAY_MQTT_STOP_MS).
+   * Product binaries never read TONACLE_TEST_*.
+   */
   env?: NodeJS.ProcessEnv;
+  /** Override TONACLE_BIN for this serve only (e.g. mqtt-stop-delay fixture). */
+  bin?: string;
 }): Promise<RunningServer> {
   const bind = opts.bind ?? "127.0.0.1";
   const listenPort = opts.listenPort ?? 0;
@@ -69,7 +75,7 @@ export async function startServer(opts: {
     stdinPayload = `${mode.passphrase}\n`;
   }
 
-  const { command, args } = tonacleCommand(serveArgs);
+  const { command, args } = tonacleCommand(serveArgs, opts.bin);
 
   for (const a of args) {
     if (a.includes("test-master-passphrase") || a.includes("NOT-FOR-PRODUCTION")) {

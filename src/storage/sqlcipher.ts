@@ -43,6 +43,8 @@ export type TokenRow = {
   kind: "mcp" | "ingest";
   grant_json: string;
   expires_at: string;
+  /** Server wall clock at mint; never a policy field. */
+  issued_at: string;
   revoked: number;
 };
 
@@ -1071,15 +1073,15 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     insertToken(row): void {
       raw
         .prepare(
-          `INSERT INTO tokens (token_id, token_hash, kind, grant_json, expires_at, revoked)
-           VALUES (@token_id, @token_hash, @kind, @grant_json, @expires_at, @revoked)`,
+          `INSERT INTO tokens (token_id, token_hash, kind, grant_json, expires_at, issued_at, revoked)
+           VALUES (@token_id, @token_hash, @kind, @grant_json, @expires_at, @issued_at, @revoked)`,
         )
         .run(row);
     },
     findTokenByHash(tokenHash): TokenRow | undefined {
       return raw
         .prepare(
-          `SELECT token_id, token_hash, kind, grant_json, expires_at, revoked
+          `SELECT token_id, token_hash, kind, grant_json, expires_at, issued_at, revoked
            FROM tokens WHERE token_hash = ?`,
         )
         .get(tokenHash) as TokenRow | undefined;
@@ -1087,7 +1089,7 @@ function seal(raw: RawDb): SealedSqlCipherDb {
     findTokenById(tokenId): TokenRow | undefined {
       return raw
         .prepare(
-          `SELECT token_id, token_hash, kind, grant_json, expires_at, revoked
+          `SELECT token_id, token_hash, kind, grant_json, expires_at, issued_at, revoked
            FROM tokens WHERE token_id = ?`,
         )
         .get(tokenId) as TokenRow | undefined;

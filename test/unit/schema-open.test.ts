@@ -164,6 +164,11 @@ describe("vault open refuses a mismatched on-disk schema", () => {
         key: deriveControlKey(MASTER),
         trigger: "tokens_no_unrevoke",
       },
+      {
+        file: CONTROL_DB_FILE,
+        key: deriveControlKey(MASTER),
+        trigger: "tokens_issued_at_immutable",
+      },
     ];
     for (const item of cases) {
       const vaultDir = freshVault();
