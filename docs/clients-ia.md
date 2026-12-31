@@ -65,7 +65,7 @@ Règles :
 - `granularity: "week"` (ou `"all"` si vous acceptez le total, sans min/max)
 - `allowed_metrics` minimal (ex. seulement `heart_rate`)
 - `not_before` = lundi `00:00:00.000` UTC — pour la démo : **`2024-11-04T00:00:00.000Z`** (lundi de `2024-W45`)
-- `expires_at` : **90 jours maximum, renouvelable avec `rotate-token`** (le serveur refuse au-delà à mint et à rotation, même avec `--allow-widen`).
+- `expires_at` : le serveur refuse tout `expires_at` au-delà de 90 jours, au mint et à la rotation ; renouvelle avec `rotate-token`.
 
 ```bash
 # expires_at = maintenant + 7 jours (≤ 90 jours)
@@ -236,7 +236,7 @@ Si la **clé maître** a pu fuir : nouvelle clé + nouveau volume (l’ancien vo
 
 - [ ] Étape 0 : import → `{"imported":17,...}` (ou `skipped:17` au rejeu)
 - [ ] `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/ingest` → `405`
-- [ ] Jeton minté avec `aggregate_only`, `not_before` démo, `expires_at` ≤ 90 jours (plafond serveur = #30)
+- [ ] Jeton minté avec `aggregate_only`, `not_before` démo, `expires_at` ≤ 90 jours (refus serveur au-delà, mint et rotation)
 - [ ] `mkdir -p ~/.cursor` ; `mcp.json` créé seulement s’il n’existait pas ; mode `0600` ; **pas** de `.cursor/mcp.json` de projet avec le jeton
 - [ ] Cursor : `health_aggregate` ; `heart_rate` → semaines W45–W47 ; `steps` → refus opaque
 - [ ] Conscience : ce compte est probablement dans `docker` (= root) — **pas** pour de vraies données
