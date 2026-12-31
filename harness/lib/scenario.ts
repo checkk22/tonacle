@@ -67,6 +67,7 @@ export {
   withMcpSession,
   withOpenFd,
   withOpenMcp,
+  assertServeLockUnavailable,
   assertServeRefusesToStart,
   withTempServer,
   withAuditWritesBlocked,

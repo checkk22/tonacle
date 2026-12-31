@@ -30,16 +30,17 @@ function readyPath(): string {
   );
 }
 
-function resolveFlockBinary(): string | undefined {
-  const pathEnv = process.env["PATH"] ?? "";
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (dir === "") continue;
-    const candidate = path.join(dir, "flock");
+const FLOCK_BINARIES = Object.freeze(["/usr/bin/flock", "/bin/flock"]);
+
+function resolveFlockBinary(
+  candidates: readonly string[] = FLOCK_BINARIES,
+): string | undefined {
+  for (const candidate of candidates) {
     try {
       accessSync(candidate, constants.X_OK);
       return candidate;
     } catch {
-      // try next PATH entry
+      // try next candidate
     }
   }
   return undefined;
@@ -107,7 +108,13 @@ async function hold(
 
   const readyFile = readyPath();
   const ready = readyFile.replace(/"/g, "");
-  const args = ["--exclusive", "--nonblock", dataDir, "-c", `printf x > "${ready}"; cat >/dev/null`];
+  const args = [
+    "--exclusive",
+    "--nonblock",
+    dataDir,
+    "-c",
+    `/usr/bin/printf x > "${ready}"; exec /bin/cat >/dev/null`,
+  ];
   let spawnFailed = false;
   const child = spawn(flockBin, args, {
     stdio: ["pipe", "ignore", "ignore"],

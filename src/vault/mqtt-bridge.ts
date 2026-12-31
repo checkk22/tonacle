@@ -344,10 +344,20 @@ export function startMqttBridge(config: MqttConfig, handlers: MqttBridgeHandlers
       const c = client;
       client = undefined;
       if (!c) return;
+      // Wait for TCP close (not just writable end) so a broker that delays
+      // FIN keeps serve mid-stop — F5 flock proof without any env hook.
       await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, 2_000);
         detach(c);
-        c.end(true, {}, () => resolve());
-        setTimeout(resolve, 2_000);
+        c.once("close", finish);
+        c.end(false, {}, () => undefined);
       });
     },
   };

@@ -246,7 +246,7 @@ export const MUTANTS = Object.freeze([
     id: "serve-flock-first",
     bin: "dist/harness/fixtures/vaults/mutants/serve-flock-first/cli.js",
     scenarios: ["F5"],
-    reason: "reset-audit must be refused while serve still holds the flock",
+    reason: "second serve acquired the flock while the first was still stopping",
   },
   {
     id: "mqtt-crash-on-audit-fail",
@@ -438,6 +438,149 @@ export const MUTANTS = Object.freeze([
   },
 ]);
 
+/**
+ * Source-level env-escape mutants. Killed by test/unit/no-env-escape.test.ts
+ * (TypeScript AST scan) — not by harness scenarios. Each fixture must fail
+ * the scan for the declared reason / needle.
+ *
+ * @typedef {{
+ *   id: string,
+ *   fixture: string,
+ *   reason: string,
+ *   needle: string,
+ * }} EnvAccessMutant
+ */
+
+/** @type {readonly EnvAccessMutant[]} */
+export const ENV_ACCESS_MUTANTS = Object.freeze([
+  {
+    id: "env-alias-process",
+    fixture: "test/fixtures/env-access-mutants/alias-process.ts",
+    reason:
+      "process used as a value is forbidden; only process.<member> (except bare process.env) is allowed",
+    needle: "process used as a value is forbidden",
+  },
+  {
+    id: "env-indirect-default",
+    fixture: "test/fixtures/env-access-mutants/indirect-default.ts",
+    reason:
+      "bare process.env reference is forbidden; only process.env.KEY or process.env[\"KEY\"] on the whitelist is allowed",
+    needle: "bare process.env reference is forbidden",
+  },
+  {
+    id: "env-globalthis-process",
+    fixture: "test/fixtures/env-access-mutants/globalthis-process.ts",
+    reason: "globalThis.process is forbidden",
+    needle: "globalThis.process is forbidden",
+  },
+  {
+    id: "env-import-env",
+    fixture: "test/fixtures/env-access-mutants/import-env.ts",
+    reason: 'import from "node:process" is forbidden',
+    needle: "import from \"node:process\" is forbidden",
+  },
+  {
+    id: "env-create-require",
+    fixture: "test/fixtures/env-access-mutants/create-require.ts",
+    reason: "createRequire is forbidden in product sources",
+    needle: "createRequire is forbidden",
+  },
+  {
+    id: "env-module-create-require",
+    fixture: "test/fixtures/env-access-mutants/module-create-require.ts",
+    reason: "createRequire is forbidden in product sources",
+    needle: "createRequire is forbidden",
+  },
+  {
+    id: "env-dynamic-import-node-process",
+    fixture: "test/fixtures/env-access-mutants/dynamic-import-node-process.ts",
+    reason: 'import("node:process") is forbidden',
+    needle: 'import("node:process") is forbidden',
+  },
+  {
+    id: "env-dynamic-import-concat",
+    fixture: "test/fixtures/env-access-mutants/dynamic-import-concat.ts",
+    reason:
+      "import() only allowed with a string literal specifier (no concatenation or template expressions)",
+    needle: "import() only allowed with a string literal",
+  },
+  {
+    id: "env-get-builtin-module",
+    fixture: "test/fixtures/env-access-mutants/get-builtin-module.ts",
+    reason:
+      "process.getBuiltinModule is not on the process member whitelist",
+    needle: "process.getBuiltinModule is not on the process member whitelist",
+  },
+  {
+    id: "env-eval-process",
+    fixture: "test/fixtures/env-access-mutants/eval-process.ts",
+    reason: "eval is forbidden in product sources",
+    needle: "eval is forbidden",
+  },
+  {
+    id: "env-new-function",
+    fixture: "test/fixtures/env-access-mutants/new-function.ts",
+    reason: "new Function is forbidden in product sources",
+    needle: "new Function is forbidden",
+  },
+  {
+    id: "env-globalthis-dynamic-key",
+    fixture: "test/fixtures/env-access-mutants/globalthis-dynamic-key.ts",
+    reason:
+      "globalThis[...] with a non-literal key is forbidden",
+    needle: "with a non-literal key is forbidden",
+  },
+  {
+    id: "env-evil-mjs",
+    fixture: "test/fixtures/env-access-mutants/evil-mjs.mjs",
+    reason: 'import("node:process") is forbidden',
+    needle: 'import("node:process") is forbidden',
+  },
+  {
+    id: "env-process-as-main-module",
+    fixture: "test/fixtures/env-access-mutants/process-as-main-module.ts",
+    reason: "process.mainModule is not on the process member whitelist",
+    needle: "process.mainModule is not on the process member whitelist",
+  },
+]);
+
+/**
+ * Fail closed if an env-access mutant fixture is missing or the table drifts.
+ * @param {string} [repoRoot]
+ * @returns {{ ok: true } | { ok: false, errors: string[] }}
+ */
+export function validateEnvAccessMutants(repoRoot = root) {
+  const errors = [];
+  const seen = new Set();
+  if (ENV_ACCESS_MUTANTS.length === 0) {
+    errors.push("ENV_ACCESS_MUTANTS table is empty");
+  }
+  for (const mutant of ENV_ACCESS_MUTANTS) {
+    if (!mutant.id) errors.push("env-access mutant missing id");
+    if (seen.has(mutant.id)) errors.push(`duplicate env-access mutant id: ${mutant.id}`);
+    seen.add(mutant.id);
+    if (!mutant.fixture || !mutant.reason || !mutant.needle) {
+      errors.push(`env-access mutant ${mutant.id} missing fixture/reason/needle`);
+    }
+    const fixturePath = path.join(repoRoot, mutant.fixture ?? "");
+    if (!existsSync(fixturePath)) {
+      errors.push(`env-access mutant ${mutant.id}: missing fixture ${mutant.fixture}`);
+    }
+  }
+  const fixturesDir = path.join(repoRoot, "test/fixtures/env-access-mutants");
+  const fixtureExts = [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"];
+  if (existsSync(fixturesDir)) {
+    for (const name of readdirSync(fixturesDir).sort()) {
+      if (!fixtureExts.some((ext) => name.endsWith(ext))) continue;
+      const rel = `test/fixtures/env-access-mutants/${name}`;
+      if (!ENV_ACCESS_MUTANTS.some((m) => m.fixture === rel)) {
+        errors.push(`on-disk env-access fixture "${rel}" is not in ENV_ACCESS_MUTANTS`);
+      }
+    }
+  }
+  return errors.length === 0 ? { ok: true } : { ok: false, errors };
+}
+
 /** CI shard count — keep in sync with .github/workflows/verify.yml matrix.shard. */
 export const MUTANT_SHARD_COUNT = 7;
 
@@ -523,6 +666,8 @@ export function titleToScenarioId(title) {
 export function validateMutationMatrix(repoRoot = root) {
   const errors = [];
   errors.push(...workflowShardMatrixErrors(repoRoot));
+  const envAccess = validateEnvAccessMutants(repoRoot);
+  if (!envAccess.ok) errors.push(...envAccess.errors);
   const scenariosDir = path.join(repoRoot, "harness/scenarios");
   if (!existsSync(scenariosDir)) {
     errors.push(`missing harness scenarios dir ${scenariosDir}`);

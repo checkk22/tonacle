@@ -501,8 +501,18 @@ export function startFixtureMqttBridge(
       client = undefined;
       if (!c) return;
       await new Promise<void>((resolve) => {
-        c.end(true, {}, () => resolve());
-        setTimeout(resolve, 1_000);
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, 2_000);
+        c.removeAllListeners();
+        c.on("error", () => undefined);
+        c.once("close", finish);
+        c.end(false, {}, () => undefined);
       });
     },
   };

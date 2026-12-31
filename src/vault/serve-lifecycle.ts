@@ -39,11 +39,3 @@ export function createServeLifecycle(): ServeLifecycle {
     },
   };
 }
-
-/** Optional test-only delay before MQTT bridge stop (harness race window). */
-export function mqttStopDelayMs(): number {
-  const raw = process.env["TONACLE_TEST_DELAY_MQTT_STOP_MS"];
-  if (raw === undefined || raw === "") return 0;
-  if (!/^\d+$/.test(raw)) return 0;
-  return Number(raw);
-}

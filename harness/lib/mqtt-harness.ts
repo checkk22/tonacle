@@ -2,7 +2,12 @@
  * Black-box MQTT helpers for harness scenarios (aedes broker + mqtt.js client).
  * Product modules are never imported.
  */
-import { createServer, type Server, type Socket } from "node:net";
+import {
+  createConnection,
+  createServer,
+  type Server,
+  type Socket,
+} from "node:net";
 import { symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Aedes } from "aedes";
@@ -116,6 +121,16 @@ type TrackedServer = {
   destroyClients: () => void;
 };
 
+export type MqttBrokerOptions = {
+  /**
+   * When set, vault clients connect through a half-open TCP proxy that delays
+   * sending FIN back by this many ms after the client starts closing. Product
+   * MQTT stop waits on stream `close`, so F5 can prove the serve flock stays
+   * held during a slowed MQTT stop — no product env hook, no fixture vault.
+   */
+  disconnectDelayMs?: number;
+};
+
 async function listenTcp(broker: Aedes, host: string, port: number): Promise<TrackedServer> {
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
@@ -143,7 +158,72 @@ async function listenTcp(broker: Aedes, host: string, port: number): Promise<Tra
   };
 }
 
-export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHandle> {
+/**
+ * Proxy in front of the real broker: allowHalfOpen so a client FIN does not
+ * immediately complete the client's close; reply FIN after delayMs.
+ */
+async function listenDisconnectDelayProxy(
+  host: string,
+  upstreamPort: number,
+  delayMs: number,
+): Promise<TrackedServer> {
+  const sockets = new Set<Socket>();
+  const server = createServer({ allowHalfOpen: true }, (clientSock) => {
+    sockets.add(clientSock);
+    const upstream = createConnection({
+      host,
+      port: upstreamPort,
+      allowHalfOpen: true,
+    });
+    sockets.add(upstream);
+    const drop = (s: Socket) => {
+      sockets.delete(s);
+    };
+    clientSock.on("close", () => drop(clientSock));
+    upstream.on("close", () => drop(upstream));
+    clientSock.on("error", () => undefined);
+    upstream.on("error", () => undefined);
+    // end:false — otherwise pipe would FIN the peer immediately and defeat the delay.
+    clientSock.pipe(upstream, { end: false });
+    upstream.pipe(clientSock, { end: false });
+    let closing = false;
+    const closeBoth = () => {
+      if (closing) return;
+      closing = true;
+      setTimeout(() => {
+        clientSock.end();
+        upstream.end();
+        setTimeout(() => {
+          clientSock.destroy();
+          upstream.destroy();
+        }, 50);
+      }, delayMs);
+    };
+    clientSock.on("end", closeBoth);
+    upstream.on("end", closeBoth);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  return {
+    server,
+    destroyClients: () => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      sockets.clear();
+    },
+  };
+}
+
+export async function startMqttBroker(
+  host = "127.0.0.1",
+  opts: MqttBrokerOptions = {},
+): Promise<MqttBrokerHandle> {
   const broker = new Aedes();
   await broker.listen();
   let subscribers = 0;
@@ -157,15 +237,25 @@ export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHan
     if (client?.id) publisherIds.add(client.id);
   });
   let tracked = await listenTcp(broker, host, 0);
-  const address = tracked.server.address();
-  if (!address || typeof address === "string") {
+  const innerAddress = tracked.server.address();
+  if (!innerAddress || typeof innerAddress === "string") {
     throw new Error("mqtt broker bind failed");
   }
-  const port = address.port;
-  const url = `mqtt://${host}:${port}`;
+  const delayMs = opts.disconnectDelayMs ?? 0;
+  let proxy: TrackedServer | undefined;
+  let publicPort = innerAddress.port;
+  if (delayMs > 0) {
+    proxy = await listenDisconnectDelayProxy(host, innerAddress.port, delayMs);
+    const proxyAddress = proxy.server.address();
+    if (!proxyAddress || typeof proxyAddress === "string") {
+      throw new Error("mqtt disconnect-delay proxy bind failed");
+    }
+    publicPort = proxyAddress.port;
+  }
+  const url = `mqtt://${host}:${publicPort}`;
 
   return {
-    port,
+    port: publicPort,
     url,
     waitForSubscriber: () =>
       waitUntil(() => subscribers > 0, { timeoutMs: 15_000, label: "mqtt subscriber" }),
@@ -175,19 +265,34 @@ export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHan
     publisherIds: () => [...publisherIds],
     subscriberIds: () => [...subscriberIds],
     pause: async () => {
+      // F5 delay-proxy brokers are never paused; destroy proxy first if present.
+      proxy?.destroyClients();
       tracked.destroyClients();
+      if (proxy) {
+        await new Promise<void>((resolve, reject) => {
+          proxy!.server.close((err) => (err ? reject(err) : resolve()));
+        });
+        proxy = undefined;
+      }
       await new Promise<void>((resolve, reject) => {
         tracked.server.close((err) => (err ? reject(err) : resolve()));
       });
     },
     resume: async () => {
-      tracked = await listenTcp(broker, host, port);
+      tracked = await listenTcp(broker, host, innerAddress.port);
+      // Delay proxy is F5-only and not used with pause/resume (F1).
     },
     stop: async () => {
+      proxy?.destroyClients();
       tracked.destroyClients();
       await new Promise<void>((resolve) => {
         broker.close(() => resolve());
       });
+      if (proxy) {
+        await new Promise<void>((resolve) => {
+          proxy!.server.close(() => resolve());
+        });
+      }
       await new Promise<void>((resolve) => {
         tracked.server.close(() => resolve());
       });
@@ -197,8 +302,9 @@ export async function startMqttBroker(host = "127.0.0.1"): Promise<MqttBrokerHan
 
 export async function withMqttBroker(
   fn: (broker: MqttBrokerHandle) => Promise<void>,
+  opts: MqttBrokerOptions = {},
 ): Promise<void> {
-  const broker = await startMqttBroker();
+  const broker = await startMqttBroker("127.0.0.1", opts);
   await runWithCleanup(() => fn(broker), () => broker.stop());
 }
 

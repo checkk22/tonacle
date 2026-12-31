@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CONTROL_DB_FILE } from "../../src/contracts/keys.js";
 import {
   acquireServeLock,
+  resolveFlockBinary,
   SERVE_LOCK_FILE,
   tryAcquireExclusiveServeLock,
 } from "../../src/vault/serve-lock.js";
@@ -77,21 +78,8 @@ describe("exclusive directory flock for serve/reset", () => {
     expect(existsSync(dir)).toBe(false);
   });
 
-  it("missing flock binary throws serve lock unavailable without mkdir", async () => {
-    dir = path.join(tmpdir(), `tonacle-flock-enoent-${Date.now()}`);
-    const emptyBin = mkdtempSync(path.join(tmpdir(), "tonacle-empty-path-"));
-    const previous = process.env["PATH"];
-    process.env["PATH"] = emptyBin;
-    try {
-      expect(existsSync(dir)).toBe(false);
-      await expect(acquireServeLock(dir)).rejects.toThrow(/serve lock unavailable/);
-      expect(existsSync(dir)).toBe(false);
-      await expect(tryAcquireExclusiveServeLock(dir)).rejects.toThrow(
-        /serve lock unavailable/,
-      );
-    } finally {
-      process.env["PATH"] = previous;
-      rmSync(emptyBin, { recursive: true, force: true });
-    }
+  it("missing flock candidates resolve to undefined (no PATH / env lookup)", () => {
+    expect(resolveFlockBinary(["/nonexistent/tonacle-flock"])).toBeUndefined();
+    expect(resolveFlockBinary([])).toBeUndefined();
   });
 });

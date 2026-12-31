@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { setTimeout as delay } from "node:timers/promises";
 import type { MasterKeySource } from "./contracts/keys.js";
 import {
   assertHttpBind,
@@ -13,10 +12,7 @@ import {
 import { keyProvider } from "./vault/keys.js";
 import { startMqttBridge, type MqttBridge } from "./vault/mqtt-bridge.js";
 import { readMqttConfigFile } from "./vault/mqtt-config-file.js";
-import {
-  createServeLifecycle,
-  mqttStopDelayMs,
-} from "./vault/serve-lifecycle.js";
+import { createServeLifecycle } from "./vault/serve-lifecycle.js";
 import {
   acquireServeLock,
   tryAcquireExclusiveServeLock,
@@ -308,8 +304,6 @@ async function main(argv: string[]): Promise<void> {
       life.push({
         name: "mqtt",
         release: async () => {
-          const wait = mqttStopDelayMs();
-          if (wait > 0) await delay(wait);
           if (mqttBridge) await mqttBridge.stop();
         },
       });

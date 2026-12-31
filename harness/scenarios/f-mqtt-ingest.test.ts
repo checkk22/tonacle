@@ -13,6 +13,7 @@ import {
   assertIncludes,
   assertLessThan,
   assertNotEqual,
+  assertServeLockUnavailable,
   assertServeRefusesToStart,
   callToolCaptured,
   countDecisions,
@@ -39,10 +40,10 @@ import {
   publishMqttRaw,
   publishMqttRawBurst,
   publishMqttWitnessSeries,
-  runTonacle,
   scenarioTest,
   seedHomeStatePoints,
   waitForServeExit,
+  waitUntil,
   withMcpSession,
   withMqttBroker,
   withTempServer,
@@ -582,45 +583,55 @@ describe("Scenario F — MQTT ingest bridge", () => {
   });
 
   scenarioTest(
-    "F5: reset-audit refused during slowed MQTT stop while flock still held",
+    "F5: second serve refused during slowed MQTT stop while flock still held",
     async () => {
-      await withMqttBroker(async (broker) => {
-        await withWorkspace(async (ws) => {
-          const config = healthMqttConfig(broker.url);
-          const mqttFile = writeMqttConfigFile(ws.root, config);
-          await withTempServer(
-            {
-              dataDir: ws.dataDir,
-              masterKeyFile: ws.masterKeyFile,
-              readyFile: ws.readyFile,
-              mqttConfigFile: mqttFile,
-              env: { TONACLE_TEST_DELAY_MQTT_STOP_MS: "1500" },
-            },
-            async (server) => {
-              await broker.waitForSubscriber();
-              assertDefined(server.process.pid, "serve pid");
-              server.process.kill("SIGTERM");
-              await delay(200);
-              assertEqual(server.process.exitCode, null, "serve still stopping");
-              const reset = await runTonacle([
-                "admin",
-                "reset-audit",
-                "--data-dir",
-                ws.dataDir,
-                "--master-key-file",
-                ws.masterKeyFile,
-                "--acknowledge-loss",
-              ]);
-              assertEqual(
-                reset.stderr.includes("refuse reset-audit while serve is running"),
-                true,
-                "reset-audit must be refused while serve still holds the flock",
-              );
-              assertNotEqual(reset.code, 0, "reset-audit exit must be non-zero");
-            },
-          );
-        });
-      });
+      // Broker delays TCP close ~1s so product MQTT end(false) keeps the flock
+      // held — tests dist/src/cli.js (or TONACLE_BIN), never a delay fixture vault.
+      await withMqttBroker(
+        async (broker) => {
+          await withWorkspace(async (ws) => {
+            const config = healthMqttConfig(broker.url);
+            const mqttFile = writeMqttConfigFile(ws.root, config);
+            const probeReady = `${ws.readyFile}.probe`;
+            const afterReady = `${ws.readyFile}.after`;
+            await withTempServer(
+              {
+                dataDir: ws.dataDir,
+                masterKeyFile: ws.masterKeyFile,
+                readyFile: ws.readyFile,
+                mqttConfigFile: mqttFile,
+              },
+              async (server) => {
+                await broker.waitForSubscriber();
+                assertDefined(server.process.pid, "serve pid");
+                server.process.kill("SIGTERM");
+                await delay(200);
+                assertEqual(server.process.exitCode, null, "serve still stopping");
+                await assertServeLockUnavailable({
+                  dataDir: ws.dataDir,
+                  masterKeyFile: ws.masterKeyFile,
+                  readyFile: probeReady,
+                });
+                await waitUntil(() => server.process.exitCode !== null, {
+                  timeoutMs: 10_000,
+                  label: "serve exit after delayed MQTT stop",
+                });
+                await withTempServer(
+                  {
+                    dataDir: ws.dataDir,
+                    masterKeyFile: ws.masterKeyFile,
+                    readyFile: afterReady,
+                  },
+                  async (again) => {
+                    assertDefined(again.process.pid, "serve after flock released");
+                  },
+                );
+              },
+            );
+          });
+        },
+        { disconnectDelayMs: 1_000 },
+      );
     },
   );
 

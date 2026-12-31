@@ -43,17 +43,19 @@ function readyPath(): string {
   );
 }
 
-/** Resolve util-linux `flock` on PATH. Missing binary → undefined (ENOENT). */
-export function resolveFlockBinary(): string | undefined {
-  const pathEnv = process.env["PATH"] ?? "";
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (dir === "") continue;
-    const candidate = path.join(dir, "flock");
+/** Fixed absolute locations for util-linux `flock` (no PATH / env lookup). */
+export const FLOCK_BINARIES = Object.freeze(["/usr/bin/flock", "/bin/flock"]);
+
+/** Resolve util-linux `flock`. Missing binary → undefined (ENOENT). */
+export function resolveFlockBinary(
+  candidates: readonly string[] = FLOCK_BINARIES,
+): string | undefined {
+  for (const candidate of candidates) {
     try {
       accessSync(candidate, constants.X_OK);
       return candidate;
     } catch {
-      // try next PATH entry
+      // try next candidate
     }
   }
   return undefined;
@@ -123,7 +125,14 @@ async function hold(
 
   const readyFile = readyPath();
   const ready = readyFile.replace(/"/g, "");
-  const args = ["--exclusive", "--nonblock", dataDir, "-c", `printf x > "${ready}"; cat >/dev/null`];
+  // Absolute helpers only — flock must not depend on PATH (no env barrier escape).
+  const args = [
+    "--exclusive",
+    "--nonblock",
+    dataDir,
+    "-c",
+    `/usr/bin/printf x > "${ready}"; exec /bin/cat >/dev/null`,
+  ];
   // stdin pipe kept open by this process = lock lifetime.
   let spawnFailed = false;
   const child = spawn(flockBin, args, {
