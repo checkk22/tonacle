@@ -16,9 +16,11 @@ export async function runTonacle(
     timeoutMs?: number;
     /** Replace process.env entirely (minus PATH etc.) when testing forbidden env keys. */
     envReplace?: NodeJS.ProcessEnv;
+    /** Override TONACLE_BIN for this invocation only. */
+    bin?: string;
   } = {},
 ): Promise<CliResult> {
-  const { command, args: finalArgs } = tonacleCommand(args);
+  const { command, args: finalArgs } = tonacleCommand(args, options.bin);
   const env = options.envReplace
     ? options.envReplace
     : { ...process.env, ...options.env };
@@ -65,18 +67,22 @@ export async function mintMcpToken(opts: {
   dataDir: string;
   masterKeyFile: string;
   policyFile: string;
+  env?: NodeJS.ProcessEnv;
 }): Promise<{ token: string; token_id: string; raw: CliResult }> {
-  const result = await runTonacle([
-    "admin",
-    "mint-mcp-token",
-    "--data-dir",
-    opts.dataDir,
-    "--master-key-file",
-    opts.masterKeyFile,
-    "--policy-file",
-    opts.policyFile,
-    "--json",
-  ]);
+  const result = await runTonacle(
+    [
+      "admin",
+      "mint-mcp-token",
+      "--data-dir",
+      opts.dataDir,
+      "--master-key-file",
+      opts.masterKeyFile,
+      "--policy-file",
+      opts.policyFile,
+      "--json",
+    ],
+    opts.env !== undefined ? { env: opts.env } : {},
+  );
   if (result.code !== 0) {
     throw new Error(`mint-mcp-token failed (${result.code}): ${result.stderr || result.stdout}`);
   }
@@ -107,8 +113,10 @@ export async function rotateToken(opts: {
   masterKeyFile: string;
   tokenId: string;
   policyFile: string;
+  allowWiden?: boolean;
+  env?: NodeJS.ProcessEnv;
 }): Promise<{ token: string; token_id: string; raw: CliResult }> {
-  const result = await runTonacle([
+  const args = [
     "admin",
     "rotate-token",
     "--data-dir",
@@ -120,7 +128,12 @@ export async function rotateToken(opts: {
     "--policy-file",
     opts.policyFile,
     "--json",
-  ]);
+  ];
+  if (opts.allowWiden === true) args.push("--allow-widen");
+  const result = await runTonacle(
+    args,
+    opts.env !== undefined ? { env: opts.env } : {},
+  );
   if (result.code !== 0) {
     throw new Error(`rotate-token failed (${result.code}): ${result.stderr || result.stdout}`);
   }

@@ -22,8 +22,16 @@ export function resolveTonacleBin(): string {
   return built;
 }
 
-export function tonacleCommand(args: string[]): { command: string; args: string[] } {
-  const bin = resolveTonacleBin();
+export function tonacleCommand(
+  args: string[],
+  binOverride?: string,
+): { command: string; args: string[] } {
+  const bin =
+    binOverride !== undefined && binOverride !== ""
+      ? path.isAbsolute(binOverride)
+        ? binOverride
+        : path.resolve(repoRoot, binOverride)
+      : resolveTonacleBin();
   if (bin.endsWith(".js") || bin.endsWith(".mjs") || bin.endsWith(".cjs")) {
     return { command: process.execPath, args: [bin, ...args] };
   }

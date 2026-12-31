@@ -81,6 +81,10 @@ describe("mutation matrix (typed declarative table)", () => {
       "G4",
       "G5",
       "G6",
+      "G7",
+      "G8",
+      "G9",
+      "G10",
       "H1",
       "I1",
     ];

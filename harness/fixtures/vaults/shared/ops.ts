@@ -35,6 +35,45 @@ import type {
   StoredEvent,
   VaultMutations,
 } from "./types.js";
+import { fixtureNow, noteExpiredMcpToken } from "./clock.js";
+import {
+  formatPolicyWidenDiff,
+  policyWidenDiff,
+  policyWidenDiffIsWidening,
+  policyWidenDiffJson,
+  type PolicyWidenDiff,
+} from "./policy-widen.js";
+
+function nowOf(vp: VaultPaths): Date {
+  return fixtureNow(vp.mutations.honorTestNow === true);
+}
+
+function rotateAuditId(
+  fromId: string,
+  toId: string,
+  widen: PolicyWidenDiff | null,
+  mutations: {
+    allowWiden?: boolean;
+    auditWidenWithoutDiff?: boolean;
+  },
+): string {
+  if (mutations.auditWidenWithoutDiff === true && mutations.allowWiden === true) {
+    return `admin:rotate-token:${JSON.stringify({
+      from: fromId,
+      to: toId,
+      allow_widen: true,
+    })}`;
+  }
+  if (widen !== null && policyWidenDiffIsWidening(widen)) {
+    return `admin:rotate-token:${JSON.stringify({
+      from: fromId,
+      to: toId,
+      allow_widen: true,
+      widen: policyWidenDiffJson(widen),
+    })}`;
+  }
+  return `admin:rotate-token:${JSON.stringify({ from: fromId, to: toId })}`;
+}
 
 /** In-memory conflict windows (cleared on process restart), product-aligned. */
 type FixtureConflictBucket = { times: number[]; rateLimitAudited: boolean };
@@ -193,8 +232,8 @@ function parseMondayBound(
   return canonical;
 }
 
-function utcMondayOfNow(): string {
-  const midnight = new Date();
+function utcMondayOfNow(now: Date): string {
+  const midnight = new Date(now.getTime());
   midnight.setUTCHours(0, 0, 0, 0);
   const day = midnight.getUTCDay();
   midnight.setUTCDate(midnight.getUTCDate() - (day === 0 ? 6 : day - 1));
@@ -218,6 +257,7 @@ function isoWeekUtcMs(ms: number): string {
 
 function visibleBounds(
   policy: McpTokenPolicy,
+  now: Date,
   opts: { ignoreNotAfter?: boolean } = {},
 ): { notBefore: string; notAfter?: string } {
   const notBeforeAbs = normalizeInstant(policy.not_before) ?? policy.not_before;
@@ -229,7 +269,7 @@ function visibleBounds(
     if (notAfterAbs === undefined) return { notBefore: notBeforeAbs };
     return { notBefore: notBeforeAbs, notAfter: notAfterAbs };
   }
-  const upper = notAfterAbs ?? utcMondayOfNow();
+  const upper = notAfterAbs ?? utcMondayOfNow(now);
   const slidingLower = shiftMondays(upper, -policy.window.weeks);
   return {
     notBefore: slidingLower > notBeforeAbs ? slidingLower : notBeforeAbs,
@@ -237,10 +277,26 @@ function visibleBounds(
   };
 }
 
+/** Absolute MCP TTL ceiling — keep in sync with src/contracts/policy.ts. */
+const MAX_MCP_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const MCP_TOKEN_TTL_EXCEEDED =
+  "MCP token expires_at exceeds 90 days; renew with rotate-token";
+
+function assertMcpTokenTtl(expiresAt: string, now: Date): void {
+  const expiresMs = Date.parse(expiresAt);
+  if (!(Number.isFinite(expiresMs) && expiresMs - now.getTime() <= MAX_MCP_TOKEN_TTL_MS)) {
+    throw new Error(MCP_TOKEN_TTL_EXCEEDED);
+  }
+}
+
 export function mintMcp(
   vp: VaultPaths,
   policy: McpTokenPolicy,
-  mutations: { acceptSlidingOnAll?: boolean; ignoreNotAfter?: boolean } = {},
+  mutations: {
+    acceptSlidingOnAll?: boolean;
+    ignoreNotAfter?: boolean;
+    ignoreMaxMcpTtl?: boolean;
+  } = {},
 ): McpTokenRecord {
   // McpPolicySchema requires at least one domain, metrics, and not_before.
   if (policy.domains.length === 0) throw new Error("invalid policy: empty domains");
@@ -270,13 +326,23 @@ export function mintMcp(
       throw new Error("invalid MCP policy");
     }
   }
+  if (mutations.ignoreMaxMcpTtl !== true) {
+    assertMcpTokenTtl(policy.expires_at, nowOf(vp));
+  }
   const stored: McpTokenPolicy = {
     ...policy,
     not_before: notBefore,
     ...(notAfter !== undefined ? { not_after: notAfter } : {}),
   };
   const { token, token_id } = newToken("mcp");
-  const rec: McpTokenRecord = { kind: "mcp", token, token_id, policy: stored, revoked: false };
+  const rec: McpTokenRecord = {
+    kind: "mcp",
+    token,
+    token_id,
+    policy: stored,
+    issued_at: nowOf(vp).toISOString(),
+    revoked: false,
+  };
   const meta = readMeta(vp);
   meta.tokens.push(rec);
   writeMeta(vp, meta);
@@ -287,29 +353,58 @@ export function rotateMcp(
   vp: VaultPaths,
   tokenId: string,
   policy: McpTokenPolicy,
-  mutations: { revokeOutsideTxn?: boolean } = {},
+  mutations: {
+    revokeOutsideTxn?: boolean;
+    allowWiden?: boolean;
+    allowWidenWithoutFlag?: boolean;
+    ignoreMinBucketWiden?: boolean;
+    ignoreExpiresWiden?: boolean;
+    auditWidenWithoutDiff?: boolean;
+    ignoreMaxMcpTtl?: boolean;
+  } = {},
 ): McpTokenRecord {
   const meta = readMeta(vp);
   const existing = meta.tokens.find((t) => t.token_id === tokenId);
   if (!existing || existing.kind !== "mcp") throw new Error("unknown token id");
   if (existing.revoked) throw new Error("token is revoked");
-  if (!(Date.now() < Date.parse(existing.policy.expires_at))) {
-    throw new Error("token is expired");
+  // Expired tokens may still be rotated (renewal); revoked tokens may not.
+  const now = nowOf(vp);
+  // Absolute 90-day ceiling — even with --allow-widen (unless mutant).
+  if (mutations.ignoreMaxMcpTtl !== true) {
+    assertMcpTokenTtl(policy.expires_at, now);
   }
+  const widen = policyWidenDiff(existing.policy, policy, now, existing.issued_at, {
+    ignoreMinBucketWiden: mutations.ignoreMinBucketWiden === true,
+    ignoreExpiresWiden: mutations.ignoreExpiresWiden === true,
+  });
+  const widening = policyWidenDiffIsWidening(widen);
+  if (widening) {
+    if (mutations.allowWiden !== true && mutations.allowWidenWithoutFlag !== true) {
+      throw new Error("rotate-token refuses to widen the policy; use --allow-widen");
+    }
+    if (mutations.allowWiden === true) {
+      process.stderr.write(`${formatPolicyWidenDiff(widen)}\n`);
+    }
+  }
+  const auditWiden =
+    mutations.allowWiden === true && widening && mutations.auditWidenWithoutDiff !== true
+      ? widen
+      : null;
+  const mintMut = { ignoreMaxMcpTtl: mutations.ignoreMaxMcpTtl === true };
   // Validate policy before any mutation (product parses first).
   if (mutations.revokeOutsideTxn) {
     // Mutant: revoke first (committed), then mint — a later failure orphans the old token.
     existing.revoked = true;
     writeMeta(vp, meta);
-    const rec = mintMcp(vp, policy);
+    const rec = mintMcp(vp, policy, mintMut);
     appendAudit(
       vp,
       "allow",
-      `admin:rotate-token:${JSON.stringify({ from: tokenId, to: rec.token_id })}`,
+      rotateAuditId(tokenId, rec.token_id, auditWiden, mutations),
     );
     return rec;
   }
-  const rec = mintMcp(vp, policy);
+  const rec = mintMcp(vp, policy, mintMut);
   const latest = readMeta(vp);
   const old = latest.tokens.find((t) => t.token_id === tokenId);
   if (!old || old.kind !== "mcp") throw new Error("unknown token id");
@@ -318,7 +413,7 @@ export function rotateMcp(
   appendAudit(
     vp,
     "allow",
-    `admin:rotate-token:${JSON.stringify({ from: tokenId, to: rec.token_id })}`,
+    rotateAuditId(tokenId, rec.token_id, auditWiden, mutations),
   );
   return rec;
 }
@@ -343,6 +438,7 @@ export function mintIngest(
     token_id,
     domain: domain as Domain,
     source: canonical,
+    issued_at: nowOf(vp).toISOString(),
     revoked: false,
   };
   const meta = readMeta(vp);
@@ -525,7 +621,8 @@ export function aggregateHealth(
     appendAudit(vp, "deny", tok?.token_id ?? "unknown");
     return { allow: false, token_id: tok?.token_id ?? "unknown" };
   }
-  if (Date.parse(tok.policy.expires_at) < Date.now()) {
+  if (!(nowOf(vp).getTime() < Date.parse(tok.policy.expires_at))) {
+    noteExpiredMcpToken(tok.token_id, tok.policy.expires_at);
     appendAudit(vp, "deny", tok.token_id);
     return { allow: false, token_id: tok.token_id };
   }
@@ -584,7 +681,7 @@ export function aggregateHealth(
     const publishSensitivities = Object.keys(SENSITIVITY_RANK).filter(
       (s) => (SENSITIVITY_RANK[s] ?? 99) <= maxRank,
     );
-    const bounds = visibleBounds(tok.policy, {
+    const bounds = visibleBounds(tok.policy, nowOf(vp), {
       ignoreNotAfter: vp.mutations.ignoreNotAfter === true,
     });
     const currentWeek = isoWeekUtcMs(Date.now());
@@ -674,7 +771,7 @@ export function aggregateHealth(
     const maxRank = SENSITIVITY_RANK[maxSens] ?? 0;
     events = events.filter((e) => (SENSITIVITY_RANK[e.sensitivity] ?? 99) <= maxRank);
   }
-  const bounds = visibleBounds(tok.policy, {
+  const bounds = visibleBounds(tok.policy, nowOf(vp), {
     ignoreNotAfter: vp.mutations.ignoreNotAfter === true,
   });
   events = events.filter((e) => {
@@ -747,7 +844,10 @@ export function denyMcp(vp: VaultPaths, tokenRaw: string | undefined): string {
 export function listToolsForToken(vp: VaultPaths, tokenRaw: string): string[] {
   const tok = findToken(vp, tokenRaw);
   if (!tok || tok.kind !== "mcp" || tok.revoked) return [];
-  if (Date.parse(tok.policy.expires_at) < Date.now()) return [];
+  if (!(nowOf(vp).getTime() < Date.parse(tok.policy.expires_at))) {
+    noteExpiredMcpToken(tok.token_id, tok.policy.expires_at);
+    return [];
+  }
   const tools: string[] = [];
   for (const d of tok.policy.domains) {
     tools.push(`${d}_aggregate`);

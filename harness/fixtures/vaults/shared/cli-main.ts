@@ -571,6 +571,7 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
     const policy = JSON.parse(readFileSync(policyFile, "utf8")) as McpTokenPolicy;
     const rec = mintMcp(vp, policy, {
       acceptSlidingOnAll: vp.mutations.acceptSlidingOnAll === true,
+      ignoreMaxMcpTtl: vp.mutations.ignoreMaxMcpTtl === true,
     });
     process.stdout.write(`${JSON.stringify({ token: rec.token, token_id: rec.token_id })}\n`);
     return;
@@ -590,6 +591,12 @@ async function cmdAdmin(argv: string[], mutations: VaultMutations): Promise<void
     const policy = JSON.parse(readFileSync(policyFile, "utf8")) as McpTokenPolicy;
     const rec = rotateMcp(vp, tokenId, policy, {
       revokeOutsideTxn: vp.mutations.revokeOutsideTxn === true,
+      allowWiden: hasFlag(rest, "--allow-widen"),
+      allowWidenWithoutFlag: vp.mutations.allowWidenWithoutFlag === true,
+      ignoreMinBucketWiden: vp.mutations.ignoreMinBucketWiden === true,
+      ignoreExpiresWiden: vp.mutations.ignoreExpiresWiden === true,
+      auditWidenWithoutDiff: vp.mutations.auditWidenWithoutDiff === true,
+      ignoreMaxMcpTtl: vp.mutations.ignoreMaxMcpTtl === true,
     });
     process.stdout.write(`${JSON.stringify({ token: rec.token, token_id: rec.token_id })}\n`);
     return;

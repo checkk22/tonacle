@@ -20,10 +20,15 @@ export function writePolicyFile(
   return p;
 }
 
+/** Legal MCP expiry ~1h from now (well under the 90-day ceiling). */
+export function soonMcpExpiresAt(): string {
+  return new Date(Date.now() + 60 * 60 * 1000).toISOString();
+}
+
 export function healthAggregatePolicy(
   overrides: Record<string, unknown> = {},
 ): McpTokenPolicy {
-  const expires = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const expires = soonMcpExpiresAt();
   return {
     domains: ["health"],
     kinds: ["metric"],

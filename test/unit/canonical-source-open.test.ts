@@ -34,6 +34,7 @@ describe("vault open refuses non-canonical stored sources", () => {
         allowed_tags: [],
       }),
       expires_at: "2099-01-01T00:00:00.000Z",
+      issued_at: "2024-01-01T00:00:00.000Z",
       revoked: 0,
     });
     writer.close();

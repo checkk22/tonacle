@@ -112,10 +112,14 @@ export { clearReadyFile, dbByteLength } from "./disk.js";
 
 // Calls
 export {
+  countServerStderrOccurrences,
   mintDomainIngestToken,
   mintHealthAggregateToken,
   restartVaultServer,
+  waitForServerStderr,
 } from "./session.js";
+export { faketimeEnv, resolveLibfaketime } from "./faketime.js";
+export { resolveTonacleBin, getRepoRoot } from "./bin.js";
 export { callToolCaptured, listToolNames, rawOpaqueErrorCanonical } from "./mcp.js";
 export { ingestEvent } from "./ingest.js";
 export { assertMcpAuthorityTable, postWithAuthority } from "./http-authority.js";
@@ -142,6 +146,7 @@ export {
   rotateToken,
   runTonacle,
 } from "./cli.js";
+export type { CliResult } from "./cli.js";
 export { dbPath, readDbBytes } from "./disk.js";
 
 // Fixtures and contract constants
@@ -152,6 +157,7 @@ export {
   expiredHealthPolicy,
   financeEventWithIban,
   healthAggregatePolicy,
+  soonMcpExpiresAt,
   healthEventsWithCanary,
   sensitivityDowngradeEvents,
   witnessHealthEvents,

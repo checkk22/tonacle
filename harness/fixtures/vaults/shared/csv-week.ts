@@ -56,6 +56,7 @@ export function weekSeries(
   frozen: FrozenWeekRow[],
   onFreeze: (row: FrozenWeekRow) => void,
 ): AggregatePayload[] {
+  // Real Date (or libfaketime via LD_PRELOAD). Fixtures never read TONACLE_TEST_NOW here.
   const current = isoWeek(Date.now());
   const weeks = new Map<string, number[]>();
   const notBefore = normalizeInstant(policy.not_before) ?? policy.not_before;

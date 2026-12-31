@@ -435,7 +435,7 @@ async function flow() {
       granularity: "all",
       allowed_metrics: ["heart_rate"],
       not_before: "1969-12-29T00:00:00Z",
-      expires_at: "2099-01-01T00:00:00Z",
+      expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     }),
   );
 

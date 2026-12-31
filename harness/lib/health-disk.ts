@@ -94,8 +94,8 @@ export function plantNonCanonicalIngestToken(session: VaultSession): void {
   runWithCleanupSync(
     () => {
       db.prepare(
-        `INSERT INTO tokens (token_id, token_hash, kind, grant_json, expires_at, revoked)
-         VALUES (?, ?, 'ingest', ?, ?, 0)`,
+        `INSERT INTO tokens (token_id, token_hash, kind, grant_json, expires_at, issued_at, revoked)
+         VALUES (?, ?, 'ingest', ?, ?, ?, 0)`,
       ).run(
         "planted-sensor",
         "00".repeat(32),
@@ -106,6 +106,7 @@ export function plantNonCanonicalIngestToken(session: VaultSession): void {
           allowed_tags: [],
         }),
         "2099-01-01T00:00:00.000Z",
+        "2024-01-01T00:00:00.000Z",
       );
     },
     () => {

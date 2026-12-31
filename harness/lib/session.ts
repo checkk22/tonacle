@@ -18,12 +18,15 @@ export type VaultSession = {
   canaryCheck: (extraChunks?: Array<{ where: string; text: string }>) => void;
 };
 
-export async function bootVaultSession(): Promise<VaultSession> {
+export async function bootVaultSession(
+  env?: NodeJS.ProcessEnv,
+): Promise<VaultSession> {
   const ws = createWorkspace();
   const server = await startServer({
     dataDir: ws.dataDir,
     masterKeyFile: ws.masterKeyFile,
     readyFile: ws.readyFile,
+    ...(env !== undefined ? { env } : {}),
   });
   const tokens: string[] = [];
   const rawMcpBodies: string[] = [];
@@ -91,13 +94,17 @@ export async function mintDomainIngestToken(
 }
 
 /** Stop and relaunch serve on the same data dir (proves freeze survives restart). */
-export async function restartVaultServer(session: VaultSession): Promise<void> {
+export async function restartVaultServer(
+  session: VaultSession,
+  env?: NodeJS.ProcessEnv,
+): Promise<void> {
   await session.server.stop();
   if (existsSync(session.ws.readyFile)) unlinkSync(session.ws.readyFile);
   const server = await startServer({
     dataDir: session.ws.dataDir,
     masterKeyFile: session.ws.masterKeyFile,
     readyFile: session.ws.readyFile,
+    ...(env !== undefined ? { env } : {}),
   });
   session.server = server;
   const cleanup = session.ws.cleanup;
@@ -105,6 +112,36 @@ export async function restartVaultServer(session: VaultSession): Promise<void> {
     await server.stop();
     cleanup();
   };
+}
+
+/** Wait until serve stderr contains `needle` (child pipe can lag the HTTP reply). */
+export async function waitForServerStderr(
+  session: VaultSession,
+  needle: string,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (session.server.stderr.includes(needle)) return;
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20);
+    });
+  }
+  throw new Error(`server stderr missing ${JSON.stringify(needle)}`);
+}
+
+export function countServerStderrOccurrences(
+  session: VaultSession,
+  needle: string,
+): number {
+  let count = 0;
+  let from = 0;
+  while (true) {
+    const index = session.server.stderr.indexOf(needle, from);
+    if (index < 0) return count;
+    count += 1;
+    from = index + needle.length;
+  }
 }
 
 /** Internal: callers use `positiveWitnessHealthRead` from lifecycle.ts. */
